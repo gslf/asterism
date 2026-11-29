@@ -9,6 +9,7 @@ import re
 import select
 import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import termios
@@ -92,7 +93,15 @@ class Terminal:
             if what in self.screen.text():
                 return
             self.pump(0.1)
-        raise AssertionError(f"{what!r} is not on screen:\n{self.screen.text()}")
+        raise AssertionError(f"{what!r} is not on screen:\n{self.screen.text()}\n{self.stacks()}")
+
+    def stacks(self):
+        """Where the program is right now (macOS): says what it waits for."""
+        if not shutil.which("sample"):
+            return ""
+        done = subprocess.run(["sample", str(self.pid), "2", "-mayDie"], capture_output=True,
+                              text=True, timeout=60, check=False)
+        return "\n".join(done.stdout.splitlines()[:160])
 
     def gone(self, what, timeout=10):
         end = time.time() + timeout
