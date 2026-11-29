@@ -120,7 +120,10 @@ def read(path):
 
 def main():
     exe = sys.argv[1]
-    root = tempfile.mkdtemp(prefix="asterism-tui-")
+    # The screen shows the folder as the engine resolved it, on one line when
+    # it is short: /tmp, not the long per-user folder macOS gives, and with
+    # its links followed (/tmp is /private/tmp there).
+    root = os.path.realpath(tempfile.mkdtemp(prefix="at-", dir="/tmp"))
     env = dict(os.environ, TERM="xterm-256color", LANG="C.UTF-8", LC_ALL="C.UTF-8")
     sessions = os.path.join(root, "sessions")
     t = Terminal([exe, "--root", root, "--allow-degraded"], env)
