@@ -259,13 +259,81 @@ TEST(native_error_never_executes_partial_proposals) {
     ASSERT_TRUE(queue_lookup(&f, "[{\"id\":\"a\",\"name\":\"fake.run\",\"arguments\":\"{"
                                  "\\\"msg\\\":\\\"no effect\\\"}\"}]"));
     asngn_turn_result r = {0};
-    ASSERT_ERR(eng_turn(&f, "Inspect fake run", NULL, NULL, &r), errors[i]);
+    if (errors[i] == ASNGN_ERR_LIMIT) {
+      /* A response cut at the ceiling runs nothing; the model is told and goes on. */
+      ASSERT_TRUE(fake_model_push(&f.stdm, "Nothing ran.\n"));
+      ASSERT_OK(eng_turn(&f, "Inspect fake run", NULL, NULL, &r));
+      ASSERT_CONTAINS(f.stdm.last_state, "was cut off at the");
+    } else {
+      ASSERT_ERR(eng_turn(&f, "Inspect fake run", NULL, NULL, &r), errors[i]);
+    }
     asngn_stats stats;
     ASSERT_OK(asngn_get_stats(f.c, &stats));
     ASSERT_EQ_INT(stats.tool_calls, 0);
     asngn_turn_result_free(&r);
     eng_drop(&f);
   }
+}
+
+typedef struct { char log[8192]; } live_log;
+static void live_log_cb(const asngn_stream_event *event, void *ud) {
+  static const char *const names[] = {"output", "reasoning", "notice", "thinking", "draft",
+                                      "tool_start", "tool_input", "tool", "tool_result", "plan"};
+  live_log *l = ud;
+  size_t n = strlen(l->log);
+  snprintf(l->log + n, sizeof l->log - n, "<%s>%s\n", names[event->kind], event->text);
+}
+
+/* What the user can follow while a turn runs: the plan first, then every
+ * call as it is written, as it runs and how it ended. */
+TEST(native_turn_shows_its_plan_and_every_call_live) {
+  eng_fx f;
+  ASSERT_TRUE(eng_setup(&f, "echo", "safety: { autoconfirm: \"allow\" }, routing: {native_actions:true}"));
+  ASSERT_TRUE(queue_lookup(&f, "[{\"id\":\"p1\",\"name\":\"asterism_plan\",\"arguments\":"
+                               "\"{\\\"steps\\\":[\\\"Run the tool\\\",\\\"Report\\\"]}\"}]"));
+  ASSERT_TRUE(fake_model_push_native(&f.stdm,
+      "[{\"id\":\"p2\",\"name\":\"asterism_plan\",\"arguments\":\"{\\\"current\\\":2}\"},"
+      "{\"id\":\"m1\",\"name\":\"fake.mut\",\"arguments\":\"{\\\"msg\\\":\\\"seen\\\"}\"}]"));
+  ASSERT_TRUE(fake_model_push(&f.stdm, "Done.\n"));
+  ASSERT_TRUE(fake_model_push(&f.stdm, "Done.\n")); /* unverified change: a response pass follows */
+  live_log log = {{0}};
+  asngn_task *task = NULL;
+  asngn_turn_result r = {0};
+  ASSERT_OK(asngn_submit_stream(f.s, "Inspect fake tools", NULL, live_log_cb, &log, &task));
+  ASSERT_OK(asngn_task_wait(task, 60000, &r));
+  asngn_task_free(task);
+  ASSERT_CONTAINS(log.log, "<thinking>considering");
+  ASSERT_CONTAINS(log.log, "<tool_start>asterism_plan");
+  ASSERT_CONTAINS(log.log, "<plan>[>] Run the tool\n[ ] Report");
+  ASSERT_CONTAINS(log.log, "<plan>[x] Run the tool\n[>] Report");
+  ASSERT_CONTAINS(log.log, "<tool_input>{\"msg\":\"seen\"}");
+  ASSERT_CONTAINS(log.log, "<tool>fake.mut msg=seen");
+  ASSERT_CONTAINS(log.log, "<tool_result>ok");
+  ASSERT_CONTAINS(log.log, "<output>Done.");
+  /* the plan and one other call shared a response; the model reads its plan back */
+  ASSERT_CONTAINS(f.stdm.last_state, "1 done: Run the tool; 2 now: Report;");
+  asngn_stats stats;
+  ASSERT_OK(asngn_get_stats(f.c, &stats));
+  ASSERT_EQ_INT(stats.tool_calls, 1);
+  asngn_turn_result_free(&r);
+  eng_drop(&f);
+}
+
+/* A plan the engine cannot use changes nothing; the model reads why. */
+TEST(native_plan_without_steps_is_refused_and_explained) {
+  eng_fx f;
+  ASSERT_TRUE(eng_setup(&f, "echo", "routing: {native_actions:true}"));
+  ASSERT_TRUE(queue_lookup(&f, "[{\"id\":\"p1\",\"name\":\"asterism_plan\",\"arguments\":"
+                               "\"{\\\"current\\\":2}\"}]"));
+  ASSERT_TRUE(fake_model_push_native(&f.stdm, "[{\"id\":\"z\",\"name\":\"asterism_finish\","
+                                              "\"arguments\":\"{}\"}]"));
+  ASSERT_TRUE(fake_model_push(&f.stdm, "No plan was needed.\n"));
+  asngn_turn_result r = {0};
+  ASSERT_OK(eng_turn(&f, "Inspect fake tools", NULL, NULL, &r));
+  ASSERT_CONTAINS(f.stdm.last_native_results, "p1:[rejected] asterism_plan: there is no plan yet");
+  ASSERT_CONTAINS(f.stdm.last_state, "Plan: none.");
+  asngn_turn_result_free(&r);
+  eng_drop(&f);
 }
 
 TEST(native_discovery_changes_the_available_contract) {
@@ -333,6 +401,8 @@ TEST_LIST = {TEST_ENTRY(native_calls_keep_correlated_results_and_use_the_generat
              TEST_ENTRY(native_free_text_cannot_bypass_artifact_or_empty_output_gates),
              TEST_ENTRY(native_batches_validate_before_the_first_effect),
              TEST_ENTRY(native_error_never_executes_partial_proposals),
+             TEST_ENTRY(native_turn_shows_its_plan_and_every_call_live),
+             TEST_ENTRY(native_plan_without_steps_is_refused_and_explained),
              TEST_ENTRY(native_discovery_changes_the_available_contract),
              TEST_ENTRY(native_contracts_preserve_profiles_and_artifact_gates)};
 RUN_ALL_TESTS()

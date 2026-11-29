@@ -136,6 +136,43 @@ int asmodel_openai_decode(const char *body, int responses, int sse,
   *text = b.p;
   return info->finish_reason == ASMODEL_FINISH_LENGTH ? ASMODEL_ERR_LIMIT : ASMODEL_OK;
 }
+static void live_string(const asmodel_openai_live *live, asmodel_delta_kind kind, int index,
+                        const json *v) {
+  const char *s = string(v);
+  if (s && *s) live->fn(kind, index, s, strlen(s), live->ud);
+}
+static void live_line(const asmodel_openai_live *live, const char *p, size_t n) {
+  json *root = NULL;
+  if (asmodel_json_parse(p, n, &root)) return;
+  const json *delta = get(choice(root), "delta");
+  const json *reasoning = get(delta, "reasoning_content");
+  live_string(live, ASMODEL_DELTA_REASONING, 0, reasoning ? reasoning : get(delta, "reasoning"));
+  live_string(live, ASMODEL_DELTA_TEXT, 0, get(delta, "content"));
+  const json *calls = get(delta, "tool_calls");
+  for (size_t i = 0; i < asmodel_json_array_len(calls); i++) {
+    const json *call = asmodel_json_array_at(calls, i), *f = get(call, "function");
+    int index = (int)i;
+    if (get(call, "index") && number(get(call, "index"), &index)) continue;
+    live_string(live, ASMODEL_DELTA_TOOL_NAME, index, get(f, "name"));
+    live_string(live, ASMODEL_DELTA_TOOL_ARGUMENTS, index, get(f, "arguments"));
+  }
+  asmodel_json_free(root);
+}
+void asmodel_openai_live_feed(asmodel_openai_live *live, const char *reply, size_t n) {
+  if (!live || !live->fn || !reply) return;
+  while (live->scanned < n) {
+    const char *p = reply + live->scanned;
+    const char *end = memchr(p, '\n', n - live->scanned);
+    if (!end) return; /* the line is not complete yet */
+    size_t len = (size_t)(end - p);
+    live->scanned += len + 1;
+    if (len < 5 || memcmp(p, "data:", 5)) continue;
+    p += 5; len -= 5;
+    while (len && (*p == ' ' || *p == '\t')) { p++; len--; }
+    while (len && (p[len - 1] == '\r' || p[len - 1] == ' ')) len--;
+    if (len && *p == '{') live_line(live, p, len);
+  }
+}
 int asmodel_openai_vectors(const char *body, size_t count, int dim,
     float *out, int *tokens, int *usage_known) {
   json *root = NULL;

@@ -28,7 +28,7 @@ set(ASNGN_SOURCES
   src/approval_codec.c src/approval_store.c src/approval_replay.c
   src/approval_request.c
   src/tool_action.c src/action_instruction.c src/action_loop.c
-  src/native_contract.c src/native_history.c src/native_loop.c src/native_thread.c
+  src/native_contract.c src/native_history.c src/native_loop.c src/native_thread.c src/plan.c
   src/action_apply.c src/action_event.c src/answer.c src/tools.c
   # safety, telemetry, modules, public API
   src/safety.c src/redact.c src/secrets.c src/judge.c src/telemetry.c src/modules.c
@@ -52,7 +52,8 @@ if(ASTERISM_FRONTENDS)
   # The modes of the one executable: terminal UI, MCP server, editor host.
   set(ASNGN_FRONTEND_SOURCES
     tui/main.c tui/term.c tui/draw.c tui/theme.c tui/input.c tui/panes.c
-    tui/modal.c tui/confirmation.c tui/chat.c
+    tui/modal.c tui/confirmation.c tui/chat.c tui/nav.c tui/menu.c
+    tui/form.c tui/settings.c
     mcp/main.c mcp/tasks.c mcp/work.c mcp/approval.c mcp/recovery.c
     mcp/consumption.c)
   if(ASTERISM_ACP)

@@ -65,8 +65,8 @@ do:
   adds Codex and Claude Code there when it finds them, so install those first
   and then run `asterism setup` again.
 
-After changing it, run `asterism stop` and `asterism start`. In the terminal
-chat, `/tools` lists the tools and `/perms` turns them on or off.
+After changing it, run `asterism stop` and `asterism start`. In the terminal,
+`F6` lists the tools and `Ctrl+X` then `t` turns them on or off.
 
 ## Safety
 

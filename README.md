@@ -57,13 +57,56 @@ task waits for your answer; `/stop` cancels it.
 | `/routine` | repeat a task, e.g. `/routine add every day at 8 \| summarize my mail` |
 | `/help` | all the commands |
 
-In the terminal, `asterism` opens a chat that asks the same questions, and
-`asterism --once "your question"` answers one question. `--once` cannot ask,
-so it changes nothing.
+In the terminal, `asterism` opens a chat that asks the same questions.
+
+### The terminal
+
+There are two keys to remember:
+
+- **Ctrl+X** opens the menu. Everything is in it: sessions, projects,
+  settings, tools, memory. There are no commands to type. Each entry has a letter, so `Ctrl+X` then `n` starts a new
+  session. The line at the bottom says what the entry does.
+- **Ctrl+B** shows the list of your projects and sessions on the left. Move
+  with the arrows, open with `Enter`; `n` makes a session, `p` a project,
+  `d` deletes. `Esc` goes back to writing, `Ctrl+B` again hides the list.
+
+Settings (`Ctrl+X` then `,`) change with the arrows and apply at once.
+What you choose for the screen is kept in `~/asterism/tui.xcdn`.
+
+`Tab` opens the inspector on the right and moves through its three views:
+
+- **stats**: the tokens of this session, of this run and of all sessions;
+- **info**: the models, the settings in use and the project folder;
+- **monitor**: the tools called and what the memory holds.
+
+### While it works
+
+A slow model can take minutes for one step, so the agent shows its work as
+it happens:
+
+- **the plan**: for a longer task it first lists its steps. The list stays
+  above the input and marks the step it is on;
+- **its reasoning**, as the model writes it;
+- **each tool call**: while it is written (for a file, its content), when it
+  runs, and how it ended;
+- **the bottom line**: the step, what happens right now and for how long,
+  and the speed in tokens per second.
+
+On Telegram the same plan and the current activity are in the message that
+updates while the task runs. `Esc` (or `/stop`) cancels at any moment.
 
 ## Projects
 
-A project is a folder the agent works in.
+A project is a folder the agent works in. A project has sessions: each is
+its own conversation, and all of them work in the project's folder. A
+session belongs to its project from the start and for good. The agent is
+told, at every step, which session and project it is in and which folder
+it works in.
+
+A session outside any project is a chat: it has no folder and only talks.
+
+Deleting a session deletes everything kept for it: the conversation, what
+the agent remembered from it, its stored tool results and cached answers.
 
 ```
 /project new myapp               creates ~/asterism/projects/myapp
@@ -71,9 +114,10 @@ A project is a folder the agent works in.
 ```
 
 Each project gets its own Telegram thread. There the agent works only in that
-folder and asks before every change. `/project` lists your projects,
-`/project off` leaves one, `/project rm myapp` removes it from the list (the
-folder stays). From the terminal: `asterism --project myapp`.
+folder and asks before every change. `/project` lists your projects and
+`/project off` goes back to the chat. `/project rm myapp` removes the
+project and its sessions; the folder and its files stay. From the terminal, `asterism --project myapp` opens the
+session you used last in that project.
 
 ## Change the model
 

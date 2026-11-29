@@ -22,6 +22,8 @@ asngn_err asngn_step_instruction(asngn_ctx *c, asngn_turn_state *t, bool call_ok
                        c->cfg.max_steps > t->steps ? c->cfg.max_steps - t->steps : 0,
                        c->cfg.max_tool_calls > t->tool_calls ? c->cfg.max_tool_calls - t->tool_calls
                                                              : 0);
+  if (e == ASNGN_OK)
+    e = asngn_session_place_text(t->s, c->astools_ok && !t->opts.no_tools, &b);
   if (e == ASNGN_OK && c->astools_ok && !t->opts.no_tools)
     e = asngn_buf_appends(
         &b, "{action: \"discover\", why: \"<short reason>\", input: \"<tool name or purpose>\"} "

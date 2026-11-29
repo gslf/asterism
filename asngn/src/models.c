@@ -156,6 +156,36 @@ static void generation_token(const char *text, size_t len, void *ud) {
   (void)len;
   if (s->fn) s->fn(text, s->ud);
 }
+/* What the output and tool schemas add to a request, in tokens. Schemas are
+ * counted in bytes; a remote model with a declared ratio counts them the
+ * way it counts the messages. */
+static size_t schema_tokens(asngn_ctx *c, int slot, const char *schema, const asmodel_tools *tools) {
+  size_t extra = schema ? strlen(schema) : 0;
+  for (size_t i = 0; tools && tools->schemas && i < tools->count && i < 64; i++) {
+    const asmodel_tool_schema *v = &tools->schemas[i];
+    if (v->name && v->description && v->parameters)
+      extra += strlen(v->name)+strlen(v->description)+strlen(v->parameters)+128;
+  }
+  if (c->models[slot].cfg.bytes_per_token > 1.0)
+    extra = (size_t)((double)extra / c->models[slot].cfg.bytes_per_token) + 1;
+  return extra;
+}
+int asngn_models_output_room(asngn_ctx *c, int slot, const asmodel_input *input,
+                             const asmodel_tools *tools) {
+  if (!c || slot < 0 || (size_t)slot >= c->models_n) return 0;
+  long long ctx = c->models[slot].cfg.ctx > 0 ? c->models[slot].cfg.ctx : 32768;
+  long long room = ctx - c->cfg.safety_margin - asngn_models_count_input(c, slot, input) -
+                   (long long)schema_tokens(c, slot, NULL, tools);
+  return room < 0 ? 0 : room > 1 << 30 ? 1 << 30 : (int)room;
+}
+/* The response as it is written, for the user to follow; never a result. */
+static void live_piece(asmodel_delta_kind kind, int index, const char *text, size_t len, void *ud) {
+  static const asngn_stream_kind kinds[] = {ASNGN_STREAM_THINKING, ASNGN_STREAM_DRAFT,
+                                            ASNGN_STREAM_TOOL_START, ASNGN_STREAM_TOOL_INPUT};
+  (void)index;
+  if (len && (size_t)kind < sizeof kinds / sizeof kinds[0])
+    asngn_turn_stream_emit(ud, kinds[kind], text);
+}
 asngn_err asngn_models_generate_input(asngn_ctx *c, int slot, asngn_task_kind task,
     const asmodel_input *input, const char *grammar, const char *schema,
     const asmodel_tools *tools, int max_tokens,
@@ -178,19 +208,16 @@ asngn_err asngn_models_generate_input(asngn_ctx *c, int slot, asngn_task_kind ta
   p.output_schema = schema ? schema : tools ? NULL : asngn_protocol_scalar_schema(task);
   p.tools = tools;
   p.require_constraint=grammar != NULL || p.output_schema != NULL; p.result_info=&info;
-  size_t extra = p.output_schema ? strlen(p.output_schema) : 0;
-  if (tools) {
-    if (!tools->schemas || tools->count > 64) return ASNGN_ERR_INVALID;
-    for (size_t i = 0; i < tools->count; i++) {
-      const asmodel_tool_schema *v = &tools->schemas[i];
-      if (!v->name || !v->description || !v->parameters) return ASNGN_ERR_INVALID;
-      extra += strlen(v->name)+strlen(v->description)+strlen(v->parameters)+128;
-    }
+  if (tools && (!tools->schemas || tools->count > 64)) return ASNGN_ERR_INVALID;
+  for (size_t i = 0; tools && i < tools->count; i++) {
+    const asmodel_tool_schema *v = &tools->schemas[i];
+    if (!v->name || !v->description || !v->parameters) return ASNGN_ERR_INVALID;
   }
-  /* Schemas are counted in bytes; a remote model with a declared ratio
-   * counts them the way it counts the messages. */
-  if (c->models[slot].cfg.bytes_per_token > 1.0)
-    extra = (size_t)((double)extra / c->models[slot].cfg.bytes_per_token) + 1;
+  size_t extra = schema_tokens(c, slot, p.output_schema, tools);
+  if (turn && turn->live) {
+    p.delta_fn = live_piece;
+    p.delta_userdata = (void *)turn;
+  }
   asngn_context_diagnostics budget = {0};
   char request[37];
   core_uuid_v4(request);

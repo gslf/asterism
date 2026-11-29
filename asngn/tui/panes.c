@@ -1,12 +1,11 @@
 /*
- * panes.c — the five sidebar panes of the ⁂ asngn TUI and the
+ * panes.c — the three views of the inspector of the ⁂ asngn TUI and the
  * telemetry ingest that feeds them.
  *
- * Each #asngn_event xCDN line is parsed with xcdn on the main
- * thread (the engine callback only queued the text) and folded
- * into a rolling ring of 256 events plus a handful of app counters.
- * The trace pane shows the current turn (reset at turn_start); tools
- * and cache read the whole ring. Unknown kinds are tolerated.
+ * Each #asngn_event xCDN line is parsed with xcdn on the main thread (the
+ * engine callback only queued the text) and folded into a handful of app
+ * counters. Tool calls and warnings also go into a rolling ring of 256
+ * rows, which the monitor view lists. Unknown kinds are ignored.
  *
  * MIT License — per aspera ad astra.
  */
@@ -17,9 +16,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-
-/* monotonic ms for the live-phase clock (mirrors main.c's now_ms) */
-static long long ev_now_ms(void) { return tui_now_ms(); }
 
 #include "xcdn.h"
 
@@ -68,7 +64,6 @@ static tui_ev *ev_push(tui_evring *r) {
   tui_ev *e = &r->ev[r->seq % TUI_EV_CAP];
   memset(e, 0, sizeof *e);
   e->ok = -1;
-  e->cos = -1.0;
   r->seq++;
   return e;
 }
@@ -101,13 +96,9 @@ void tui_events_ingest(tui_app *a, const char *line_xcdn) {
     /* a dropped event can be one the engine is blocked on (confirm),
      * so a malformed line gets a visible row instead of silence */
     tui_ev *e = ev_push(&a->evs);
-    snprintf(e->kind, sizeof e->kind, "error");
-    snprintf(e->name, sizeof e->name, "bad event");
-    snprintf(e->extra, sizeof e->extra, "%.31s",
-             xcdn_error_kind_str(err.kind));
+    snprintf(e->name, sizeof e->name, "bad event: %.24s", xcdn_error_kind_str(err.kind));
     e->red = 1;
-    a->dirty = 1;
-    a->structural = 1;
+    a->dirty = a->structural = 1;
     return;
   }
   node = xcdn_document_get(doc, 0);
@@ -120,116 +111,44 @@ void tui_events_ingest(tui_app *a, const char *line_xcdn) {
     xcdn_document_free(doc);
     return;
   }
-
-  a->dirty = 1;
-  a->structural = 1;
+  a->dirty = a->structural = 1;
 
   if (strcmp(kind, "turn_start") == 0) {
-    a->evs.turn_seq = a->evs.seq;
     a->turn_tokens = 0;
     a->turn_guard_stop = 0;
-  } else if (strcmp(kind, "classify") == 0) {
-    tui_ev *e = ev_push(&a->evs);
-    snprintf(e->kind, sizeof e->kind, "%s", kind);
-    snprintf(e->name, sizeof e->name, "classify");
-    snprintf(e->tier, sizeof e->tier, "%.11s", js(data, "class", ""));
-    snprintf(e->extra, sizeof e->extra, "%.15s", js(data, "source", ""));
-  } else if (strcmp(kind, "route") == 0) {
-    tui_ev *e = ev_push(&a->evs);
-    snprintf(e->kind, sizeof e->kind, "%s", kind);
-    if (jb(data, "escalated", 0)) {
-      snprintf(e->name, sizeof e->name, "route");
-      snprintf(e->extra, sizeof e->extra, "escalated");
-      e->amber = 1;
-    } else {
-      snprintf(e->name, sizeof e->name, "route");
-    }
-  } else if (strcmp(kind, "cache_probe") == 0) {
-    tui_ev *e = ev_push(&a->evs);
-    snprintf(e->kind, sizeof e->kind, "%s", kind);
-    snprintf(e->name, sizeof e->name, "cache");
-    snprintf(e->tier, sizeof e->tier, "%.11s", js(data, "outcome", "?"));
-    e->cos = jf(data, "cos", -1.0);
-    if (e->cos >= 0.0)
-      snprintf(e->extra, sizeof e->extra, "cos %.2f", e->cos);
   } else if (strcmp(kind, "model_call") == 0) {
-    long long ti = ji(data, "tokens_in", 0);
-    long long to = ji(data, "tokens_out", 0);
-    long long ms = ji(data, "ms", 0);
+    long long toks = ji(data, "tokens_in", 0) + ji(data, "tokens_out", 0);
     const char *task = js(data, "task", "call");
-    tui_ev *e = ev_push(&a->evs);
-    char msb[12];
-    snprintf(e->kind, sizeof e->kind, "%s", kind);
-    snprintf(e->name, sizeof e->name, "%.16s", task);
-    snprintf(e->tier, sizeof e->tier, "%.11s", js(data, "model", "?"));
-    tui_fmt_ms(msb, sizeof msb, ms);
+    double tps = jf(data, "tps", -1.0);
     if (strcmp(task, "answer") == 0) {
-      char tb[8];
-      double tps = jf(data, "tps", -1.0);
-      tui_fmt_count(tb, sizeof tb, to);
-      snprintf(e->extra, sizeof e->extra, "%s %s %s tok", msb,
-               a->theme.bullet, tb);
       if (tps > 0.0) a->tps_last = tps; /* status-line speed */
     } else {
-      snprintf(e->extra, sizeof e->extra, "%s", msb);
+      a->aux_tokens += toks;
     }
-    a->turn_tokens += ti + to;
-    if (strcmp(task, "answer") != 0) a->aux_tokens += ti + to;
+    a->turn_tokens += toks;
     a->now_what[0] = '\0'; /* phase done */
   } else if (strcmp(kind, "tool_call") == 0) {
     tui_ev *e = ev_push(&a->evs);
-    snprintf(e->kind, sizeof e->kind, "%s", kind);
+    snprintf(e->name, sizeof e->name, "%.16s.%.16s", js(data, "tool", "tool"),
+             js(data, "command", "?"));
     if (jb(data, "cached", 0)) {
-      snprintf(e->name, sizeof e->name, "tool cache");
-      snprintf(e->extra, sizeof e->extra, "hit");
+      snprintf(e->extra, sizeof e->extra, "reused");
       e->ok = 1;
     } else {
-      char msb[12];
-      snprintf(e->name, sizeof e->name, "%.16s.%.16s",
-               js(data, "tool", "tool"), js(data, "command", "?"));
-      tui_fmt_ms(msb, sizeof msb, ji(data, "ms", 0));
-      snprintf(e->extra, sizeof e->extra, "%s", msb);
+      tui_fmt_ms(e->extra, sizeof e->extra, ji(data, "ms", 0));
       e->ok = jb(data, "ok", 0);
-      if (!e->ok) e->red = 1;
     }
-    snprintf(e->tier, sizeof e->tier, "tool");
+    e->red = !e->ok;
     a->now_what[0] = '\0'; /* phase done */
-  } else if (strcmp(kind, "recall") == 0) {
-    tui_ev *e = ev_push(&a->evs);
-    snprintf(e->kind, sizeof e->kind, "%s", kind);
-    snprintf(e->name, sizeof e->name, "recall");
-    snprintf(e->tier, sizeof e->tier, "asper");
-  } else if (strcmp(kind, "fold") == 0 || strcmp(kind, "digest") == 0) {
-    tui_ev *e = ev_push(&a->evs);
-    snprintf(e->kind, sizeof e->kind, "%s", kind);
-    snprintf(e->name, sizeof e->name, "%s", kind);
-  } else if (strcmp(kind, "judge") == 0) {
-    long long score = ji(data, "score", -1);
-    tui_ev *e = ev_push(&a->evs);
-    snprintf(e->kind, sizeof e->kind, "%s", kind);
-    if (score >= 0)
-      snprintf(e->name, sizeof e->name, "judge %lld/10", score);
-    else
-      snprintf(e->name, sizeof e->name, "judge");
-    snprintf(e->tier, sizeof e->tier, "judge");
   } else if (strcmp(kind, "guard") == 0) {
     const char *g = js(data, "guard", "?");
-    tui_ev *e = ev_push(&a->evs);
-    snprintf(e->kind, sizeof e->kind, "%s", kind);
-    snprintf(e->name, sizeof e->name, "guard: %.24s", g);
-    e->amber = 1;
     if (strcmp(g, "step_budget") == 0 || strcmp(g, "tool_cap") == 0 ||
         strcmp(g, "oscillation") == 0)
       a->turn_guard_stop = 1;
   } else if (strcmp(kind, "confirm") == 0) {
-    tui_ev *e = ev_push(&a->evs);
-    snprintf(e->kind, sizeof e->kind, "%s", kind);
-    snprintf(e->name, sizeof e->name, "confirm");
-    snprintf(e->tier, sizeof e->tier, "%.11s", js(data, "tool", ""));
-    tui_confirm_open(a,js(data,"confirm_id",""),jb(data,"destructive",0));
+    tui_confirm_open(a, js(data, "confirm_id", ""), jb(data, "destructive", 0));
   } else if (strcmp(kind, "phase") == 0) {
-    /* live "now" marker — no trace row of its own; the matching
-     * completion event (model_call / tool_call / fold) makes the row */
+    /* the live "now" marker of the bottom line */
     const char *what = js(data, "what", "");
     if (strcmp(what, "generate") == 0)
       snprintf(a->now_what, sizeof a->now_what, "%.16s @ %.16s",
@@ -242,9 +161,7 @@ void tui_events_ingest(tui_app *a, const char *line_xcdn) {
                js(data, "tool", "?"), js(data, "command", "?"));
     else
       a->now_what[0] = '\0'; /* "idle" and anything unknown */
-    a->now_t0_ms = ev_now_ms();
-  } else if (strcmp(kind, "answer") == 0) {
-    /* the answering model_call already traced; nothing extra */
+    a->now_t0_ms = tui_now_ms();
   } else if (strcmp(kind, "turn_end") == 0) {
     a->now_what[0] = '\0';
     if (a->turn_tokens > 0)
@@ -252,416 +169,295 @@ void tui_events_ingest(tui_app *a, const char *line_xcdn) {
                                                    : a->turn_tokens));
   } else if (strcmp(kind, "error") == 0) {
     tui_ev *e = ev_push(&a->evs);
-    snprintf(e->kind, sizeof e->kind, "%s", kind);
-    snprintf(e->name, sizeof e->name, "error");
-    snprintf(e->extra, sizeof e->extra, "%.31s", js(data, "code", ""));
+    snprintf(e->name, sizeof e->name, "error %.31s", js(data, "code", ""));
     e->red = 1;
     a->now_what[0] = '\0';
-  } else {
-    /* forward compatibility: show the kind, dimly */
-    tui_ev *e = ev_push(&a->evs);
-    snprintf(e->kind, sizeof e->kind, "%.15s", kind);
-    snprintf(e->name, sizeof e->name, "%.39s", kind);
   }
 
   xcdn_document_free(doc);
 }
 
 /* asngn_log hands the callback the full formatted record
- * ("<RFC3339> LEVEL SUBSYS  message"). The trace pane has ~23 columns:
- * showing the record verbatim renders nothing but the date. Split off
- * the head — keep the subsystem for context, keep the message as the
- * row text, and drop the timestamp/level (the row color already says
- * WARN vs ERROR). Tolerates a bare message with no head. */
-static const char *log_split_head(const char *msg, char *subsys,
-                                  size_t subsys_sz) {
-  const char *p = msg, *tok;
-  size_t i, n;
-  subsys[0] = '\0';
+ * ("<RFC3339> LEVEL SUBSYS  message"). Only the message fits a row: the
+ * head is dropped, and the row color says WARN or ERROR. Tolerates a bare
+ * message with no head. */
+static const char *log_message(const char *msg) {
+  const char *p = msg;
+  int i;
   for (i = 0; i < 4; i++)
     if (p[i] < '0' || p[i] > '9') return msg; /* no timestamp head */
   if (p[4] != '-') return msg;
-  while (*p != '\0' && *p != ' ') p++; /* timestamp */
-  while (*p == ' ') p++;
-  while (*p != '\0' && *p != ' ') p++; /* level */
-  while (*p == ' ') p++;
-  tok = p; /* subsystem */
-  while (*p != '\0' && *p != ' ') p++;
-  n = (size_t)(p - tok);
-  if (n >= subsys_sz) n = subsys_sz - 1;
-  memcpy(subsys, tok, n);
-  subsys[n] = '\0';
-  while (*p == ' ') p++;
+  for (i = 0; i < 3; i++) { /* timestamp, level, subsystem */
+    while (*p != '\0' && *p != ' ') p++;
+    while (*p == ' ') p++;
+  }
   return p;
 }
 
 void tui_events_log(tui_app *a, int level, const char *msg) {
   tui_ev *e;
   char name[40];
-  char subsys[16];
   uint64_t back, lo;
 
-  msg = log_split_head(msg != NULL ? msg : "", subsys, sizeof subsys);
-  if (msg[0] == '\0') return; /* no message body: nothing worth a row */
+  msg = log_message(msg != NULL ? msg : "");
+  if (msg[0] == '\0') return;
   snprintf(name, sizeof name, "%.39s", msg);
 
-  /* The ⁂ astools registry re-scan re-emits the same warning set every
-   * few seconds; a repeated line bumps an "xN" counter on its earlier
-   * row instead of flushing the turn trace out of the ring. */
+  /* The ⁂ astools registry re-scan repeats the same warnings every few
+   * seconds: a repeated line counts up on its earlier row. */
   lo = a->evs.seq > 32 ? a->evs.seq - 32 : 0;
-  if (lo < a->evs.turn_seq) lo = a->evs.turn_seq;
   for (back = a->evs.seq; back > lo; back--) {
     tui_ev *prev = &a->evs.ev[(back - 1) % TUI_EV_CAP];
-    if (strcmp(prev->kind, "log") == 0 &&
-        strcmp(prev->name, name) == 0 &&
-        strcmp(prev->tier, subsys) == 0) {
+    if (prev->ok < 0 && strcmp(prev->name, name) == 0) {
       prev->repeats++;
-      snprintf(prev->extra, sizeof prev->extra, "x%d",
-               prev->repeats + 1);
+      snprintf(prev->extra, sizeof prev->extra, "x%d", prev->repeats + 1);
       a->dirty = 1;
       return;
     }
   }
-
   e = ev_push(&a->evs);
-  snprintf(e->kind, sizeof e->kind, "log");
   memcpy(e->name, name, sizeof name);
-  snprintf(e->tier, sizeof e->tier, "%s", subsys);
-  if (level <= ASNGN_LOG_ERROR) e->red = 1;
-  else e->amber = 1;
-  a->dirty = 1;
-  a->structural = 1;
+  e->red = level <= ASNGN_LOG_ERROR;
+  a->dirty = a->structural = 1;
 }
 
 /* ── pane rendering ───────────────────────────────────────────────────── */
 
-static const char *const PANE_NAME[PANE_COUNT] = {"trace", "stats",
-                                                  "memory", "tools",
-                                                  "cache"};
+const char *const TUI_PANE_NAME[PANE_COUNT] = {"stats", "info", "monitor"};
 
-static void draw_ev_line(tui_app *a, tui_frame *f, int x, int y, int w,
-                         const tui_ev *e) {
-  const tui_theme *th = &a->theme;
-  uint8_t name_fg = TFG_DEFAULT;
-  int cx = x;
-  if (e->amber) name_fg = TFG_AMBER;
-  if (e->red) name_fg = TFG_RED;
-  cx += d_put(f, cx, y, th->marker, TFG_ACCENT, TBG_DEFAULT, 0);
-  cx += d_put(f, cx, y, " ", TFG_DEFAULT, TBG_DEFAULT, 0);
-  if (e->kind[0] == 'l') { /* log line: subsys, then full-width message */
-    int avail;
-    if (e->tier[0] != '\0') {
-      cx += d_putn(f, cx, y, e->tier, 6, TFG_DIM, TBG_DEFAULT, 0);
-      cx += d_put(f, cx, y, " ", TFG_DEFAULT, TBG_DEFAULT, 0);
-    }
-    avail = x + w - cx;
-    if (e->repeats > 0) avail -= (int)strlen(e->extra) + 1;
-    if (avail > 0)
-      cx += d_putn(f, cx, y, e->name, avail, name_fg, TBG_DEFAULT, 0);
-    if (e->repeats > 0 && cx < x + w) {
-      cx += d_put(f, cx, y, " ", TFG_DEFAULT, TBG_DEFAULT, 0);
-      d_putn(f, cx, y, e->extra, x + w - cx, TFG_DIM, TBG_DEFAULT, 0);
-    }
-    return;
+/* A pane is written top to bottom; what does not fit is left out. */
+typedef struct {
+  tui_app   *a;
+  tui_frame *f;
+  int x, y, w, h, row;
+} pane;
+
+static int cells(const char *s) { return tui_u8_count(s, strlen(s)); }
+
+static void line(pane *p, const char *text, uint8_t fg) {
+  if (p->row < p->h)
+    d_putn(p->f, p->x, p->y + p->row, text, p->w, fg, TBG_DEFAULT, 0);
+  p->row++;
+}
+
+/* A section title, after an empty row unless it opens the pane. */
+static void head(pane *p, const char *title) {
+  if (p->row > 0) p->row++;
+  line(p, title, TFG_DIM);
+}
+
+/* The label dim on the left, the value on the right. */
+static void kv(pane *p, const char *label, const char *value, uint8_t fg) {
+  int vw = cells(value), vx;
+  if (vw > p->w) vw = p->w;
+  vx = p->x + p->w - vw;
+  if (p->row < p->h) {
+    d_putn(p->f, p->x, p->y + p->row, label, p->w - vw - 1 > 0 ? p->w - vw - 1 : 0,
+           TFG_DIM, TBG_DEFAULT, 0);
+    d_putn(p->f, vx, p->y + p->row, value, vw, fg, TBG_DEFAULT, 0);
   }
-  cx += d_putn(f, cx, y, e->name, w > 14 ? 12 : w - 4, name_fg,
-               TBG_DEFAULT, 0);
-  { /* event row: fixed columns */
-    int col = x + 15;
-    if (col > cx + 1) cx = col;
-    else cx += 1;
-    cx += d_putn(f, cx, y, e->tier, 6, TFG_DIM, TBG_DEFAULT, 0);
-    cx = x + 22;
-    d_putn(f, cx, y, e->extra, w - 22 > 0 ? w - 22 : 0, TFG_DIM,
-           TBG_DEFAULT, 0);
+  p->row++;
+}
+
+static void kv_count(pane *p, const char *label, long long v) {
+  char n[16];
+  tui_fmt_count(n, sizeof n, v);
+  kv(p, label, n, TFG_DEFAULT);
+}
+
+static void kv_n(pane *p, const char *label, size_t v) {
+  char n[24];
+  snprintf(n, sizeof n, "%zu", v);
+  kv(p, label, n, TFG_DEFAULT);
+}
+
+/* A path cut to `room` cells: the home folder as "~", then its end. */
+static void fit_path(pane *p, const char *path, int room, char *out, size_t out_n) {
+  const char *home = getenv("HOME");
+  char full[ASNGN_WORKSPACE_PATH_MAX + 4];
+  size_t hn = home != NULL ? strlen(home) : 0;
+  if (hn > 1 && strncmp(path, home, hn) == 0 && (path[hn] == '/' || path[hn] == '\0'))
+    snprintf(full, sizeof full, "~%s", path + hn);
+  else
+    snprintf(full, sizeof full, "%s", path);
+  if (cells(full) <= room) {
+    snprintf(out, out_n, "%s", full);
+  } else {
+    const char *tail = full + strlen(full);
+    int keep = room - cells(p->a->theme.ellipsis);
+    while (keep > 0 && tail > full) {
+      tail--;
+      if (((unsigned char)*tail & 0xC0) != 0x80) keep--;
+    }
+    snprintf(out, out_n, "%s%s", p->a->theme.ellipsis, tail);
   }
 }
 
-static void pane_trace(tui_app *a, tui_frame *f, int x, int y, int w,
-                       int h) {
-  uint64_t from = a->evs.turn_seq, to = a->evs.seq;
-  uint64_t n = to - from;
-  uint64_t first;
-  int row = 0;
-  if (n == 0) {
-    d_put(f, x, y, "no turn yet", TFG_DIM, TBG_DEFAULT, TA_DIM);
-    return;
-  }
-  first = n > (uint64_t)h ? to - (uint64_t)h : from;
-  for (; first < to && row < h; first++) {
-    const tui_ev *e = ev_at(&a->evs, first);
-    if (e == NULL) continue;
-    draw_ev_line(a, f, x, y + row, w, e);
-    row++;
-  }
-}
+/* ── stats: tokens ── */
 
-static void pane_stats(tui_app *a, tui_frame *f, int x, int y, int w,
-                       int h) {
-  const tui_theme *th = &a->theme;
-  char b1[16], b2[16];
-  int row = 0;
-  size_t mi;
-  (void)w;
-  /* the pool: which actual weights each id maps to, dot = resident */
-  if (row < h && a->models_n > 0)
-    d_put(f, x, y + row++, "models", TFG_DIM, TBG_DEFAULT, 0);
-  for (mi = 0; mi < a->models_n && row < h; mi++) {
-    const asngn_model_info *m = &a->models[mi];
-    int cx = x;
-    cx += d_put(f, cx, y + row, m->resident ? th->dot_on : th->dot_off,
-                m->resident ? TFG_ACCENT : TFG_DIM, TBG_DEFAULT, 0);
-    cx += d_put(f, cx, y + row, " ", TFG_DIM, TBG_DEFAULT, 0);
-    cx += d_putn(f, cx, y + row, m->id, 6, TFG_BRIGHT, TBG_DEFAULT, 0);
-    cx += d_put(f, cx, y + row, " ", TFG_DIM, TBG_DEFAULT, 0);
-    d_putn(f, cx, y + row, m->file, x + w - cx, TFG_DEFAULT, TBG_DEFAULT,
-           0);
-    row++;
-  }
-  if (row < h && a->models_n > 0) row++; /* gap */
-  if (row < h) row++;
-  if (row < h)
-    d_put(f,x,y+row++,"engine consumption",TFG_DIM,TBG_DEFAULT,0);
-  if (row < h && !a->consumption_ok)
-    d_put(f,x,y+row++,"journal unavailable",TFG_DIM,TBG_DEFAULT,0);
-  if (a->consumption_ok) {
-    const asngn_consumption_totals *v = &a->consumption.lifetime;
-    const char *labels[] = {"known", "unsettled", "unknown", "charged", "charged today"};
-    int64_t values[] = {v->known_input_tokens+v->known_output_tokens,
-        v->unsettled_tokens,v->unknown_tokens,v->charged_tokens,
-        a->consumption.today.charged_tokens};
-    for (size_t i = 0; i < 5 && row < h; i++) {
-      char line[64];
-      tui_fmt_count(b1,sizeof b1,(long long)values[i]);
-      snprintf(line,sizeof line,"%s %s tok",labels[i],b1);
-      d_put(f,x,y+row++,line,TFG_DEFAULT,TBG_DEFAULT,0);
+static void pane_stats(pane *p) {
+  tui_app *a = p->a;
+  char text[64];
+  head(p, "SESSION");
+  if (a->sstats_ok) {
+    kv_n(p, "turns", a->sstats.turns);
+    kv_count(p, "tok in", (long long)a->sstats.tokens_prompt);
+    kv_count(p, "tok out", (long long)a->sstats.tokens_gen);
+    kv_count(p, "tok saved", (long long)a->sstats.tokens_saved);
+    kv_count(p, "last prompt", (long long)a->sstats.last_prompt_tokens);
+    if (a->budget_session > 0) {
+      snprintf(text, sizeof text, "%lld%%", a->sstats.spent_tokens * 100 / a->budget_session);
+      kv(p, "budget", text,
+         (double)a->sstats.spent_tokens >= a->warn_at * (double)a->budget_session ? TFG_AMBER
+                                                                                 : TFG_DEFAULT);
     }
   }
-  if (row < h) row++;
-  if (row < h)
-    d_put(f, x, y + row++, "tokens/turn", TFG_DIM, TBG_DEFAULT, 0);
-  if (row < h) {
-    int i, max = 1, cx = x;
+
+  head(p, "RUN");
+  if (p->row < p->h) {
+    int i, max = 1, cx = p->x + p->w - (a->spark_n > 0 ? a->spark_n : 1);
+    d_put(p->f, p->x, p->y + p->row, "tok/turn", TFG_DIM, TBG_DEFAULT, 0);
     for (i = 0; i < a->spark_n; i++)
       if (a->spark[i] > max) max = a->spark[i];
-    for (i = 0; i < a->spark_n && cx < x + w; i++) {
+    for (i = 0; i < a->spark_n; i++) {
       int lvl = (a->spark[i] * 4) / (max + 1);
-      if (lvl > 3) lvl = 3;
-      cx += d_put(f, cx, y + row, th->spark[lvl], TFG_ACCENT,
+      cx += d_put(p->f, cx, p->y + p->row, a->theme.spark[lvl > 3 ? 3 : lvl], TFG_ACCENT,
                   TBG_DEFAULT, 0);
     }
-    if (a->spark_n == 0)
-      d_put(f, x, y + row, "(no turns)", TFG_DIM, TBG_DEFAULT, TA_DIM);
-    row++;
+    if (a->spark_n == 0) d_put(p->f, cx, p->y + p->row, "-", TFG_DIM, TBG_DEFAULT, 0);
   }
-  row++; /* gap */
-  if (row < h && a->stats_ok) {
-    char line[64];
-    snprintf(line, sizeof line, "cache %zu%s %zu~ %zu%s",
-             a->stats.cache_hits, th->check, a->stats.cache_adapts,
-             a->stats.cache_misses, th->cross);
-    d_put(f, x, y + row++, line, TFG_DEFAULT, TBG_DEFAULT, 0);
-  }
-  if (row < h && a->stats_ok) {
-    int cx = x;
-    tui_fmt_count(b1, sizeof b1, (long long)a->stats.tokens_saved);
-    cx += d_put(f, cx, y + row, "saved ", TFG_DIM, TBG_DEFAULT, 0);
-    cx += d_put(f, cx, y + row, b1, TFG_ACCENT, TBG_DEFAULT, 0);
-    d_put(f, cx, y + row, " tok", TFG_DIM, TBG_DEFAULT, 0);
-    row++;
-  }
-  if (row < h) {
-    int cx = x;
-    tui_fmt_count(b1, sizeof b1, a->aux_tokens);
-    cx += d_put(f, cx, y + row, "safety cost ", TFG_DIM, TBG_DEFAULT, 0);
-    cx += d_put(f, cx, y + row, b1, TFG_DEFAULT, TBG_DEFAULT, 0);
-    d_put(f, cx, y + row, " aux", TFG_DIM, TBG_DEFAULT, 0);
-    row++;
-  }
-  if (row < h && a->stats_ok) {
-    char line[64];
-    snprintf(line, sizeof line, "guards %zu %s esc %zu",
-             a->stats.guard_trips, th->bullet, a->stats.escalations);
-    d_put(f, x, y + row++, line, TFG_DEFAULT, TBG_DEFAULT, 0);
-  }
-  if (row < h && a->sstats_ok) {
-    char line[64];
-    snprintf(line, sizeof line, "capped %zu %s clarify %zu",
-             a->sstats.capped, th->bullet, a->sstats.clarifies);
-    d_put(f, x, y + row++, line, TFG_DEFAULT, TBG_DEFAULT, 0);
-  }
-  if (row < h && a->sstats_ok) {
-    tui_fmt_count(b2, sizeof b2, a->sstats.spent_tokens);
-    {
-      char line[48];
-      snprintf(line, sizeof line, "committed %s tok", b2);
-      d_put(f, x, y + row++, line, TFG_DIM, TBG_DEFAULT, 0);
-    }
-  }
-
-}
-
-static void pane_memory(tui_app *a, tui_frame *f, int x, int y, int w,
-                        int h) {
-  int row = 0;
-  char line[64];
-  (void)w;
-  if (!a->mod_ok || !a->mods.asper_ok) {
-    d_put(f, x, y, "asper disabled", TFG_DIM, TBG_DEFAULT, TA_DIM);
-    return;
-  }
-  snprintf(line, sizeof line, "identity   %zu", a->mods.mem_identity);
-  if (row < h) d_put(f, x, y + row++, line, TFG_DEFAULT, TBG_DEFAULT, 0);
-  snprintf(line, sizeof line, "context    %zu", a->mods.mem_context);
-  if (row < h) d_put(f, x, y + row++, line, TFG_DEFAULT, TBG_DEFAULT, 0);
-  snprintf(line, sizeof line, "project    %zu", a->mods.mem_project);
-  if (row < h) d_put(f, x, y + row++, line, TFG_DEFAULT, TBG_DEFAULT, 0);
-  snprintf(line, sizeof line, "deprecated %zu", a->mods.mem_deprecated);
-  if (row < h) d_put(f, x, y + row++, line, TFG_DEFAULT, TBG_DEFAULT, 0);
-  row++;
-  if (row < h) {
-    int cx = x;
-    cx += d_put(f, cx, y + row, "project ", TFG_DIM, TBG_DEFAULT, 0);
-    if (a->mods.project[0] != '\0')
-      d_put(f, cx, y + row, a->mods.project, TFG_ACCENT, TBG_DEFAULT, 0);
-    else
-      d_put(f, cx, y + row, "none", TFG_DIM, TBG_DEFAULT, TA_DIM);
-    row++;
-  }
-  if (row < h) {
-    char ago[16];
-    int cx = x;
-    tui_fmt_ago(ago, sizeof ago, a->mods.mem_last_cycle_at);
-    cx += d_put(f, cx, y + row, "cycle ", TFG_DIM, TBG_DEFAULT, 0);
-    d_put(f, cx, y + row, ago, TFG_DEFAULT, TBG_DEFAULT, 0);
-    row++;
-  }
-}
-
-static void pane_tools(tui_app *a, tui_frame *f, int x, int y, int w,
-                       int h) {
-  const tui_theme *th = &a->theme;
-  int row = 0;
-  char line[80];
-  if (!a->mod_ok || !a->mods.astools_ok) {
-    d_put(f, x, y, "astools disabled", TFG_DIM, TBG_DEFAULT, TA_DIM);
-    return;
-  }
-  snprintf(line, sizeof line, "tools  %zu/%zu enabled",
-           a->mods.tools_enabled, a->mods.tools_total);
-  if (row < h) d_put(f, x, y + row++, line, TFG_DEFAULT, TBG_DEFAULT, 0);
-  snprintf(line, sizeof line, "calls  %zu %s%zu %s%zu",
-           a->mods.tool_invocations, th->check, a->mods.tool_ok, th->cross,
-           a->mods.tool_failed);
-  if (row < h) d_put(f, x, y + row++, line, TFG_DEFAULT, TBG_DEFAULT, 0);
-  snprintf(line, sizeof line, "denied %zu", a->mods.tool_denied);
-  if (row < h) d_put(f, x, y + row++, line, TFG_DIM, TBG_DEFAULT, 0);
-  row++;
-  /* the last few tool_call events, newest last */
-  {
-    uint64_t seq = a->evs.seq;
-    uint64_t i = seq > TUI_EV_CAP ? seq - TUI_EV_CAP : 0;
-    const tui_ev *picks[16];
-    int np = 0, k;
-    for (; i < seq; i++) {
-      const tui_ev *e = ev_at(&a->evs, i);
-      if (e == NULL || strcmp(e->kind, "tool_call") != 0) continue;
-      if (np == 16) {
-        memmove((void *)picks, picks + 1, 15 * sizeof picks[0]);
-        np--;
-      }
-      picks[np++] = e;
-    }
-    if (row >= h) {
-      np = 0;
-    } else if (np > h - row) {
-      k = np - (h - row);
-      memmove((void *)picks, (const void *)(picks + k),
-              (size_t)(np - k) * sizeof picks[0]);
-      np -= k;
-    }
-    for (k = 0; k < np && row < h; k++, row++) {
-      int cx = x;
-      const tui_ev *e = picks[k];
-      cx += d_put(f, cx, y + row, e->ok == 1 ? th->check : th->cross,
-                  e->ok == 1 ? TFG_ACCENT : TFG_RED, TBG_DEFAULT, 0);
-      cx += d_put(f, cx, y + row, " ", TFG_DEFAULT, TBG_DEFAULT, 0);
-      cx += d_putn(f, cx, y + row, e->name, 14, TFG_DEFAULT,
-                   TBG_DEFAULT, 0);
-      cx = x + 17;
-      d_putn(f, cx, y + row, e->extra, w - 17 > 0 ? w - 17 : 0, TFG_DIM,
-             TBG_DEFAULT, 0);
-    }
-  }
-}
-
-static void pane_cache(tui_app *a, tui_frame *f, int x, int y, int w,
-                       int h) {
-  const tui_theme *th = &a->theme;
-  int row = 0;
-  char line[64];
+  p->row++;
+  kv_count(p, "tok aux", a->aux_tokens);
   if (a->stats_ok) {
-    snprintf(line, sizeof line, "hit %zu %s adapt %zu", a->stats.cache_hits,
-             th->bullet, a->stats.cache_adapts);
-    if (row < h)
-      d_put(f, x, y + row++, line, TFG_DEFAULT, TBG_DEFAULT, 0);
-    snprintf(line, sizeof line, "miss %zu %s tool %zu",
-             a->stats.cache_misses, th->bullet, a->stats.tool_cache_hits);
-    if (row < h)
-      d_put(f, x, y + row++, line, TFG_DEFAULT, TBG_DEFAULT, 0);
+    kv_n(p, "cache hit", a->stats.cache_hits);
+    kv_n(p, "cache adapt", a->stats.cache_adapts);
+    kv_n(p, "cache miss", a->stats.cache_misses);
+    kv_n(p, "guard stops", a->stats.guard_trips);
   }
-  row++;
-  if (row < h) d_put(f, x, y + row++, "probes", TFG_DIM, TBG_DEFAULT, 0);
-  {
-    uint64_t seq = a->evs.seq;
-    uint64_t i = seq > TUI_EV_CAP ? seq - TUI_EV_CAP : 0;
-    const tui_ev *picks[8];
-    int np = 0, k;
-    for (; i < seq; i++) {
+
+  head(p, "ALL SESSIONS");
+  if (a->consumption_ok) {
+    kv_count(p, "tok today", (long long)a->consumption.today.charged_tokens);
+    kv_count(p, "tok total", (long long)a->consumption.lifetime.charged_tokens);
+    kv_count(p, "calls", (long long)a->consumption.lifetime.calls);
+  } else {
+    line(p, "journal unreadable", TFG_AMBER);
+  }
+}
+
+/* ── info: the models and the configuration ── */
+
+static void pane_info(pane *p) {
+  tui_app *a = p->a;
+  const tui_theme *th = &a->theme;
+  char text[ASNGN_WORKSPACE_PATH_MAX + 8];
+
+  head(p, "MODELS");
+  for (size_t i = 0; i < a->models_n && p->row < p->h; i++) {
+    const asngn_model_info *m = &a->models[i];
+    int cx = p->x, y = p->y + p->row;
+    cx += d_put(p->f, cx, y, m->resident ? th->dot_on : th->dot_off,
+                m->resident ? TFG_ACCENT : TFG_DIM, TBG_DEFAULT, 0);
+    cx += d_put(p->f, cx, y, " ", TFG_DIM, TBG_DEFAULT, 0);
+    cx += d_putn(p->f, cx, y, m->id, 8, TFG_BRIGHT, TBG_DEFAULT, 0);
+    cx += d_put(p->f, cx, y, " ", TFG_DIM, TBG_DEFAULT, 0);
+    d_putn(p->f, cx, y, m->file, p->x + p->w - cx, TFG_DEFAULT, TBG_DEFAULT, 0);
+    p->row++;
+    snprintf(text, sizeof text, "  %s", m->embedding ? "embedder" : m->roles);
+    line(p, text, TFG_DIM);
+  }
+  if (a->models_n == 0) line(p, "none", TFG_DIM);
+
+  head(p, "CONFIG");
+  kv(p, "mode", asngn_usage_mode_name(a->usage_mode), TFG_DEFAULT);
+  kv(p, "safety", asngn_security_profile_name(a->security_profile), TFG_DEFAULT);
+  kv(p, "confirm", tui_confirm_mode_name(a), TFG_DEFAULT);
+  kv(p, "secrets", a->redact_on ? "hidden" : "shown", a->redact_on ? TFG_DEFAULT : TFG_AMBER);
+  kv(p, "detail",
+     a->detail == ASNGN_DETAIL_TERSE ? "terse" : a->detail == ASNGN_DETAIL_NORMAL ? "normal"
+     : a->detail == ASNGN_DETAIL_RICH ? "rich" : "auto", TFG_DEFAULT);
+  if (a->project_dir[0] != '\0') {
+    fit_path(p, a->project_dir, p->w - 7, text, sizeof text);
+    kv(p, "folder", text, TFG_DEFAULT);
+    if (a->ws_ok && a->ws.branch[0] != '\0') kv(p, "git", a->ws.branch, TFG_DEFAULT);
+    if (a->ws_ok && a->ws.build_adapter[0] != '\0')
+      kv(p, "build", a->ws.build_adapter, TFG_DEFAULT);
+  } else {
+    kv(p, "folder", "none", TFG_DIM);
+  }
+}
+
+/* ── monitor: the tools called and the memory ── */
+
+static void draw_row(pane *p, const tui_ev *e) {
+  const tui_theme *th = &p->a->theme;
+  int y = p->y + p->row, ew = cells(e->extra);
+  if (p->row < p->h) {
+    d_put(p->f, p->x, y, e->ok == 1 ? th->check : e->ok == 0 ? th->cross : th->marker,
+          e->red ? TFG_RED : e->ok < 0 ? TFG_AMBER : TFG_ACCENT, TBG_DEFAULT, 0);
+    d_putn(p->f, p->x + 2, y, e->name, p->w - 3 - ew, e->red ? TFG_RED : TFG_DEFAULT,
+           TBG_DEFAULT, 0);
+    d_put(p->f, p->x + p->w - ew, y, e->extra, TFG_DIM, TBG_DEFAULT, 0);
+  }
+  p->row++;
+}
+
+static void pane_monitor(pane *p) {
+  tui_app *a = p->a;
+  char text[64], ago[16];
+  int memory_rows = a->mod_ok && a->mods.asper_ok ? 8 : 3;
+
+  head(p, "TOOLS");
+  if (!a->mod_ok || !a->mods.astools_ok) {
+    line(p, "off", TFG_DIM);
+  } else {
+    uint64_t seq = a->evs.seq, i = seq > TUI_EV_CAP ? seq - TUI_EV_CAP : 0;
+    int room, n = 0;
+    snprintf(text, sizeof text, "%zu/%zu", a->mods.tools_enabled, a->mods.tools_total);
+    kv(p, "on", text, TFG_DEFAULT);
+    kv_n(p, "calls", a->mods.tool_invocations);
+    kv_n(p, "failed", a->mods.tool_failed);
+    kv_n(p, "denied", a->mods.tool_denied);
+    /* the last calls and warnings, newest at the bottom, above the memory */
+    room = p->h - p->row - memory_rows;
+    for (; i < seq; i++) n += ev_at(&a->evs, i) != NULL;
+    for (i = seq > TUI_EV_CAP ? seq - TUI_EV_CAP : 0; i < seq; i++) {
       const tui_ev *e = ev_at(&a->evs, i);
-      if (e == NULL || strcmp(e->kind, "cache_probe") != 0) continue;
-      if (np == 8) {
-        memmove((void *)picks, (const void *)(picks + 1),
-                7 * sizeof picks[0]);
-        np--;
-      }
-      picks[np++] = e;
-    }
-    for (k = np > h - row - 1 ? np - (h - row - 1) : 0;
-         k < np && row < h - 1; k++, row++) {
-      int cx = x;
-      const tui_ev *e = picks[k];
-      cx += d_putn(f, cx, y + row, e->tier, 6, TFG_DEFAULT, TBG_DEFAULT,
-                   0);
-      cx = x + 7;
-      d_putn(f, cx, y + row, e->extra, w - 7 > 0 ? w - 7 : 0, TFG_DIM,
-             TBG_DEFAULT, 0);
+      if (e == NULL) continue;
+      if (n-- <= room) draw_row(p, e);
     }
   }
-  if (h > 0)
-    d_put(f, x, y + h - 1, "/cache clear", TFG_DIM, TBG_DEFAULT, TA_DIM);
+
+  head(p, "MEMORY");
+  if (!a->mod_ok || !a->mods.asper_ok) {
+    line(p, "off", TFG_DIM);
+    return;
+  }
+  kv_n(p, "about you", a->mods.mem_identity);
+  kv_n(p, "facts", a->mods.mem_context);
+  kv_n(p, "project", a->mods.mem_project);
+  kv_n(p, "retired", a->mods.mem_deprecated);
+  if (a->sstats_ok) kv_count(p, "tok in prompts", (long long)a->sstats.tokens_memory);
+  tui_fmt_ago(ago, sizeof ago, a->mods.mem_last_cycle_at);
+  kv(p, "curated", ago, TFG_DEFAULT);
 }
 
 void panes_draw(tui_app *a, tui_frame *f, int x, int y, int w, int h) {
   const tui_theme *th = &a->theme;
-  int ix, iy, iw, ih;
-  if (w < 12 || h < 4) return;
+  pane p = {a, f, x + 2, y + 1, w - 4, h - 2, 0};
+  int tx = x + 1, i;
+  if (w < 24 || h < 4) return;
   d_box(f, x, y, w, h, th, 0, TFG_DIM, 0);
-  {
-    int tx = x + 1;
+  /* every view in the title, the open one lit: Tab moves along them */
+  for (i = 0; i < PANE_COUNT && tx < x + w - 2; i++) {
     tx += d_put(f, tx, y, " ", TFG_DIM, TBG_DEFAULT, 0);
-    tx += d_put(f, tx, y, PANE_NAME[a->pane], TFG_ACCENT, TBG_DEFAULT, 0);
-    d_put(f, tx, y, " ", TFG_DIM, TBG_DEFAULT, 0);
+    tx += d_putn(f, tx, y, TUI_PANE_NAME[i], x + w - 2 - tx, i == a->pane ? TFG_ACCENT : TFG_DIM,
+                 TBG_DEFAULT, i == a->pane ? TA_BOLD : 0);
   }
-  ix = x + 2;
-  iy = y + 1;
-  iw = w - 4;
-  ih = h - 2;
+  d_put(f, tx, y, " ", TFG_DIM, TBG_DEFAULT, 0);
   switch (a->pane) {
-  case PANE_TRACE: pane_trace(a, f, ix, iy, iw, ih); break;
-  case PANE_STATS: pane_stats(a, f, ix, iy, iw, ih); break;
-  case PANE_MEMORY: pane_memory(a, f, ix, iy, iw, ih); break;
-  case PANE_TOOLS: pane_tools(a, f, ix, iy, iw, ih); break;
-  default: pane_cache(a, f, ix, iy, iw, ih); break;
+  case PANE_STATS: pane_stats(&p); break;
+  case PANE_INFO: pane_info(&p); break;
+  default: pane_monitor(&p); break;
   }
 }

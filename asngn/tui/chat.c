@@ -23,6 +23,12 @@
 #define PFX_ASSIST 8
 #define PFX_REASONING 8
 #define PFX_SYSTEM 2
+#define PFX_WORK 7 /* "tool · " / "plan · " */
+
+/* Calls and plans are shown as written: no markdown in them. */
+static int entry_raw(const chat_entry *e) {
+  return e->role == CHAT_TOOL || e->role == CHAT_PLAN;
+}
 
 void chat_init(tui_chat *c) { memset(c, 0, sizeof *c); }
 
@@ -66,6 +72,19 @@ int chat_append(tui_chat *c, chat_entry *e, const char *s, size_t n) {
   e->text[e->len] = '\0';
   if (c->scroll > 0) c->unseen = 1;
   return 0;
+}
+
+void chat_set(tui_chat *c, chat_entry *e, const char *s) {
+  e->len = 0;
+  e->badge_off = 0;
+  if (e->text != NULL) e->text[0] = '\0';
+  chat_append(c, e, s, strlen(s));
+}
+
+void chat_pop(tui_chat *c) {
+  if (c->n == 0) return;
+  c->n--;
+  free(c->e[c->n].text);
 }
 
 void chat_badge(tui_chat *c, chat_entry *e, const char *badge) {
@@ -181,6 +200,9 @@ static int entry_indent(const chat_entry *e) {
   case CHAT_USER: return PFX_USER;
   case CHAT_ASSISTANT: return PFX_ASSIST;
   case CHAT_REASONING: return PFX_REASONING;
+  case CHAT_DRAFT: return PFX_ASSIST;
+  case CHAT_TOOL:
+  case CHAT_PLAN: return PFX_WORK;
   default: return PFX_SYSTEM;
   }
 }
@@ -215,9 +237,9 @@ static int chat_layout(tui_chat *c, int w) {
       uint8_t bold = 0, code = 0;
       size_t ls;
       while (eol < e->len && s[eol] != '\n') eol++;
-      fence_line = (eol - pos >= 3 && strncmp(s + pos, "```", 3) == 0);
+      fence_line = !entry_raw(e) && (eol - pos >= 3 && strncmp(s + pos, "```", 3) == 0);
       if (fence_line) fence = !fence;
-      if (!fence_line && !fence && eol - pos >= 2 && s[pos] == '-' &&
+      if (!entry_raw(e) && !fence_line && !fence && eol - pos >= 2 && s[pos] == '-' &&
           s[pos + 1] == ' ') {
         bullet = 1;
         pos += 2;
@@ -235,7 +257,7 @@ static int chat_layout(tui_chat *c, int w) {
         l->st_bold = bold;
         l->st_code = code;
         stop = md_fit(s, ls, eol, avail - (bullet != 0 ? 2 : 0),
-                      fence || fence_line, &bold, &code, &next);
+                      fence || fence_line || entry_raw(e), &bold, &code, &next);
         l->start = ls;
         l->end = stop;
         first = 0;
@@ -274,6 +296,17 @@ static void draw_prefix(tui_frame *f, const tui_theme *th, int x, int y,
     x += d_put(f, x, y, th->bullet, TFG_AMBER, TBG_DEFAULT, 0);
     d_put(f, x, y, " ", TFG_AMBER, TBG_DEFAULT, 0);
     break;
+  case CHAT_DRAFT:
+    x += d_put(f, x, y, "asngn ", TFG_DIM, TBG_DEFAULT, 0);
+    x += d_put(f, x, y, th->star, TFG_DIM, TBG_DEFAULT, 0);
+    d_put(f, x, y, " ", TFG_DIM, TBG_DEFAULT, 0);
+    break;
+  case CHAT_TOOL:
+  case CHAT_PLAN:
+    x += d_put(f, x, y, e->role == CHAT_TOOL ? "tool " : "plan ", TFG_ACCENT, TBG_DEFAULT, 0);
+    x += d_put(f, x, y, th->bullet, TFG_ACCENT, TBG_DEFAULT, 0);
+    d_put(f, x, y, " ", TFG_ACCENT, TBG_DEFAULT, 0);
+    break;
   default:
     x += d_put(f, x, y, th->bullet, TFG_DIM, TBG_DEFAULT, 0);
     d_put(f, x, y, " ", TFG_DIM, TBG_DEFAULT, 0);
@@ -302,7 +335,7 @@ static void draw_line(tui_frame *f, const tui_theme *th, int x, int y,
     char ch = s[i];
     uint8_t fg = TFG_DEFAULT, bg = TBG_DEFAULT, attr = 0;
     char glyph[5];
-    if (is_marker(ch, l->fence, code)) {
+    if (is_marker(ch, l->fence || entry_raw(e), code)) {
       if (ch == '`') code = (uint8_t)!code;
       else bold = (uint8_t)!bold;
       i = ni;
@@ -315,6 +348,8 @@ static void draw_line(tui_frame *f, const tui_theme *th, int x, int y,
       attr |= TA_DIM;
     } else if (e->role == CHAT_NOTICE) {
       fg = TFG_AMBER;
+    } else if (e->role == CHAT_DRAFT || e->role == CHAT_TOOL) {
+      fg = TFG_DIM;
     }
     if (l->fence) {
       /* dim on slightly shaded; the 16-color theme maps the shade to

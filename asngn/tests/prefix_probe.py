@@ -17,11 +17,13 @@ import argparse
 import json
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "scripts"))
+from mcp_turn import Agent  # noqa: E402
 
 TURNS = [
     "List the files in the workspace and tell me how many there are.",
@@ -163,12 +165,11 @@ def main():
   }},
 }}
 ''')
-        for i, text in enumerate(TURNS):
-            MODEL.turn = i
-            run = subprocess.run([args.exe, "--root", root, "--allow-degraded", "--session", "probe",
-                                  "--confirm", "allow", "--once", text],
-                                 capture_output=True, text=True, timeout=120)
-            assert run.returncode == 0, f"turn {i + 1} failed: {run.stderr[-2000:]}"
+        with Agent(args.exe, root, allow_tools=True, degraded=True) as agent:
+            for i, text in enumerate(TURNS):
+                MODEL.turn = i
+                outcome, _, events = agent.turn("probe", text, 120)
+                assert outcome == "ASNGN_OK", f"turn {i + 1} failed: {outcome}: {events[-5:]}"
 
         prev = None
         worst_turn = 1.0

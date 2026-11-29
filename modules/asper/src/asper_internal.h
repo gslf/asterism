@@ -202,7 +202,7 @@ typedef struct {
   asper_record *record;    /* INSERT: owned full record */
   char id[37];             /* UPDATE/DEPRECATE/KEEP/SET_LOCKED */
   char *content;           /* UPDATE: owned */
-  bool declared_update;   /* host edit; false for curator/legacy uncertainty */
+  bool declared_update;   /* host edit; false for a curator's uncertain one */
   char *reason;            /* DEPRECATE: owned, may be NULL */
   bool value;              /* SET_LOCKED */
   char (*ids)[37];         /* ACCESS: owned array */
@@ -543,6 +543,11 @@ asper_err asper_enqueue_turn(asper_ctx *c, asper_role role,
  * acknowledged by a successful cycle, and acknowledge one completed batch. */
 asper_err asper_source_replay_pending(asper_ctx *c);
 asper_err asper_source_pending_note(asper_ctx *c, const char *scope);
+/* Forget a scope's place in the admission queue and its queued turns. */
+void asper_source_pending_drop(asper_ctx *c, const char *scope);
+void asper_turn_queue_drop_scope(asper_ctx *c, const char *scope);
+void asper_cycle_slot_acquire(asper_ctx *c);
+void asper_cycle_slot_release(asper_ctx *c);
 asper_err asper_source_pending_capture(asper_ctx *c, size_t *budget);
 void asper_source_pending_release(asper_ctx *c);
 void asper_source_pending_close(asper_ctx *c);

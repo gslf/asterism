@@ -308,6 +308,7 @@ asngn_err asngn_call_execute(asngn_ctx *c, asngn_turn_state *t, const char *line
       os_rwlock_wrlock(&c->lock);
       c->stats.tool_cache_hits++;
       os_rwlock_wrunlock(&c->lock);
+      asngn_tool_show(t, ref, cmd, exec_args, " (same call as before, result reused)");
       asngn_tele_emit(c, "tool_call", t->span_root, NULL, s->slug, t->led.turn, "{cached: true}");
       goto out;
     }
@@ -406,6 +407,7 @@ asngn_err asngn_call_execute(asngn_ctx *c, asngn_turn_state *t, const char *line
         asngn_workspace_refresh(c) == ASNGN_OK)
       memcpy(proof_base, c->workspace.fingerprint, sizeof proof_base);
     asngn_action_event(t, ref, cmd, exec_args, NULL, ASTOOLS_OK, true);
+    asngn_tool_show(t, ref, cmd, exec_args, NULL);
     ae = (astools_err)asngn_tools_invoke(t, selected->tool,
                                          resolved_args ? resolved_args : exec_args, deadline_ms, &r);
     asngn_secrets_free(resolved_args);
@@ -546,6 +548,10 @@ asngn_err asngn_call_execute(asngn_ctx *c, asngn_turn_state *t, const char *line
              (ae == ASTOOLS_OK && r.ok) ? "true" : "false",
              (long long)(core_clock_mono_ms(&c->clock) - t0));
     asngn_tele_emit(c, "tool_call", t->span_root, NULL, s->slug, t->led.turn, data);
+    asngn_tool_show_result(t, ae == ASTOOLS_OK && r.ok,
+                           ae == ASTOOLS_OK && r.ok ? r.result_xcdn
+                           : r.error_message ? r.error_message : r.error_code,
+                           (long long)(core_clock_mono_ms(&c->clock) - t0));
   }
     astools_result_free(&r);
   }

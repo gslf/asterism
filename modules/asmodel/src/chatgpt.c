@@ -501,6 +501,7 @@ static int cg_generate(void *ud, const asmodel_input *input, const char *grammar
     chatgpt_stream_free(&st);
     asmodel_tool_calls_clear(calls);
     chatgpt_stream_init(&st, calls, (size_t)params->max_tokens * 4);
+    st.delta_fn = params->delta_fn; st.delta_ud = params->delta_userdata;
     ctx.stream = &st; ctx.fn = token_fn; ctx.ud = token_ud;
     memset(&rq, 0, sizeof rq);
     rq.method = "POST"; rq.url = u->responses_url; rq.headers = headers; rq.body = body;

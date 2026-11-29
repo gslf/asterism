@@ -99,16 +99,51 @@ static bool dequeue(struct serve_daemon *d, serve_job *out) {
 
 /* ── sessions ─────────────────────────────────────────────────────────── */
 
-static void slug_for(char out[64], int64_t chat, int64_t thread) {
-  snprintf(out, 64, "tg-%s%lld-%lld", chat < 0 ? "n" : "",
-           (long long)(chat < 0 ? -chat : chat), (long long)thread);
+/* A session belongs to one project for good, so a thread has one
+ * conversation outside any project and one in each project it works in. */
+static void slug_for(char out[64], int64_t chat, int64_t thread, const char *project) {
+  char full[160];
+  int n = snprintf(full, sizeof full, "tg-%s%lld-%lld", chat < 0 ? "n" : "",
+                   (long long)(chat < 0 ? -chat : chat), (long long)thread);
+  if (project[0]) snprintf(full + n, sizeof full - (size_t)n, "-%s", project);
+  if (strlen(full) > 63) /* a long project name: a short stable stand-in */
+    snprintf(full + n, sizeof full - (size_t)n, "-p%08x",
+             (unsigned)(core_fnv1a64(project, strlen(project)) & 0xffffffffu));
+  snprintf(out, 64, "%s", full);
+}
+
+/* The thread's project, "" for none. One removed from another frontend
+ * frees the thread again. */
+static void thread_project(struct serve_daemon *d, serve_star *star, int64_t chat,
+                           int64_t thread, char out[41]) {
+  asngn_project_info p;
+  if (serve_binding_project(&d->st, chat, thread, star->cfg.name, out) &&
+      asngn_project_get(star->ctx, out, &p) != ASNGN_OK) {
+    (void)serve_binding_set_project(&d->st, chat, thread, star->cfg.name, "");
+    out[0] = 0;
+  }
+}
+
+/* The thread's open conversation in a project ("" = outside any); with
+ * project NULL, the one running a turn. Caller holds d->mu. */
+static serve_session *thread_session(struct serve_daemon *d, serve_star *star, int64_t chat,
+                                     int64_t thread, const char *project) {
+  for (size_t i = 0; i < SERVE_SESSIONS_MAX; i++) {
+    serve_session *v = &d->sessions[i];
+    if (!v->used || v->chat != chat || v->thread != thread || strncmp(v->slug, "tg-", 3) ||
+        (star && v->star != star))
+      continue;
+    if (project ? !strcmp(v->project, project) : v->task != NULL) return v;
+  }
+  return NULL;
 }
 
 /* Finds or reserves the conversation slot; opens the engine session outside
- * the lock. NULL when the table is full or the session cannot open. */
+ * the lock, creating it in `project` ("" = none) when it does not exist
+ * yet. NULL when the table is full or the session cannot open. */
 static serve_session *session_get(struct serve_daemon *d, serve_star *star,
-                                  const char *slug, aslink_ctx *bot, int64_t chat,
-                                  int64_t thread) {
+                                  const char *slug, const char *project, aslink_ctx *bot,
+                                  int64_t chat, int64_t thread) {
   serve_session *slot = NULL;
   os_mutex_lock(&d->mu);
   for (size_t i = 0; i < SERVE_SESSIONS_MAX && !slot; i++)
@@ -123,6 +158,7 @@ static serve_session *session_get(struct serve_daemon *d, serve_star *star,
         slot->used = true;
         slot->star = star;
         snprintf(slot->slug, sizeof slot->slug, "%s", slug);
+        snprintf(slot->project, sizeof slot->project, "%s", project);
       }
   if (slot) {
     slot->bot = bot;
@@ -134,56 +170,26 @@ static serve_session *session_get(struct serve_daemon *d, serve_star *star,
   if (!slot || !need_open) return slot;
   asngn_session *s = NULL;
   asngn_session_peek_info peek;
-  asngn_project_info proj;
   bool peeked = asngn_session_peek(star->ctx, slug, &peek) == ASNGN_OK;
   bool fresh = !peeked || peek.turns == 0;
-  if (asngn_session_open(star->ctx, slug, &s) != ASNGN_OK) {
+  asngn_err e = peeked ? asngn_session_open(star->ctx, slug, &s)
+                       : asngn_session_create(star->ctx, slug, project[0] ? project : NULL, &s);
+  if (e != ASNGN_OK) {
     os_mutex_lock(&d->mu);
     slot->used = false;
     os_mutex_unlock(&d->mu);
     return NULL;
   }
-  /* A new conversation takes the star's mode; a resumed one keeps its own. */
-  if (fresh) {
+  /* A new conversation takes the star's mode; a resumed one keeps its own.
+   * In a project it needs tools, whatever the star's mode. */
+  if (fresh && !(project[0] && star->cfg.mode == ASNGN_USAGE_CHAT)) {
     (void)asngn_session_set_mode(s, star->cfg.mode);
     (void)asngn_session_set_security_profile(s, star->cfg.profile);
   }
   os_mutex_lock(&d->mu);
   slot->s = s;
-  if (peeked && peek.project[0] && asngn_project_get(star->ctx, peek.project, &proj) == ASNGN_OK)
-    snprintf(slot->project, sizeof slot->project, "%s", proj.name);
   os_mutex_unlock(&d->mu);
   return slot;
-}
-
-/* The thread's project becomes the session's before each turn: its folder
- * is the workspace. Leaving a project restores the star's mode. False when
- * it cannot apply (reported in the thread). */
-static bool apply_project(struct serve_daemon *d, serve_star *star, serve_session *sess,
-                          const serve_job *job) {
-  char want[41] = "";
-  asngn_project_info p;
-  if (job->kind == JOB_MESSAGE)
-    (void)serve_binding_project(&d->st, job->chat, job->thread, star->cfg.name, want);
-  if (want[0] && asngn_project_get(star->ctx, want, &p) != ASNGN_OK) {
-    /* removed from another frontend: the thread is free again */
-    (void)serve_binding_set_project(&d->st, job->chat, job->thread, star->cfg.name, "");
-    want[0] = 0;
-  }
-  if (!strcmp(want, sess->project)) return true;
-  if (asngn_session_project(sess->s, want[0] ? want : NULL) != ASNGN_OK) {
-    serve_sendf(star, job->bot, job->chat, job->thread, false, serve_s(S_ERROR),
-                asngn_last_error(star->ctx));
-    return false;
-  }
-  if (!want[0]) {
-    (void)asngn_session_set_mode(sess->s, star->cfg.mode);
-    (void)asngn_session_set_security_profile(sess->s, star->cfg.profile);
-  }
-  os_mutex_lock(&d->mu);
-  snprintf(sess->project, sizeof sess->project, "%s", want);
-  os_mutex_unlock(&d->mu);
-  return true;
 }
 
 static serve_session *session_by_slug(struct serve_daemon *d, serve_star *star,
@@ -320,16 +326,66 @@ static char *transcribe(struct serve_daemon *d, const char *audio) {
 typedef struct {
   os_mutex mu;
   core_buf out;
-  char status[256];
+  char plan[1600];   /* the steps, one per line */
+  char status[256];  /* what happens now */
+  char call[64];     /* the call the model is writing, and how much of it */
+  size_t call_bytes;
   bool changed;
 } stream_sink;
 
+static void sink_status(stream_sink *s, const char *fmt, ...) {
+  char next[sizeof s->status];
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(next, sizeof next, fmt, ap);
+  va_end(ap);
+  if (!strcmp(next, s->status)) return;
+  memcpy(s->status, next, sizeof next);
+  s->changed = true;
+}
+
+/* A slow model takes minutes between messages: the draft shows its plan
+ * and what it is doing, so the chat is never silent. */
 static void on_stream(const asngn_stream_event *ev, void *ud) {
   stream_sink *s = ud;
   os_mutex_lock(&s->mu);
-  if (ev->kind == ASNGN_STREAM_OUTPUT) (void)core_buf_appends(&s->out, ev->text);
-  else snprintf(s->status, sizeof s->status, "%s", ev->text);
-  s->changed = true;
+  switch (ev->kind) {
+  case ASNGN_STREAM_OUTPUT:
+    (void)core_buf_appends(&s->out, ev->text);
+    s->changed = true;
+    break;
+  case ASNGN_STREAM_PLAN: {
+    size_t n = 0;
+    for (const char *p = ev->text; *p && n + 8 < sizeof s->plan;) {
+      size_t len = strcspn(p, "\n");
+      if (len >= 4 && p[0] == '[' && p[2] == ']')
+        n += (size_t)snprintf(s->plan + n, sizeof s->plan - n, "%s %.*s\n",
+                              p[1] == 'x' ? "\xE2\x9C\x85" : p[1] == '>' ? "\xE2\x96\xB6\xEF\xB8\x8F"
+                                                                          : "\xE2\x96\xAB\xEF\xB8\x8F",
+                              (int)(len - 4 > 200 ? 200 : len - 4), p + 4);
+      if (n >= sizeof s->plan) n = sizeof s->plan - 1;
+      p += len;
+      if (*p) p++;
+    }
+    s->plan[n] = 0;
+    while (n && !core_utf8_valid(s->plan, n)) s->plan[--n] = 0;
+    s->changed = true;
+    break;
+  }
+  case ASNGN_STREAM_THINKING: sink_status(s, "thinking"); break;
+  case ASNGN_STREAM_DRAFT: sink_status(s, "writing the answer"); break;
+  case ASNGN_STREAM_TOOL_START:
+    snprintf(s->call, sizeof s->call, "%s", ev->text);
+    s->call_bytes = 0;
+    sink_status(s, "writing %s", s->call);
+    break;
+  case ASNGN_STREAM_TOOL_INPUT:
+    s->call_bytes += strlen(ev->text);
+    sink_status(s, "writing %s (%.1f kB)", s->call, (double)s->call_bytes / 1000.0);
+    break;
+  case ASNGN_STREAM_TOOL: sink_status(s, "running %.200s", ev->text); break;
+  default: sink_status(s, "%.240s", ev->text); break; /* results, notices, rationale */
+  }
   os_mutex_unlock(&s->mu);
 }
 
@@ -348,8 +404,9 @@ static char *draft_text(stream_sink *s) {
     size_t start = s->out.len > 3500 ? s->out.len - 3500 : 0;
     while (start < s->out.len && (s->out.data[start] & 0xC0) == 0x80) start++;
     core_buf_appends(&b, s->out.data + start);
-  } else if (s->status[0]) {
-    core_buf_printf(&b, "⏳ %s", s->status);
+  } else if (s->status[0] || s->plan[0]) {
+    core_buf_appends(&b, s->plan);
+    if (s->status[0]) core_buf_printf(&b, "⏳ %s", s->status);
   }
   s->changed = false;
   os_mutex_unlock(&s->mu);
@@ -434,7 +491,7 @@ static bool fetch_attachment(struct serve_daemon *d, serve_session *sess, serve_
 
 static void run_job(struct serve_daemon *d, serve_job *job) {
   serve_star *star = job->star;
-  char slug[64];
+  char slug[64], project[41] = "";
   asngn_origin origin = job->origin;
   char *text = job->text;
   job->text = NULL;
@@ -449,9 +506,14 @@ static void run_job(struct serve_daemon *d, serve_job *job) {
     job->thread = d->st.routine_thread;
     snprintf(slug, sizeof slug, "rt-%.60s", job->routine);
   } else {
-    slug_for(slug, job->chat, job->thread);
+    thread_project(d, star, job->chat, job->thread, project);
+    os_mutex_lock(&d->mu);
+    serve_session *live = thread_session(d, star, job->chat, job->thread, project);
+    if (live) snprintf(slug, sizeof slug, "%s", live->slug);
+    os_mutex_unlock(&d->mu);
+    if (!live) slug_for(slug, job->chat, job->thread, project);
   }
-  serve_session *sess = session_get(d, star, slug, job->bot, job->chat, job->thread);
+  serve_session *sess = session_get(d, star, slug, project, job->bot, job->chat, job->thread);
   if (!sess) {
     serve_sendf(star, job->bot, job->chat, job->thread, false, serve_s(S_ERROR),
                 "session");
@@ -472,10 +534,6 @@ static void run_job(struct serve_daemon *d, serve_job *job) {
   if (busy) {
     if (job->kind == JOB_MESSAGE)
       serve_send(star, job->bot, job->chat, job->thread, serve_s(S_BUSY), false);
-    free(text);
-    return;
-  }
-  if (!apply_project(d, star, sess, job)) {
     free(text);
     return;
   }
@@ -836,10 +894,8 @@ static void cmd_new(struct serve_daemon *d, serve_star *star, aslink_ctx *bot,
 
 static void cmd_stop(struct serve_daemon *d, serve_star *star, aslink_ctx *bot,
                      int64_t chat, int64_t thread) {
-  char slug[64];
-  slug_for(slug, chat, thread);
   os_mutex_lock(&d->mu);
-  serve_session *sess = session_by_slug(d, star, slug);
+  serve_session *sess = thread_session(d, star, chat, thread, NULL);
   asngn_task *task = sess ? sess->task : NULL;
   os_mutex_unlock(&d->mu);
   /* The runner frees the task; cancel only signals it. */
@@ -947,6 +1003,30 @@ static void cmd_project(struct serve_daemon *d, serve_star *star, aslink_ctx *bo
       serve_sendf(star, bot, chat, thread, false, serve_s(S_TOPIC_CREATED), p.name);
   } else if (!strcmp(word, "rm")) {
     next_word(&args, name, sizeof name);
+    /* Its conversations go with it: the open ones close first. */
+    asngn_session *closing[SERVE_SESSIONS_MAX];
+    size_t closing_n = 0;
+    bool working = false;
+    os_mutex_lock(&d->mu);
+    for (size_t i = 0; i < SERVE_SESSIONS_MAX; i++)
+      if (d->sessions[i].used && d->sessions[i].star->ctx == star->ctx &&
+          !strcmp(d->sessions[i].project, name))
+        working = working || d->sessions[i].task != NULL;
+    for (size_t i = 0; !working && i < SERVE_SESSIONS_MAX; i++) {
+      serve_session *v = &d->sessions[i];
+      if (!v->used || v->star->ctx != star->ctx || strcmp(v->project, name)) continue;
+      if (v->s) closing[closing_n++] = v->s;
+      free(v->last_request);
+      free(v->last_answer);
+      memset(v, 0, sizeof *v);
+    }
+    os_mutex_unlock(&d->mu);
+    if (working) {
+      serve_sendf(star, bot, chat, thread, false, serve_s(S_ERROR),
+                  "a task is running in this project: /stop it first");
+      return;
+    }
+    for (size_t i = 0; i < closing_n; i++) asngn_session_close(closing[i]);
     if (asngn_project_get(star->ctx, name, &p) != ASNGN_OK ||
         asngn_project_remove(star->ctx, name) != ASNGN_OK) {
       serve_sendf(star, bot, chat, thread, false, serve_s(S_ERROR), asngn_last_error(star->ctx));
@@ -1000,10 +1080,10 @@ static bool handle_command(struct serve_daemon *d, aslink_ctx *bot, const aslink
   else if (is_cmd(word, "project") || is_cmd(word, "projects"))
     cmd_project(d, star, bot, chat, thread, args);
   else if (is_cmd(word, "skill")) {
-    char slug[64];
-    slug_for(slug, chat, thread);
+    char here[41];
+    thread_project(d, star, chat, thread, here);
     os_mutex_lock(&d->mu);
-    serve_session *sess = session_by_slug(d, star, slug);
+    serve_session *sess = thread_session(d, star, chat, thread, here);
     os_mutex_unlock(&d->mu);
     serve_skills_command(d, star, bot, chat, thread, sess, args);
   } else return false;
@@ -1014,13 +1094,9 @@ static bool handle_command(struct serve_daemon *d, aslink_ctx *bot, const aslink
 
 static void dispatch(struct serve_daemon *d, aslink_ctx *bot, const aslink_update *u) {
   if (u->kind == ASLINK_UPDATE_STOP) {
-    char slug[64];
-    slug_for(slug, u->chat_id, u->thread_id);
     os_mutex_lock(&d->mu);
-    asngn_task *task = NULL;
-    for (size_t i = 0; i < SERVE_SESSIONS_MAX && !task; i++)
-      if (d->sessions[i].used && !strcmp(d->sessions[i].slug, slug))
-        task = d->sessions[i].task;
+    serve_session *live = thread_session(d, NULL, u->chat_id, u->thread_id, NULL);
+    asngn_task *task = live ? live->task : NULL;
     os_mutex_unlock(&d->mu);
     if (task && u->chat_id == d->st.owner_chat) asngn_task_cancel(task);
     return;

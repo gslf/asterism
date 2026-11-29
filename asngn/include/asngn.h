@@ -137,12 +137,33 @@ asngn_err asngn_last_context_diagnostics(
 
 /* ---- sessions ---------------------------------------------------------- */
 
-/* slug NULL creates a new session with a generated slug. */
+/* A session belongs to one project, or to none, from the moment it is
+ * created and for good.
+ *   In a project: it works in the project's folder, which all the sessions
+ *   of that project share, one turn at a time. It starts in coding mode.
+ *   In none: it has no project folder. asngn_session_create starts it in
+ *   chat mode, a conversation that runs no tools. Given another mode, its
+ *   tools work in a private scratch folder kept with the session.
+ * An engine opened on one fixed workspace has no projects: every session
+ * works in that workspace and starts in coding mode. */
+
+/* Create a session. project NULL: in no project. slug NULL: a generated
+ * name. ASNGN_ERR_INVALID when the name is taken, ASNGN_ERR_NOT_FOUND for
+ * an unknown project, ASNGN_ERR_UNSUPPORTED for a project on an engine
+ * bound to one workspace. */
+asngn_err asngn_session_create(asngn_ctx *c, const char *slug,
+                               const char *project, asngn_session **out);
+/* Open a session. For hosts that drive the engine themselves, one that does
+ * not exist yet is made on the spot: in no project and in coding mode, its
+ * tools working in its private scratch folder. slug NULL makes one with a
+ * generated name. */
 asngn_err asngn_session_open (asngn_ctx *c, const char *slug,
                               asngn_session **out);
 void      asngn_session_close(asngn_session *s);
-/* Delete a session's directory (transcript, ledger, summary, blobs).
- * Fails with ASNGN_ERR_BUSY while that session is open. Irreversible. */
+/* Delete a session and everything kept for it: its folder, its
+ * conversation in memory and what memory learned from it, its stored
+ * objects and its cached answers. Fails with ASNGN_ERR_BUSY while that
+ * session is open. Irreversible. */
 asngn_err asngn_session_delete(asngn_ctx *c, const char *slug);
 
 /* Read a session's headline numbers from disk without opening it. */
@@ -151,7 +172,7 @@ typedef struct {
   long long spent_tokens;  /* committed-turn projection, not consumption */
   long long created_at;    /* unix seconds UTC                        */
   long long last_turn_at;  /* unix seconds UTC; 0 = no turns yet      */
-  char      project[65];   /* active ⁂ asper project or ""              */
+  char      project[65];   /* the project it belongs to, or ""        */
 } asngn_session_peek_info;
 asngn_err asngn_session_peek(asngn_ctx *c, const char *slug,
                              asngn_session_peek_info *out);
@@ -159,6 +180,8 @@ asngn_err asngn_session_list (asngn_ctx *c, char ***out_slugs,
                               size_t *out_n);
 /* Slug of an open session; session-owned, valid until close. */
 const char *asngn_session_slug(const asngn_session *s);
+/* The project an open session belongs to, "" for none; valid until close. */
+const char *asngn_session_project_name(const asngn_session *s);
 asngn_err asngn_session_set_mode(asngn_session *s, asngn_usage_mode mode);
 asngn_err asngn_session_set_security_profile(
     asngn_session *s, asngn_security_profile profile);
@@ -199,10 +222,31 @@ void asngn_set_event_sink(asngn_ctx *c, asngn_event_fn fn, void *ud);
 /* Accepted answer output; called from the agent worker thread. */
 typedef void (*asngn_token_fn)(const char *utf8, void *ud);
 
+/* What a turn reports while it runs. OUTPUT is the accepted answer. The
+ * kinds from THINKING on show the work as it happens; they are for display
+ * and are not part of the answer.
+ *   THINKING, DRAFT, TOOL_INPUT  pieces of text, in order, as the model
+ *                                writes them: its reasoning, its message,
+ *                                the arguments of the call it is writing
+ *   TOOL_START                   the model began writing a call: its name
+ *   TOOL                         a call is about to run: "fs.write {...}"
+ *   TOOL_RESULT                  how it ended: "ok ..." or "failed ..."
+ *   PLAN                         the whole plan, one step per line, each
+ *                                starting with "[x] " done, "[>] " in
+ *                                progress or "[ ] " to do
+ * A response that is cut off or rejected is discarded: the pieces shown for
+ * it are then followed by a NOTICE. */
 typedef enum {
   ASNGN_STREAM_OUTPUT = 0,
   ASNGN_STREAM_REASONING,
-  ASNGN_STREAM_NOTICE
+  ASNGN_STREAM_NOTICE,
+  ASNGN_STREAM_THINKING,
+  ASNGN_STREAM_DRAFT,
+  ASNGN_STREAM_TOOL_START,
+  ASNGN_STREAM_TOOL_INPUT,
+  ASNGN_STREAM_TOOL,
+  ASNGN_STREAM_TOOL_RESULT,
+  ASNGN_STREAM_PLAN
 } asngn_stream_kind;
 
 typedef struct {
@@ -408,6 +452,9 @@ typedef struct {
   double   qpt_rolling;           /* window of 20                        */
   uint64_t world_epoch;
   long long spent_tokens;         /* committed-turn projection, not consumption */
+  long long created_at;           /* unix seconds UTC                    */
+  long long last_turn_at;         /* unix seconds UTC; 0 = no turns yet  */
+  size_t   last_prompt_tokens;    /* what the last turn sent to the model */
 } asngn_session_stats;
 asngn_err asngn_session_get_stats(asngn_session *s,
                                   asngn_session_stats *out);
@@ -460,9 +507,10 @@ asngn_err asngn_recall(asngn_ctx *c, const char *question, char **out);
 
 /* A project is a named folder the agent works in: a new one under
  * <root>/projects/<name>, or an existing directory of the machine. Its
- * name is also its ⁂ asper project, so memory stays partitioned per
- * project. The registry is <root>/projects.xcdn; removing a project never
- * touches its folder. */
+ * name is also its ⁂ asper project, so memory and the answer cache stay
+ * partitioned per project. Sessions are created inside it with
+ * asngn_session_create. The registry is <root>/projects.xcdn; removing a
+ * project never touches its folder. */
 #define ASNGN_PROJECT_NAME_MAX 40
 typedef struct {
   char      name[ASNGN_PROJECT_NAME_MAX + 1]; /* slug                   */
@@ -476,6 +524,9 @@ typedef struct {
  * is allowed) and folders inside or around another project's. */
 asngn_err asngn_project_add(asngn_ctx *c, const char *name, const char *path,
                             asngn_project_info *out);
+/* Takes the project off the list and deletes its sessions and its memory;
+ * the folder and its files stay. ASNGN_ERR_BUSY while one of its sessions
+ * is open. */
 asngn_err asngn_project_remove(asngn_ctx *c, const char *name);
 asngn_err asngn_project_get(asngn_ctx *c, const char *name,
                             asngn_project_info *out);
@@ -487,14 +538,6 @@ asngn_err asngn_projects_list(asngn_ctx *c, asngn_project_info **out,
 int asngn_project_busy(asngn_ctx *c, const char *name, char *slug,
                        size_t slug_size);
 
-/* Select the session's project; NULL deselects. A registered project is
- * also the session's workspace: tools and delegates work in its folder,
- * one turn at a time across sessions, and a chat session switches to
- * coding (coding-sandboxed). Any other slug only selects the ⁂ asper
- * project. Projects need session workspaces: ASNGN_ERR_UNSUPPORTED on an
- * engine bound to one workspace. The semantic cache is additionally
- * partitioned by the project slug. */
-asngn_err asngn_session_project(asngn_session *s, const char *slug);
 /* ⁂ asper projects (memory partitions), registered or not. */
 asngn_err asngn_memory_project_list(asngn_ctx *c, char ***out_slugs,
                                     size_t *out_n);

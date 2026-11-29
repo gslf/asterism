@@ -24,6 +24,18 @@ void asper_turn_queue_release(asper_ctx *c, const asper_turn *turns, size_t n) {
   os_mutex_unlock(&c->ev_mu);
 }
 
+void asper_turn_queue_drop_scope(asper_ctx *c, const char *scope) {
+  size_t kept = 0;
+  os_mutex_lock(&c->ev_mu);
+  for (size_t i = 0; i < c->turns_n; i++) {
+    if (strcmp(c->turns[i].scope, scope)) { c->turns[kept++] = c->turns[i]; continue; }
+    c->turns_bytes -= strlen(c->turns[i].text) + 1;
+    free(c->turns[i].text);
+  }
+  c->turns_n = kept;
+  os_mutex_unlock(&c->ev_mu);
+}
+
 asper_err asper_enqueue_turn(asper_ctx *c, asper_role role,
                              const char *text_utf8, core_time now,
                              const char *source_id, const char *scope, const char *object_ref) {

@@ -2,6 +2,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+typedef struct { char reasoning[64], name[64], arguments[128]; } live_view;
+static void live_piece(asmodel_delta_kind kind, int index, const char *text, size_t len, void *ud) {
+  live_view *v = ud;
+  char *to = kind == ASMODEL_DELTA_REASONING ? v->reasoning : kind == ASMODEL_DELTA_TOOL_NAME ? v->name :
+      kind == ASMODEL_DELTA_TOOL_ARGUMENTS ? v->arguments : NULL;
+  if (to && !index && strlen(to) + len < 64) strncat(to, text, len);
+}
 int test_tools_wire(const char *url) {
   const char *cases[] = {"good","name","duplicate","arguments","missing","length","reused"};
   asmodel_tool_schema schema = {"read","Read a file","{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}"};
@@ -21,6 +28,8 @@ int test_tools_wire(const char *url) {
     asmodel_provider provider = {0}; asmodel_generation_info info = {0};
     asmodel_generate_params params = {.max_tokens=64,.tools=&tools,.result_info=&info,
         .reasoning=responses ? ASMODEL_REASONING_REQUIRED_OFF : ASMODEL_REASONING_DEFAULT};
+    live_view live = {0};
+    params.delta_fn = live_piece; params.delta_userdata = &live;
     if (asmodel_openai_provider_create(&spec,&provider,error,sizeof error)) return 1;
     int rc = provider.generate(provider.userdata,&input,NULL,&params,NULL,NULL,NULL,&text,NULL,NULL);
     int expected = i == 0 ? ASMODEL_OK : i == 5 ? ASMODEL_ERR_LIMIT : ASMODEL_ERR_BACKEND;
@@ -28,6 +37,9 @@ int test_tools_wire(const char *url) {
     if (!i) bad |= calls.count != 1 || info.finish_reason != ASMODEL_FINISH_TOOL_CALLS ||
         strcmp(calls.calls[0].name,"read") || strcmp(calls.calls[0].arguments,"{\"path\":\"café.c\"}");
     else bad |= calls.count != 0;
+    /* The call is visible while it is written, before it is accepted. */
+    if (!i && !responses) bad |= strcmp(live.reasoning,"weighing") || strcmp(live.name,"read") ||
+        strcmp(live.arguments,"{\"path\":\"café.c\"}");
     free(text); provider.destroy(provider.userdata);
     if (bad) { fprintf(stderr,"tool wire failure: %s responses=%d rc=%d\n",cases[i],responses,rc); return 1; }
   }

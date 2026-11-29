@@ -88,6 +88,7 @@ typedef struct {
   bytes *reply;
   asmodel_token_fn progress_fn;
   void *progress_ud;
+  asmodel_openai_live *live;
 } write_ud;
 
 static size_t curl_write(char *ptr, size_t sz, size_t nm, void *ud) {
@@ -99,6 +100,7 @@ static size_t curl_write(char *ptr, size_t sz, size_t nm, void *ud) {
    * reasoning text as assistant output. */
   if (n > 0 && w->progress_fn)
     w->progress_fn("", 0, w->progress_ud);
+  asmodel_openai_live_feed(w->live, w->reply->p, w->reply->n);
   return n;
 }
 typedef struct { volatile int *cancel; } cancel_ud;
@@ -140,7 +142,7 @@ static int endpoint(const char *base, const char *suffix, char **out) {
 static int post_json(oai_provider *u, const char *suffix, const char *body,
                      volatile int *cancel, bytes *reply,
                      asmodel_token_fn progress_fn, void *progress_ud,
-                     int64_t deadline_ms,
+                     asmodel_openai_live *live, int64_t deadline_ms,
                      char *error, size_t error_size) {
 #ifdef ASMODEL_WITH_CURL
   CURL *curl = NULL;
@@ -173,6 +175,7 @@ static int post_json(oai_provider *u, const char *suffix, const char *body,
   writer.reply = reply;
   writer.progress_fn = progress_fn;
   writer.progress_ud = progress_ud;
+  writer.live = live;
   curl_easy_setopt(curl, CURLOPT_URL, url);
   curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
   curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body);
@@ -316,6 +319,7 @@ done:
         !winhttp_budget(request, started, deadline_ms) ||
         putn(reply, chunk, got)) { free(chunk); goto done; }
     if (got > 0 && progress_fn) progress_fn("", 0, progress_ud);
+    asmodel_openai_live_feed(live, reply->p, reply->n);
     free(chunk);
   } while (available);
   if (status < 200 || status >= 300) {
@@ -537,7 +541,7 @@ static int oai_generate(void *ud, const asmodel_input *input,
      * boundary and keeps cancellation responsive.  Preserve the conservative
      * non-streaming default only for an unknown generic-compatible server
      * when the caller did not request progress. */
-    stream_chat = token_fn != NULL ||
+    stream_chat = token_fn != NULL || params->delta_fn != NULL ||
                   u->remote_provider != ASMODEL_REMOTE_GENERIC;
     if (asmodel_input_json(input,0,&encoded) != ASMODEL_OK ||
         putsb(&body, "{\"model\":") || json_string(&body,u->model) ||
@@ -581,10 +585,11 @@ static int oai_generate(void *ud, const asmodel_input *input,
     int64_t remaining = params->deadline_ms;
     if (remaining > 0 && (remaining -= os_monotonic_ms()-started) <= 0) { rc = ASMODEL_ERR_TIMEOUT; goto done; }
     info->usage_known = 0;
+    asmodel_openai_live live = {params->delta_fn, params->delta_userdata, 0};
     int http_rc = post_json(
         u, use_responses ? "/responses" : "/chat/completions", body.p,
         cancel, &reply, stream_chat ? token_fn : NULL, token_ud,
-        remaining, error, sizeof error);
+        stream_chat && live.fn ? &live : NULL, remaining, error, sizeof error);
     if (http_rc != 0) {
       snprintf(info->error, sizeof info->error, "%s",
                error[0] ? error : "OpenAI-compatible HTTP request failed");
@@ -673,7 +678,7 @@ static int oai_embed(void *ud, const char *const *texts, size_t count, int is_qu
     rc = ASMODEL_ERR_TIMEOUT; goto done;
   }
   info->usage_known = 0;
-  int http = post_json(u,"/embeddings",body.p,p.cancel,&reply,NULL,NULL,p.deadline_ms,info->error,sizeof info->error);
+  int http = post_json(u,"/embeddings",body.p,p.cancel,&reply,NULL,NULL,NULL,p.deadline_ms,info->error,sizeof info->error);
   if (http) { rc = p.cancel && *p.cancel ? ASMODEL_ERR_CANCELLED : http == -2 ? ASMODEL_ERR_TIMEOUT : ASMODEL_ERR_BACKEND; goto done; }
   rc = asmodel_openai_vectors(reply.p,count,u->dim,out,&info->input_tokens,&info->usage_known);
   if (rc == ASMODEL_OK) info->completed = count;

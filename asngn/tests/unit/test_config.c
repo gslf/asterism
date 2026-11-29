@@ -117,7 +117,7 @@ TEST(defaults_spot_check) {
   ASSERT_EQ_INT(cfg.log_level, ASNGN_LOG_INFO);
   ASSERT_TRUE(cfg.log_path == NULL);
   ASSERT_EQ_INT(cfg.theme, ASNGN_THEME_ASTERISM);
-  ASSERT_EQ_STR(cfg.sidebar, "trace");
+  ASSERT_EQ_STR(cfg.inspector, "stats");
   ASSERT_EQ_INT(cfg.tool_limit, 16);
   ASSERT_EQ_INT(cfg.tool_schema_bytes, 24000);
   ASSERT_EQ_INT(cfg.mcp_autoconfirm, ASNGN_CONFIRM_DENY);
@@ -186,7 +186,7 @@ TEST(overlay_overrides) {
   ASSERT_EQ_INT(cfg.s_draft.max_tokens, 12000);
   ASSERT_EQ_DBL(cfg.s_answer.top_p, 0.9, 1e-9);     /* untouched        */
   ASSERT_EQ_DBL(cfg.s_decide.repeat_penalty, 1.3, 1e-9);
-  ASSERT_EQ_INT(cfg.s_decide.max_tokens, 1024);     /* untouched        */
+  ASSERT_EQ_INT(cfg.s_decide.max_tokens, 0);        /* untouched        */
   ASSERT_EQ_INT(cfg.tool_schema_bytes, 1234);
   ASSERT_EQ_STR(cfg.astools_workspace, "session");
   ASSERT_EQ_INT(cfg.max_escalations, 0);            /* 0 is allowed     */

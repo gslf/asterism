@@ -300,6 +300,30 @@ static void sess_apply_manifest(asngn_session *s, const xcdn_node_t *node) {
   /* pinned list is applied after the transcript loads (needs ordinals) */
 }
 
+asngn_err asngn_session_manifest_project(asngn_ctx *c, const char *slug,
+                                         char out[65]) {
+  struct xcdn_document *doc = NULL;
+  char *dir, *path;
+  asngn_err e;
+  out[0] = '\0';
+  dir = os_path_join(c->sessions_dir, slug);
+  path = dir != NULL ? os_path_join(dir, "session.xcdn") : NULL;
+  free(dir);
+  if (path == NULL) return ASNGN_ERR_NOMEM;
+  e = asngn_stream_load(c, path, "session manifest", &doc);
+  free(path);
+  if (e != ASNGN_OK || doc == NULL) return e;
+  {
+    xcdn_document_t *d = (xcdn_document_t *)doc;
+    const char *p = d->values_len > 0
+                        ? asngn_xstr(asngn_xfield(d->values[0]->value, "project"))
+                        : NULL;
+    if (p != NULL) snprintf(out, 65, "%s", p);
+    xcdn_document_free(d);
+  }
+  return ASNGN_OK;
+}
+
 /* ── transcript view ──────────────────────────────────────────────────── */
 
 static asngn_err sess_log_reserve(asngn_session *s) {
@@ -420,6 +444,22 @@ out:
   return e;
 }
 
+asngn_err asngn_session_object_put(asngn_session *s, const void *data,
+                                   size_t len, char out_ref[72]) {
+  asngn_err e = asngn_modules_object_put(s->ctx, data, len, out_ref);
+  char *path;
+  FILE *f;
+  if (e != ASNGN_OK) return e;
+  path = sess_path(s, "objects.log");
+  if (path == NULL) return ASNGN_ERR_NOMEM;
+  f = os_fopen(path, "ab");
+  free(path);
+  if (f == NULL) return asngn_seterr(s->ctx, ASNGN_ERR_IO, "session %s: cannot note an object", s->slug);
+  if (fprintf(f, "%s\n", out_ref) < 0) e = ASNGN_ERR_IO;
+  if (fclose(f) != 0) e = ASNGN_ERR_IO;
+  return e;
+}
+
 /* ── blobs ───────────────────────────────────────────────────────────── */
 
 asngn_err asngn_session_add_blob(asngn_session *s, const char *invocation_id,
@@ -439,7 +479,7 @@ asngn_err asngn_session_add_blob(asngn_session *s, const char *invocation_id,
     s->blobs_cap = cap;
   }
   if (c->asper_ok) {
-    e = asngn_modules_object_put(c, text, len, object_ref);
+    e = asngn_session_object_put(s, text, len, object_ref);
     if (e != ASNGN_OK) return e;
   } else {
     return ASNGN_ERR_UNSUPPORTED;

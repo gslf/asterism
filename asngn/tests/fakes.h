@@ -56,6 +56,7 @@ typedef struct {
   size_t input_messages;
   asmodel_role input_roles[8];
   char *last_native_results;
+  char *last_state;   /* text of the most recent request's last message */
   int native_calls;
   asngn_err native_error; /* force an error after proposing calls */
   int calls;          /* generate() invocations                 */

@@ -31,7 +31,10 @@
       adapter: "std", judge: "std", embedder: "embed",
     },
     sampling: {
-      decide: { temp: 1.0, top_p: 0.95, max_tokens: 8192 },
+      // No max_tokens here: a response may use what is left of the context.
+      // A response that still gets cut runs nothing; the model is told to
+      // send smaller parts.
+      decide: { temp: 1.0, top_p: 0.95 },
       answer: { temp: 1.0, top_p: 0.95 },
     },
   },

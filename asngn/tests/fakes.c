@@ -59,6 +59,7 @@ void fake_model_dispose(fake_model *fm) {
   if (!fm) return;
   for (i = 0; i < fm->n; i++) free(fm->replies[i]);
   free(fm->replies);
+  free(fm->last_state);
   free(fm->last_system);
   free(fm->last_user);
   free(fm->last_schema); fm->last_schema = NULL;
@@ -127,6 +128,10 @@ static asngn_err native_reply(fake_model *fm, const asmodel_input *input,
       if (!strncmp(schema->description, name, strlen(name)) && schema->description[strlen(name)] == ':') {
         name = schema->name; break;
       }
+    }
+    if (params->delta_fn) { /* a real server shows the call while it writes it */
+      params->delta_fn(ASMODEL_DELTA_TOOL_NAME, (int)i, name, strlen(name), params->delta_userdata);
+      params->delta_fn(ASMODEL_DELTA_TOOL_ARGUMENTS, (int)i, args, strlen(args), params->delta_userdata);
     }
     asmodel_tool_call *out = &params->tools->output->calls[params->tools->output->count++];
     out->id = core_strdup(id); out->name = core_strdup(name); out->arguments = core_strdup(args);
@@ -252,6 +257,10 @@ static asngn_err fake_model_generate(void *ud, const asmodel_input *input,
   const char *sys = input->messages[0].blocks[0].text;
   const char *user = input->messages[1].blocks[0].text;
   int ti = 0, to = 0;
+  const asmodel_message *last = &input->messages[input->count - 1];
+  free(fm->last_state);
+  fm->last_state = core_strdup(last->count ? last->blocks[0].text : "");
+  if (p->delta_fn) p->delta_fn(ASMODEL_DELTA_REASONING, 0, "considering", 11, p->delta_userdata);
   asngn_err e = fake_model_generate_impl(ud,sys,user,gbnf,p,fn,fn_ud,cancel,out,&ti,&to);
   if (e == ASNGN_OK) e = native_reply(fm,input,p,out);
   if (in) *in = ti;

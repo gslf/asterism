@@ -232,7 +232,7 @@ int tui_term_open(tui_term *t, int truecolor_hint) {
     fprintf(stderr,
             "asterism: the interactive TUI needs a terminal "
             "(TERM=dumb or output is not a tty).\n"
-            "       try: asterism --once \"your message\"\n");
+            "       from a program, use: asterism mcp\n");
     return -1;
   }
 
@@ -319,7 +319,7 @@ int tui_term_open(tui_term *t, int truecolor_hint) {
     fprintf(stderr,
             "asterism: the interactive TUI needs a terminal "
             "(output is not a console).\n"
-            "       try: asterism --once \"your message\"\n");
+            "       from a program, use: asterism mcp\n");
     return -1;
   }
   t->h_in = hin;
@@ -346,7 +346,7 @@ int tui_term_open(tui_term *t, int truecolor_hint) {
     /* pre-Win10 conhost: no VT processing, the UI cannot render */
     fprintf(stderr,
             "asterism: this console has no VT support; use Windows 10+ "
-            "(Windows Terminal recommended), or: asterism --once \"...\"\n");
+            "(Windows Terminal recommended).\n");
     CloseHandle((HANDLE)t->wake_ev);
     t->wake_ev = NULL;
     return -1;
@@ -762,6 +762,18 @@ int tui_term_read_keys(tui_term *t, tui_key *out, int max) {
     } else if (c == 0x0E) {
       nk = key_push(out, max, nk, TK_CTRL_N, NULL);
       i++;
+    } else if (c == 0x18) {
+      nk = key_push(out, max, nk, TK_CTRL_X, NULL);
+      i++;
+    } else if (c == 0x02) {
+      nk = key_push(out, max, nk, TK_CTRL_B, NULL);
+      i++;
+    } else if (c >= 0x01 && c <= 0x1A) { /* any other Ctrl+letter */
+      char ch[2];
+      ch[0] = (char)('a' + c - 1);
+      ch[1] = '\0';
+      nk = key_push(out, max, nk, TK_CTRL, ch);
+      i++;
     } else if (c < 0x20) {
       i++; /* other control bytes: ignore */
     } else {
@@ -858,11 +870,18 @@ static int win_decode_key(tui_term *t, const KEY_EVENT_RECORD *k,
   case 0x19: return TK_CTRL_Y;
   case 0x10: return TK_CTRL_P;
   case 0x0E: return TK_CTRL_N;
+  case 0x18: return TK_CTRL_X;
+  case 0x02: return TK_CTRL_B;
   case L'\r': return TK_ENTER;
   case L'\n': return TK_NEWLINE;
   case 0x08: case 0x7F: return TK_BACKSPACE;
   case L'\t': return TK_TAB;
   default: break;
+  }
+  if (wc >= 0x01 && wc <= 0x1A) { /* any other Ctrl+letter */
+    u8[0] = (char)('a' + wc - 1);
+    u8[1] = '\0';
+    return TK_CTRL;
   }
   if (wc < 0x20) return TK_NONE; /* other control chars: ignore */
   if (wc >= 0xD800 && wc <= 0xDBFF) { /* high surrogate: hold */
@@ -911,7 +930,7 @@ int tui_term_read_keys(tui_term *t, tui_key *out, int max) {
       /* Repeats beyond the budget are auto-repeat spam; dropping them
        * loses nothing a user can notice. */
       for (r = 0; r < reps && nk < max; r++)
-        nk = key_push(out, max, nk, kind, kind == TK_CHAR ? u8 : NULL);
+        nk = key_push(out, max, nk, kind, kind == TK_CHAR || kind == TK_CTRL ? u8 : NULL);
     } else if (rec.EventType == WINDOW_BUFFER_SIZE_EVENT) {
       /* Handled like SIGWINCH: flag it and wake the loop so the next
        * drain re-measures and repaints. */

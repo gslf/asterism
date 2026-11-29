@@ -72,7 +72,9 @@ void asngn_config_defaults(asngn_config *cfg) {
   cfg->s_classify.temp = 0.0; cfg->s_classify.top_p = 0.0;
   cfg->s_classify.max_tokens = 64; cfg->s_classify.repeat_penalty = 0.0;
   cfg->s_decide.temp = 0.0; cfg->s_decide.top_p = 0.0;
-  cfg->s_decide.max_tokens = 1024; /* professional structured actions */
+  /* 0: 1024 for one structured action; what fits in the context when the
+   * model calls tools natively. */
+  cfg->s_decide.max_tokens = 0;
   /* greedy decode under a grammar can lock into repeating a legal
    * phrase; a mild recent-token penalty breaks the loop */
   cfg->s_decide.repeat_penalty = 1.15;
@@ -152,7 +154,7 @@ void asngn_config_defaults(asngn_config *cfg) {
   cfg->theme = ASNGN_THEME_ASTERISM;
   cfg->truecolor = ASNGN_TRUECOLOR_AUTO;
   cfg->fps_cap = 60;
-  snprintf(cfg->sidebar, sizeof cfg->sidebar, "trace");
+  snprintf(cfg->inspector, sizeof cfg->inspector, "stats");
 
   cfg->asper_enable = true;
   cfg->asper_root = cfg_dup("memory");
@@ -224,9 +226,8 @@ static const enum_map THEME_MAP[] = {
 static const enum_map TRUECOLOR_MAP[] = {
   { "auto", ASNGN_TRUECOLOR_AUTO }, { "on", ASNGN_TRUECOLOR_ON },
   { "off", ASNGN_TRUECOLOR_OFF }, { NULL, 0 } };
-static const enum_map SIDEBAR_MAP[] = {
-  { "trace", 0 }, { "stats", 1 }, { "memory", 2 }, { "tools", 3 },
-  { "cache", 4 }, { NULL, 0 } };
+static const enum_map INSPECTOR_MAP[] = {
+  { "stats", 0 }, { "info", 1 }, { "monitor", 2 }, { NULL, 0 } };
 
 typedef enum {
   K_INT,   /* int >= 1                                   */
@@ -323,8 +324,8 @@ static const cfg_key CFG_KEYS[] = {
   { "tui", "theme",     K_ENUM, OFF(theme), 0, THEME_MAP },
   { "tui", "truecolor", K_ENUM, OFF(truecolor), 0, TRUECOLOR_MAP },
   { "tui", "fps_cap",   K_INT, OFF(fps_cap), 0, NULL },
-  { "tui", "sidebar",   K_NAME, OFF(sidebar), sizeof ((asngn_config *)0)->sidebar,
-    SIDEBAR_MAP },
+  { "tui", "inspector",   K_NAME, OFF(inspector), sizeof ((asngn_config *)0)->inspector,
+    INSPECTOR_MAP },
 
   { "mcp", "autoconfirm", K_ENUM, OFF(mcp_autoconfirm), 0, CONFIRM_MAP },
 };

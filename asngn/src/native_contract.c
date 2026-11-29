@@ -27,9 +27,7 @@ asngn_err asngn_native_contract_build(asngn_ctx *c, asngn_turn_state *t, bool ca
   memset(out, 0, sizeof *out);
   size_t n = astools_selection_count(t->tool_selection);
   if (n > 59)
-    return asngn_seterr(
-        c, ASNGN_ERR_CONFIG,
-        "native actions reserve five control functions; configure tool_limit <= 59");
+    return asngn_seterr(c, ASNGN_ERR_CONFIG, "native actions: configure tool_limit <= 59");
   /* Functions in name order, not relevance order: the same tools then give
    * the same prompt opening, which inference servers reuse across requests
    * instead of evaluating it again. */
@@ -88,6 +86,10 @@ asngn_err asngn_native_contract_build(asngn_ctx *c, asngn_turn_state *t, bool ca
     out->kinds[i] = ASNGN_STEP_CALL;
     out->count++;
   }
+  if (out->count > 58)
+    return asngn_seterr(c, ASNGN_ERR_CONFIG, "native actions offer %zu tools and reserve six "
+                        "control functions of 64: lower tool_limit to 58 or set "
+                        "integration.astools.core", out->count);
   if (c->astools_ok && !t->opts.no_tools)
     control(out, ASNGN_STEP_DISCOVER, "asterism_discover",
             "Replace the tool shortlist by name or purpose.",
@@ -109,6 +111,14 @@ asngn_err asngn_native_contract_build(asngn_ctx *c, asngn_turn_state *t, bool ca
           "Ask the user for missing information needed to proceed.",
           "{\"type\":\"object\",\"properties\":{\"input\":{\"type\":\"string\",\"minLength\":1,"
           "\"maxLength\":2048}},\"required\":[\"input\"],\"additionalProperties\":false}");
+  control(out, ASNGN_STEP_PLAN, "asterism_plan",
+          "Show the user your plan and where you are. steps: the whole list of short phrases, "
+          "sent once (again only to change it). current: the number of the step you are "
+          "starting; earlier steps show as done. After the last step set current to the "
+          "number of steps plus one.",
+          "{\"type\":\"object\",\"properties\":{\"steps\":{\"type\":\"array\",\"items\":"
+          "{\"type\":\"string\"},\"minItems\":1,\"maxItems\":12},\"current\":{\"type\":"
+          "\"integer\",\"minimum\":1}},\"additionalProperties\":false}");
   control(out, ASNGN_STEP_ANSWER, "asterism_finish",
             "End actions and prepare a user response. This does not certify task success.",
             "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}");
@@ -123,6 +133,11 @@ static asngn_err control_args(const char *args, asngn_turn_state *t, asngn_step 
   if (asmodel_json_typeof(obj) != ASMODEL_JSON_OBJECT) goto out;
   if (step->kind == ASNGN_STEP_ANSWER) {
     if (!fields) e = ASNGN_OK;
+    goto out;
+  }
+  if (step->kind == ASNGN_STEP_PLAN) { /* checked when applied, so the model reads why */
+    step->text = strlen(args) <= 8192 ? core_strdup(args) : NULL;
+    e = step->text ? ASNGN_OK : ASNGN_ERR_PROTOCOL;
     goto out;
   }
   if (step->kind == ASNGN_STEP_OPEN) {
@@ -150,6 +165,10 @@ asngn_err asngn_native_steps(asngn_ctx *c, asngn_turn_state *t,
   if (t->steps >= c->cfg.max_steps || !calls->count || calls->count > 32 ||
       calls->count > (size_t)(c->cfg.max_steps - t->steps))
     return ASNGN_ERR_LIMIT;
+  /* The plan may accompany any one other call; it changes nothing but what
+   * the user is shown. */
+  size_t others = 0;
+  for (size_t i = 0; i < calls->count; i++) others += strcmp(calls->calls[i].name, "asterism_plan") != 0;
   for (size_t i = 0; i < calls->count; i++) {
     const asmodel_tool_call *call = &calls->calls[i];
     size_t j;
@@ -163,7 +182,7 @@ asngn_err asngn_native_steps(asngn_ctx *c, asngn_turn_state *t,
                           "asterism_finish is not available yet: write the requested file first");
     if (steps[i].kind == ASNGN_STEP_OPEN && !t->s->blobs_n)
       return asngn_seterr(c, ASNGN_ERR_PROTOCOL, "asterism_open: this session has no evidence blob");
-    if (calls->count > 1 && (!v || !v->read_only || v->destructive))
+    if (others > 1 && steps[i].kind != ASNGN_STEP_PLAN && (!v || !v->read_only || v->destructive))
       return asngn_seterr(c, ASNGN_ERR_PROTOCOL,
                           "native batch must contain only read-only, non-destructive tools");
     if (v) {

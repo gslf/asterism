@@ -403,6 +403,10 @@ const char *asngn_session_slug(const asngn_session *s) {
   return s != NULL ? s->slug : NULL;
 }
 
+const char *asngn_session_project_name(const asngn_session *s) {
+  return s != NULL && s->project != NULL ? s->project : "";
+}
+
 asngn_err asngn_session_workspace(asngn_session *s,
                                   asngn_workspace_info *out) {
   asngn_err e;
@@ -644,6 +648,76 @@ asngn_err asngn_session_open(asngn_ctx *c, const char *slug,
   return ASNGN_OK;
 }
 
+asngn_err asngn_session_create(asngn_ctx *c, const char *slug,
+                               const char *project, asngn_session **out) {
+  asngn_project_info p;
+  asngn_session *s = NULL;
+  asngn_err e;
+  char gen[16], *dir, *copy = NULL;
+  bool taken;
+
+  if (c == NULL || out == NULL) return ASNGN_ERR_INVALID;
+  *out = NULL;
+  if (project != NULL) {
+    if (!c->session_workspaces)
+      return asngn_seterr(c, ASNGN_ERR_UNSUPPORTED,
+                          "project %s: this engine works in one fixed "
+                          "workspace (%s); projects need session workspaces",
+                          project, c->workspace.canonical_root);
+    e = asngn_project_get(c, project, &p);
+    if (e != ASNGN_OK) return e;
+  }
+  if (slug == NULL) {
+    char id[37];
+    core_uuid_v4(id);
+    snprintf(gen, sizeof gen, "s-%.8s", id);
+    slug = gen;
+  }
+  if (!core_slug_valid(slug))
+    return asngn_seterr(c, ASNGN_ERR_INVALID, "session: invalid slug \"%s\"",
+                        slug);
+  dir = os_path_join(c->sessions_dir, slug);
+  if (dir == NULL) return ASNGN_ERR_NOMEM;
+  taken = os_is_dir(dir);
+  free(dir);
+  if (taken)
+    return asngn_seterr(c, ASNGN_ERR_INVALID, "session %s exists already",
+                        slug);
+  if (project != NULL && (copy = core_strdup(p.name)) == NULL)
+    return ASNGN_ERR_NOMEM;
+  e = asngn_session_open(c, slug, &s);
+  if (e != ASNGN_OK) {
+    free(copy);
+    return e;
+  }
+  if (project != NULL) {
+    e = asngn_modules_project(c, p.name);
+    if (e == ASNGN_ERR_UNSUPPORTED) e = ASNGN_OK; /* no memory module */
+  }
+  os_rwlock_wrlock(&s->lock);
+  if (e == ASNGN_OK && project != NULL) {
+    s->project = copy;
+    copy = NULL;
+    e = asngn_session_project_sync(c, s);
+  } else if (e == ASNGN_OK && c->session_workspaces) {
+    s->usage_mode = ASNGN_USAGE_CHAT; /* no project: a conversation */
+    s->security_profile = ASNGN_SECURITY_CHAT;
+  }
+  if (e == ASNGN_OK) e = asngn_session_save_manifest(s);
+  os_rwlock_wrunlock(&s->lock);
+  free(copy);
+  if (e != ASNGN_OK) { /* nothing half-made is left behind */
+    char keep[512], name[65];
+    snprintf(keep, sizeof keep, "%s", asngn_last_error(c));
+    snprintf(name, sizeof name, "%s", s->slug);
+    asngn_session_close(s);
+    (void)asngn_session_delete(c, name);
+    return asngn_seterr(c, e, "%s", keep);
+  }
+  *out = s;
+  return ASNGN_OK;
+}
+
 void asngn_session_close(asngn_session *s) {
   asngn_ctx *c;
   size_t i;
@@ -716,6 +790,57 @@ static asngn_err session_rm_dir(const char *dir) {
   return e == ASNGN_ERR_NOT_FOUND ? ASNGN_OK : e;
 }
 
+/* The objects a stored session put in memory itself, one reference per line. */
+static char *session_objects(asngn_ctx *c, const char *slug) {
+  char *dir = os_path_join(c->sessions_dir, slug);
+  char *path = dir != NULL ? os_path_join(dir, "objects.log") : NULL;
+  char *text = NULL;
+  size_t len = 0;
+  free(dir);
+  if (path != NULL && os_read_file(path, &text, &len) != ASNGN_OK) text = NULL;
+  free(path);
+  return text;
+}
+
+/* Everything kept for a session outside its folder: its conversation and
+ * what memory learned from it, the objects no other session uses, and its
+ * cached answers. */
+static asngn_err session_forget(asngn_ctx *c, const char *slug) {
+  char *mine = session_objects(c, slug), **slugs = NULL, *p;
+  const char **refs = NULL;
+  size_t n = 0, i, refs_n = 0, lines = 0;
+  asngn_err e = asngn_modules_scope_forget(c, slug);
+  if (e == ASNGN_OK) e = asngn_cache_forget_session(c, slug);
+  if (e != ASNGN_OK || mine == NULL) {
+    free(mine);
+    return e;
+  }
+  for (p = mine; *p != '\0'; p++) lines += *p == '\n';
+  refs = calloc(lines + 1, sizeof *refs);
+  if (refs == NULL) e = ASNGN_ERR_NOMEM;
+  for (p = mine; e == ASNGN_OK && *p != '\0';) {
+    char *nl = strchr(p, '\n');
+    if (nl == NULL) break;
+    *nl = '\0';
+    if (*p != '\0') refs[refs_n++] = p;
+    p = nl + 1;
+  }
+  if (e == ASNGN_OK) e = asngn_session_list(c, &slugs, &n);
+  for (i = 0; e == ASNGN_OK && i < n && refs_n > 0; i++) {
+    char *theirs = strcmp(slugs[i], slug) != 0 ? session_objects(c, slugs[i]) : NULL;
+    size_t k, kept = 0;
+    for (k = 0; theirs != NULL && k < refs_n; k++)
+      if (strstr(theirs, refs[k]) == NULL) refs[kept++] = refs[k];
+    if (theirs != NULL) refs_n = kept;
+    free(theirs);
+  }
+  asngn_strings_free(slugs, n);
+  if (e == ASNGN_OK) e = asngn_modules_objects_release(c, refs, refs_n);
+  free(refs);
+  free(mine);
+  return e;
+}
+
 asngn_err asngn_session_delete(asngn_ctx *c, const char *slug) {
   char *dir = NULL;
   size_t i;
@@ -745,6 +870,13 @@ asngn_err asngn_session_delete(asngn_ctx *c, const char *slug) {
       return asngn_seterr(c, ASNGN_ERR_NOT_FOUND, "no session %s", slug);
     }
     free(real);
+  }
+  /* Its memory goes first: a failure leaves a session that can be deleted
+   * again, never memory with no session. */
+  e = session_forget(c, slug);
+  if (e != ASNGN_OK) {
+    free(dir);
+    return e;
   }
   e = session_rm_dir(dir);
   free(dir);

@@ -9,7 +9,7 @@
 
 #include <stdio.h>
 
-int  asngn_tui_main(int argc, char **argv); /* default: TUI or --once */
+int  asngn_tui_main(int argc, char **argv); /* default: the terminal UI */
 void asngn_tui_usage(FILE *out);
 int  asngn_mcp_main(int argc, char **argv);
 int  asngn_acp_main(int argc, char **argv); /* POSIX only */

@@ -48,6 +48,15 @@ asngn_err asngn_generate_input(asngn_ctx *c, asngn_turn_state *t, int slot, asng
                                const asmodel_input *input, const char *gbnf, const char *schema,
                                const asmodel_tools *tools, int max_tokens, asngn_token_fn cb,
                                void *cb_ud, char **out_text, int *out_in, int *out_out);
+/* asterism_plan: set or advance the session's plan and show it. */
+asngn_err asngn_plan_apply(asngn_ctx *c, asngn_turn_state *t, const char *args);
+asngn_err asngn_plan_text(const asngn_plan *p, core_buf *out);
+asngn_err asngn_plan_state(const asngn_plan *p, core_buf *out);
+/* One readable line for a call ("fs.write path=a.c content=(5.4 kB)") and
+ * for its outcome; both redacted. */
+void asngn_tool_show(asngn_turn_state *t, const char *ref, const char *cmd, const char *args,
+                     const char *suffix);
+void asngn_tool_show_result(asngn_turn_state *t, bool ok, const char *detail, long long ms);
 asngn_err asngn_action_apply(asngn_ctx *c, asngn_turn_state *t, asngn_step *st, bool call_now,
                              bool think_now, bool discover_now, bool *done);
 #endif

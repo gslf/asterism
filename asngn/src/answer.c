@@ -118,6 +118,9 @@ static asngn_err answer_system_build(asngn_ctx *c, asngn_turn_state *t, int cap,
                        "RESULT status.%s%s%s%s",
                        c->cfg.base_prompt, asngn_detail_directive(t->detail), cap, tool_status,
                        verification_status, mode_status, authorization_status);
+  if (e == ASNGN_OK) e = asngn_buf_appends(&b, "\n\n");
+  if (e == ASNGN_OK)
+    e = asngn_session_place_text(t->s, c->astools_ok && !t->opts.no_tools, &b);
   if (e != ASNGN_OK) {
     core_buf_free(&b);
     return e;

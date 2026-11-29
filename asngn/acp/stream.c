@@ -22,6 +22,41 @@ static void chunk(acp_server *s, acp_session *session, const char *text, size_t 
     session->output_bytes += length;
   }
 }
+/* The model's reasoning as it is written, and its plan: both only shown. */
+static void thought(acp_server *s, acp_session *session, const char *text) {
+  acp_json *update = acp_literal("{\"sessionUpdate\":\"agent_thought_chunk\","
+                                 "\"content\":{\"type\":\"text\"}}");
+  if (asmodel_json_object_set(asmodel_json_object_get(update, "content"), "text",
+                              asmodel_json_string(text))) {
+    asmodel_json_free(update);
+    update = NULL;
+  }
+  acp_update(s, session, update);
+}
+static void plan(acp_server *s, acp_session *session, const char *text) {
+  acp_json *update = acp_literal("{\"sessionUpdate\":\"plan\",\"entries\":[]}");
+  acp_json *entries = asmodel_json_object_get(update, "entries");
+  int bad = !update;
+  while (!bad && *text) {
+    size_t n = strcspn(text, "\n");
+    if (n >= 4 && text[0] == '[' && text[2] == ']') {
+      acp_json *entry = acp_literal("{\"priority\":\"medium\"}");
+      char *step = core_strndup(text + 4, n - 4);
+      bad |= !step || asmodel_json_object_set(entry, "content", asmodel_json_string(step));
+      bad |= asmodel_json_object_set(entry, "status", asmodel_json_string(
+          text[1] == 'x' ? "completed" : text[1] == '>' ? "in_progress" : "pending"));
+      bad |= asmodel_json_array_push(entries, entry);
+      free(step);
+    }
+    text += n;
+    if (*text) text++;
+  }
+  if (bad) {
+    asmodel_json_free(update);
+    update = NULL;
+  }
+  acp_update(s, session, update);
+}
 static void finish(acp_server *s, acp_session *session) {
   const char *outcome = acp_string(session->terminal, "outcome");
   bool cancelled = session->cancelled || (outcome && !strcmp(outcome, "ASNGN_ERR_CANCELLED"));
@@ -110,7 +145,13 @@ static void poll_session(acp_server *s, acp_session *session) {
     const acp_json *event = asmodel_json_array_at(events, consumed);
     session->cursor =
         (unsigned long long)asmodel_json_int_value(asmodel_json_object_get(event, "cursor")) + 1;
-    if (asmodel_json_int_value(asmodel_json_object_get(event, "kind")) != ASNGN_STREAM_OUTPUT)
+    long long kind = asmodel_json_int_value(asmodel_json_object_get(event, "kind"));
+    if (kind == ASNGN_STREAM_THINKING || kind == ASNGN_STREAM_PLAN) {
+      const char *shown = acp_string(event, "text");
+      if (shown && *shown) (kind == ASNGN_STREAM_PLAN ? plan : thought)(s, session, shown);
+      continue;
+    }
+    if (kind != ASNGN_STREAM_OUTPUT)
       continue;
     if (asmodel_json_bool_value(asmodel_json_object_get(event, "truncated"))) {
       session->hold_output = true;

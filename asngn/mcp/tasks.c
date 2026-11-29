@@ -17,24 +17,52 @@ struct mcp_job {
   os_mutex mu;
   unsigned long long next;
   struct { char *text; asngn_stream_kind kind; int truncated; } events[EVENTS];
+  /* Pieces of live text arrive one token at a time. They are joined here
+   * and become one event when the kind changes, the buffer fills, or the
+   * client polls, so they cannot push the other events out of the ring. */
+  char pieces[EVENT_BYTES + 1];
+  size_t pieces_n;
+  asngn_stream_kind pieces_kind;
 };
+
+static int is_piece(asngn_stream_kind kind) {
+  return kind == ASNGN_STREAM_THINKING || kind == ASNGN_STREAM_DRAFT ||
+         kind == ASNGN_STREAM_TOOL_INPUT;
+}
+
+/* j->mu held. */
+static void store(mcp_job *j, asngn_stream_kind kind, const char *source, size_t n, int truncated) {
+  char *text = malloc(n + 1);
+  if (text) { memcpy(text, source, n); text[n] = 0; }
+  size_t slot = (size_t)(j->next++ % EVENTS);
+  free(j->events[slot].text);
+  j->events[slot].text = text;
+  j->events[slot].kind = kind;
+  j->events[slot].truncated = truncated || !text;
+}
+
+static void flush_pieces(mcp_job *j) {
+  if (j->pieces_n) store(j, j->pieces_kind, j->pieces, j->pieces_n, 0);
+  j->pieces_n = 0;
+}
 
 static void event(const asngn_stream_event *ev, void *ud) {
   mcp_job *j = ud;
   size_t n = strlen(ev->text), original = n;
-  char *text;
   if (n > EVENT_BYTES) {
     n = EVENT_BYTES;
     while (n && ((unsigned char)ev->text[n] & 0xc0) == 0x80) n--;
   }
-  text = malloc(n + 1);
-  if (text) { memcpy(text, ev->text, n); text[n] = 0; }
   os_mutex_lock(&j->mu);
-  size_t slot = (size_t)(j->next++ % EVENTS);
-  free(j->events[slot].text);
-  j->events[slot].text = text;
-  j->events[slot].kind = ev->kind;
-  j->events[slot].truncated = original != n || !text;
+  if (is_piece(ev->kind)) {
+    if (j->pieces_n && (j->pieces_kind != ev->kind || j->pieces_n + n > EVENT_BYTES)) flush_pieces(j);
+    memcpy(j->pieces + j->pieces_n, ev->text, n);
+    j->pieces_n += n;
+    j->pieces_kind = ev->kind;
+  } else {
+    flush_pieces(j);
+    store(j, ev->kind, ev->text, n, original != n);
+  }
   os_mutex_unlock(&j->mu);
 }
 
@@ -62,6 +90,7 @@ asngn_err mcp_job_poll(mcp_job *j, unsigned long long cursor, asmodel_json_value
     j->done = j->outcome != ASNGN_ERR_BUSY;
   }
   os_mutex_lock(&j->mu);
+  flush_pieces(j);
   unsigned long long first = j->next > EVENTS ? j->next - EVENTS : 0;
   if (cursor > j->next) { os_mutex_unlock(&j->mu); asmodel_json_free(o); asmodel_json_free(events); return ASNGN_ERR_INVALID; }
   ok &= asmodel_json_object_set(o, "cursor_gap", asmodel_json_bool(cursor < first)) == 0;

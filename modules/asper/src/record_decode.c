@@ -152,14 +152,15 @@ asper_err asper_record_from_node(asper_ctx *c, const void *xcdn_node,
     r->last_access = r->created_at;
   }
 
-  /* Old records retain explicit uncertainty; curator records get a fixed
-   * expiry anchored to creation, never refreshed by retrieval or review. */
+  /* A record written by hand may carry no evidence: it then states its
+   * own uncertainty; curator records get a fixed expiry anchored to
+   * creation, never refreshed by retrieval or review. */
   r->evidence.kind = r->source == ASPER_SRC_CURATOR ?
       ASPER_EVIDENCE_INFERRED : ASPER_EVIDENCE_DECLARED;
   r->evidence.confidence = r->source == ASPER_SRC_CURATOR ? 0.5 : 1.0;
   r->evidence.observed_at = r->created_at;
   snprintf(r->evidence.provenance, sizeof r->evidence.provenance,
-           "legacy:%s", asper_source_name(r->source));
+           "handwritten:%s", asper_source_name(r->source));
   v = obj_field(obj, "evidence_kind");
   if (v) {
     if (v->type != XCDN_VAL_INT || v->data.integer < 0 || v->data.integer > 2)

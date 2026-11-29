@@ -299,8 +299,9 @@ def main():
             for text in turns:
                 t0 = time.time()
                 try:
-                    run = subprocess.run([args.exe, "--root", root, "--session", name, "--confirm", "allow",
-                                          "--once", text], capture_output=True, text=True, timeout=args.timeout)
+                    run = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "mcp_turn.py"),
+                                          args.exe, "--root", root, "--session", name, "--allow-tools", text],
+                                         capture_output=True, text=True, timeout=args.timeout)
                     answer = run.stdout
                     if run.returncode != 0:
                         error = run.stderr.strip()[-400:]

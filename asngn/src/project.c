@@ -365,11 +365,46 @@ asngn_err asngn_project_add(asngn_ctx *c, const char *name, const char *path,
   return e;
 }
 
+/* Delete the stored sessions of a project; none of them may be open. */
+static asngn_err project_sessions_delete(asngn_ctx *c, const char *name) {
+  char **slugs = NULL, in[65];
+  size_t n = 0, i, k;
+  asngn_err e = asngn_session_list(c, &slugs, &n);
+  if (e != ASNGN_OK) return e;
+  for (i = 0; i < n; i++) {
+    bool open = false;
+    if (asngn_session_manifest_project(c, slugs[i], in) != ASNGN_OK ||
+        strcmp(in, name) != 0) {
+      free(slugs[i]);
+      slugs[i] = NULL;
+      continue;
+    }
+    os_rwlock_rdlock(&c->lock);
+    for (k = 0; k < c->sessions_n && !open; k++)
+      open = strcmp(c->sessions[k]->slug, slugs[i]) == 0;
+    os_rwlock_rdunlock(&c->lock);
+    if (open) {
+      e = asngn_seterr(c, ASNGN_ERR_BUSY,
+                       "project %s: its session %s is open; close it first",
+                       name, slugs[i]);
+      break;
+    }
+  }
+  for (i = 0; e == ASNGN_OK && i < n; i++)
+    if (slugs[i] != NULL) e = asngn_session_delete(c, slugs[i]);
+  asngn_strings_free(slugs, n);
+  return e;
+}
+
 asngn_err asngn_project_remove(asngn_ctx *c, const char *name) {
-  asngn_project_info *v = NULL;
+  asngn_project_info *v = NULL, known;
   size_t n = 0, i;
   asngn_err e;
   if (c == NULL || name == NULL) return ASNGN_ERR_INVALID;
+  e = asngn_project_get(c, name, &known);
+  if (e == ASNGN_OK) e = project_sessions_delete(c, name);
+  if (e == ASNGN_OK) e = asngn_modules_project_forget(c, name);
+  if (e != ASNGN_OK) return e;
   os_mutex_lock(&c->projects_mu);
   e = registry_load(c, &v, &n);
   if (e == ASNGN_OK) {
@@ -427,15 +462,22 @@ asngn_err asngn_session_project_sync(asngn_ctx *c, asngn_session *s) {
   memset(&w, 0, sizeof w);
   if (c == NULL || s == NULL) return ASNGN_ERR_INVALID;
   if (!c->session_workspaces) return ASNGN_OK;
-  if (s->project != NULL && asngn_project_lookup(c, s->project, &p) == ASNGN_OK) {
+  if (s->project != NULL) {
+    if (asngn_project_lookup(c, s->project, &p) != ASNGN_OK)
+      return asngn_seterr(c, ASNGN_ERR_NOT_FOUND,
+                          "session %s: its project %s is not in the list of "
+                          "projects",
+                          s->slug, s->project);
     if (!os_is_dir(p.path))
       return asngn_seterr(c, ASNGN_ERR_NOT_FOUND,
                           "project %s: its folder %s is missing (restore it, "
                           "or remove the project)",
                           p.name, p.path);
+    s->in_project = true;
     if (strcmp(s->workspace.canonical_root, p.path) == 0) return ASNGN_OK;
     e = asngn_workspace_info_init(c, p.path, &w);
   } else {
+    s->in_project = false;
     dir = os_path_join(s->dir, "workspace");
     if (dir == NULL) return ASNGN_ERR_NOMEM;
     e = os_mkdir_p(dir);
@@ -454,6 +496,46 @@ asngn_err asngn_session_project_sync(asngn_ctx *c, asngn_session *s) {
   s->workspace_loaded = true;
   workspace_moved(s);
   return ASNGN_OK;
+}
+
+asngn_err asngn_session_place_text(asngn_session *s, bool tools, core_buf *b) {
+  const asngn_workspace_info *w = &s->workspace;
+  if (!s->ctx->session_workspaces)
+    return asngn_buf_printf(b,
+                            "Where you are: session \"%s\". The working folder "
+                            "is %s; relative paths are inside it.\n",
+                            s->slug, w->canonical_root);
+  if (s->in_project) {
+    asngn_err e = asngn_buf_printf(
+        b,
+        "Where you are: session \"%s\" of project \"%s\". The project's "
+        "folder is %s",
+        s->slug, s->project, w->canonical_root);
+    if (e == ASNGN_OK && w->branch[0] != '\0')
+      e = asngn_buf_printf(b, " (git branch %s)", w->branch);
+    if (e == ASNGN_OK)
+      e = asngn_buf_appends(
+          b, tools ? "; relative paths are inside it. Other sessions of this "
+                     "project work in the same folder, so read a file again "
+                     "before you rely on what an earlier turn saw in it.\n"
+                   : ". This request runs no tools: talk about the project, "
+                     "do not claim to have changed it.\n");
+    return e;
+  }
+  if (!tools)
+    return asngn_buf_printf(
+        b,
+        "Where you are: session \"%s\", a conversation outside any project. "
+        "There is no project folder and no tool here: answer from the "
+        "conversation and from memory. To work on files the user opens a "
+        "session inside a project.\n",
+        s->slug);
+  return asngn_buf_printf(
+      b,
+      "Where you are: session \"%s\", outside any project. Tools work in a "
+      "private scratch folder, %s; it is not a project of the user, and "
+      "relative paths are inside it.\n",
+      s->slug, w->canonical_root);
 }
 
 /* ── one turn per project ─────────────────────────────────────────────── */

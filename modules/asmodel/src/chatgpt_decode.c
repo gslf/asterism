@@ -174,6 +174,16 @@ static int terminal(chatgpt_stream *s, const json *root, int kind) {
   return 0;
 }
 
+/* The response while it is written, for display; results come from the
+ * completed items as before. */
+static void live(chatgpt_stream *s, asmodel_delta_kind kind, const json *root, const json *piece) {
+  const char *text = string(piece);
+  const json *at = get(root, "output_index");
+  int index = asmodel_json_is_int(at) && asmodel_json_int_value(at) >= 0 &&
+              asmodel_json_int_value(at) < 4096 ? (int)asmodel_json_int_value(at) : 0;
+  if (s->delta_fn && text && *text) s->delta_fn(kind, index, text, strlen(text), s->delta_ud);
+}
+
 static int dispatch(chatgpt_stream *s, const char *data, size_t n) {
   json *root = NULL;
   const char *type;
@@ -189,6 +199,15 @@ static int dispatch(chatgpt_stream *s, const char *data, size_t n) {
   else if (!strcmp(type, "response.output_text.delta")) {
     bad = append_text(s, string(get(root, "delta")));
     s->text_seen = 1;
+    live(s, ASMODEL_DELTA_TEXT, root, get(root, "delta"));
+  } else if (!strcmp(type, "response.reasoning_summary_text.delta")) {
+    live(s, ASMODEL_DELTA_REASONING, root, get(root, "delta"));
+  } else if (!strcmp(type, "response.function_call_arguments.delta")) {
+    live(s, ASMODEL_DELTA_TOOL_ARGUMENTS, root, get(root, "delta"));
+  } else if (!strcmp(type, "response.output_item.added")) {
+    const json *item = get(root, "item");
+    const char *it = string(get(item, "type"));
+    if (it && !strcmp(it, "function_call")) live(s, ASMODEL_DELTA_TOOL_NAME, root, get(item, "name"));
   } else if (!strcmp(type, "response.refusal.delta")) {
     s->refused = 1;
   } else if (!strcmp(type, "response.output_item.done")) {
@@ -209,8 +228,8 @@ static int dispatch(chatgpt_stream *s, const char *data, size_t n) {
     copy_field(s->param, sizeof s->param, get(e, "param"));
     s->terminal = CHATGPT_STREAM_ERROR;
   }
-  /* Other event types (created, in_progress, reasoning, argument deltas...)
-   * carry nothing the terminal event does not repeat. */
+  /* Other event types (created, in_progress...) carry nothing the terminal
+   * event does not repeat. */
   asmodel_json_free(root);
   return bad;
 }

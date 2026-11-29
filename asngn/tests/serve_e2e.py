@@ -378,6 +378,9 @@ def main():
         TG.wait_for(lambda m, p: sent_text(m, p, "Done: plan.md written."), start=mark)
         with open(os.path.join(project, "plan.md")) as f:
             assert f.read() == "v1"
+        # The model was told where it works: the session's project and its folder.
+        told = json.dumps([request for _, request in LLM.requests], ensure_ascii=False)
+        assert 'of project \\"demo\\"' in told and "projects/demo" in told, told[-2000:]
         assert not os.path.exists(os.path.join(root, "sessions", f"tg-{OWNER}-77", "workspace", "plan.md"))
         assert not os.path.exists(os.path.join(project, ".astools")), "tool scratch inside the project"
 
@@ -399,7 +402,7 @@ def main():
             TG.wait_for(lambda m, p: sent_text(m, p, "system folder"), start=mark)
             mark = TG.mark()
             TG.push(message("/project rm ext"))
-            TG.wait_for(lambda m, p: sent_text(m, p, "removed from the list"), start=mark)
+            TG.wait_for(lambda m, p: sent_text(m, p, "removed with its conversations"), start=mark)
             assert os.path.isdir(existing)
         finally:
             shutil.rmtree(existing, ignore_errors=True)

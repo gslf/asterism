@@ -72,7 +72,7 @@ static const char *const STRINGS[S__COUNT] = {
       "Changes to files ask for your approval first.",
   [S_PROJECT_BOUND] = "📁 This thread now works in project %s (%s).",
   [S_PROJECT_OFF] = "This thread no longer works in a project.",
-  [S_PROJECT_REMOVED] = "Project %s removed from the list. Its folder stays where it is: %s",
+  [S_PROJECT_REMOVED] = "Project %s removed with its conversations. Its folder stays where it is: %s",
   [S_PROJECT_QUEUED] = "⏳ Project %s is busy with another task; this one starts when it ends.",
   [S_HELLO] = "⁂ asterism is running on %s%s%s. Send me a task, a voice note or a file; "
               "/help lists the commands.",

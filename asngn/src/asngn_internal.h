@@ -246,7 +246,7 @@ typedef struct {
   asngn_theme theme;
   asngn_truecolor truecolor;
   int fps_cap;
-  char sidebar[8];   /* "trace" "stats" "memory" "tools" "cache" */
+  char inspector[8]; /* "stats" "info" "monitor" */
   /* integration */
   bool asper_enable;
   char *asper_root, *asper_config;   /* owned; root relative to engine root */
@@ -293,6 +293,8 @@ typedef struct {
   const asmodel_tools *tools;
   asmodel_generation_info *result_info;
   int64_t deadline_ms;   /* maximum duration for this inference; 0 = none */
+  asmodel_delta_fn delta_fn; /* optional live view of the response */
+  void *delta_userdata;
 } asngn_gen_params;
 
 /* Backend vtable: scripted fakes and llama.cpp sit behind the same
@@ -357,6 +359,9 @@ asngn_err asngn_models_generate_input(asngn_ctx *c, int slot, asngn_task_kind ta
     void *ud, volatile int *cancel, char **out, int *in, int *gen,
     const struct asngn_turn_state *turn);
 int asngn_models_count_input(asngn_ctx *c, int slot, const asmodel_input *input);
+/* Tokens the model may still write after this request's input. */
+int asngn_models_output_room(asngn_ctx *c, int slot, const asmodel_input *input,
+                             const asmodel_tools *tools);
 asngn_err asngn_models_generate(asngn_ctx *c, int slot, asngn_task_kind task,
                                 const char *system_prompt,
                                 const char *user_prompt, const char *gbnf, const char *schema,
@@ -413,8 +418,18 @@ typedef struct {
   size_t  size;      /* full text size in bytes                     */
 } asngn_blob;
 
+/* The steps the model said it will take, shown to the user. Steps before
+ * `current` (1-based) are done; current > count means all are. */
+#define ASNGN_PLAN_STEPS 12
+#define ASNGN_PLAN_TEXT 160
+typedef struct {
+  char   steps[ASNGN_PLAN_STEPS][ASNGN_PLAN_TEXT + 1];
+  size_t count, current;
+} asngn_plan;
+
 struct asngn_session {
   asngn_ctx  *ctx;
+  asngn_plan  plan;         /* written only by the running turn      */
   char        slug[65];
   char       *dir;          /* sessions/<slug> absolute, owned      */
   os_rwlock   lock;
@@ -425,7 +440,8 @@ struct asngn_session {
   core_time  created_at;
   size_t      turns;        /* committed turn pairs counter          */
   uint64_t    world_epoch;
-  char       *project;      /* active ⁂ asper project or NULL          */
+  char       *project;      /* the project it belongs to, or NULL       */
+  bool        in_project;   /* the workspace is that project's folder   */
   asngn_workspace_info workspace; /* immutable session binding       */
   bool        workspace_loaded;
   bool        redact_context;
@@ -468,11 +484,18 @@ asngn_err asngn_session_load(asngn_ctx *c, const char *slug,
 /* Registered project by name, no error recorded; ASNGN_ERR_NOT_FOUND. */
 asngn_err asngn_project_lookup(asngn_ctx *c, const char *name,
                                asngn_project_info *out);
-/* Point the session's workspace at its project's folder, or back at its
- * private workspace when the project is not registered (any more). Caller
+/* Point the session's workspace at its project's folder, or at its private
+ * scratch folder when it belongs to no project. Caller
  * holds s->lock for writing; c reports errors (a lane or the owner).
  * ASNGN_ERR_NOT_FOUND: the project's folder is gone. */
 asngn_err asngn_session_project_sync(asngn_ctx *c, asngn_session *s);
+/* The project a stored session belongs to, read from its manifest alone;
+ * "" when it belongs to none or does not exist. */
+asngn_err asngn_session_manifest_project(asngn_ctx *c, const char *slug,
+                                         char out[65]);
+/* One paragraph for the model: the session, its project and the folder it
+ * works in, or that it has none. tools: this request can run tools. */
+asngn_err asngn_session_place_text(asngn_session *s, bool tools, core_buf *b);
 /* One turn per project: ASNGN_ERR_BUSY while another session holds it. */
 asngn_err asngn_project_hold(asngn_ctx *c, const char *name, const char *slug);
 void      asngn_project_release(asngn_ctx *c, const char *name);
@@ -825,7 +848,7 @@ double asngn_session_qpt(const asngn_session *s);
 
 typedef enum { ASNGN_STEP_CALL = 0, ASNGN_STEP_RECALL, ASNGN_STEP_DISCOVER, ASNGN_STEP_OPEN,
                ASNGN_STEP_THINK, ASNGN_STEP_CLARIFY,
-               ASNGN_STEP_ANSWER } asngn_step_kind;
+               ASNGN_STEP_ANSWER, ASNGN_STEP_PLAN } asngn_step_kind;
 const char *asngn_step_name(asngn_step_kind k);
 
 typedef struct {
@@ -953,6 +976,16 @@ asngn_err asngn_modules_event_list(asngn_ctx *c, const char *scope,
 void asngn_modules_events_free(asngn_memory_event *events, size_t n);
 asngn_err asngn_modules_event_pin(asngn_ctx *c, const char *scope,
                                    const char *event_id, bool pinned);
+/* Forget what memory keeps for a deleted session or a removed project. */
+asngn_err asngn_modules_scope_forget(asngn_ctx *c, const char *scope);
+asngn_err asngn_modules_objects_release(asngn_ctx *c, const char *const *refs, size_t n);
+asngn_err asngn_modules_project_forget(asngn_ctx *c, const char *name);
+/* Store an object for a session and note it in the session's objects.log,
+ * so that deleting the session can delete it too. */
+asngn_err asngn_session_object_put(asngn_session *s, const void *data,
+                                   size_t len, char out_ref[72]);
+/* Drop the answers cached for one session. */
+asngn_err asngn_cache_forget_session(asngn_ctx *c, const char *slug);
 asngn_err asngn_modules_object_put(asngn_ctx *c, const void *data,
                                     size_t len, char out_ref[72]);
 asngn_err asngn_modules_object_read(asngn_ctx *c, const char *ref,
@@ -1051,6 +1084,9 @@ typedef struct asngn_turn_state {
   struct asngn_native_thread *native_pending; /* this turn's messages, joined to the thread at commit */
   int            native_answer_tokens, native_answer_cap;
   bool           capped, clarify;
+  bool           live;          /* show this model call as it is written */
+  int            cut_row;       /* consecutive responses cut at the output ceiling */
+  char           native_note[320]; /* told to the model once, in the next request */
   /* streaming */
   asngn_token_fn token_cb; void *token_ud;
   asngn_stream_fn stream_cb; void *stream_ud;

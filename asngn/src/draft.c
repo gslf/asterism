@@ -242,7 +242,7 @@ static asngn_err draft_file_content(asngn_ctx *c, asngn_turn_state *t, const cha
         char hex[65];
         core_sha256(complete.data, complete.len, hash);
         core_sha256_hex(hash, 32, hex);
-        e = asngn_modules_object_put(c, complete.data, complete.len, object_ref);
+        e = asngn_session_object_put(t->s, complete.data, complete.len, object_ref);
         core_buf_init(&checkpoint);
         if (e == ASNGN_OK)
           e = asngn_buf_printf(&checkpoint,

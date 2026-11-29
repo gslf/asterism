@@ -192,6 +192,8 @@ class Handler(BaseHTTPRequestHandler):
             content = choice["message"].get("content") or ""
             cut = max(1, len(content) // 2)
             chunks = [{"choices":[{"delta":{"content":part},"finish_reason":None}]} for part in [content[:cut],content[cut:]]]
+            if request["model"].startswith("tools-"):
+                chunks.insert(0, {"choices":[{"delta":{"reasoning_content":"weighing"},"finish_reason":None}]})
             for index, call in enumerate(choice["message"].get("tool_calls", [])):
                 args = call["function"]["arguments"]
                 cut = max(1, len(args)//2)

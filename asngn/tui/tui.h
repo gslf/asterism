@@ -3,8 +3,10 @@
  *
  * One header for the whole TUI: terminal layer (term.c), palette and
  * glyphs (theme.c), cell-buffer drawing (draw.c), chat pane (chat.c),
- * sidebar panes (panes.c), input editor (input.c), and modal overlays
- * (modal.c). main.c owns the app state and the event loop.
+ * inspector panes (panes.c), input editor (input.c), modal overlays
+ * (modal.c), the sessions sidebar (nav.c), the C-x menu (menu.c), the
+ * settings window (settings.c) and small forms (form.c). main.c owns the
+ * app state, the event loop and every action the menu can run.
  *
  * Convention: every TUI source file includes this header FIRST — it
  * defines the POSIX feature-test macros before any system header.
@@ -189,7 +191,7 @@ typedef struct {
 } tui_term;
 
 /* 0 on success; -1 when stdin/stdout is not an interactive terminal
- * (a message advising --once is printed to stderr).
+ * (a message saying so is printed to stderr).
  * truecolor_hint: -1 auto-detect, 0 force off, 1 force on. */
 int  tui_term_open(tui_term *t, int truecolor_hint);
 void tui_term_close(tui_term *t);
@@ -218,7 +220,10 @@ enum {
   TK_F1, TK_F2, TK_F3, TK_F4, TK_F5, TK_F6, TK_F7, TK_F8,
   TK_CTRL_C, TK_CTRL_D, TK_CTRL_U, TK_CTRL_K, TK_CTRL_W, TK_CTRL_Y,
   TK_CTRL_P, TK_CTRL_N,
-  TK_ALT_UP, TK_ALT_DOWN, TK_ALT_PGUP, TK_ALT_PGDN
+  TK_ALT_UP, TK_ALT_DOWN, TK_ALT_PGUP, TK_ALT_PGDN,
+  TK_CTRL_X, /* opens the menu */
+  TK_CTRL_B, /* sessions sidebar */
+  TK_CTRL    /* any other Ctrl+letter: utf8[0] is the lowercase letter */
 };
 typedef struct {
   int kind;
@@ -286,9 +291,12 @@ int ed_layout(const tui_editor *e, int width, ed_row *rows, int max_rows,
 typedef enum {
   CHAT_USER = 0,
   CHAT_ASSISTANT,
-  CHAT_REASONING,
+  CHAT_REASONING, /* the model's reasoning, live                  */
   CHAT_NOTICE,
-  CHAT_SYSTEM
+  CHAT_SYSTEM,
+  CHAT_DRAFT,     /* text the model is writing, not yet accepted  */
+  CHAT_TOOL,      /* a tool call and how it ended                 */
+  CHAT_PLAN       /* the plan, or the step that just started      */
 } chat_role;
 
 typedef struct {
@@ -297,6 +305,7 @@ typedef struct {
   size_t len, cap;
   size_t badge_off; /* bytes >= badge_off render dim-yellow; ==len: none */
   size_t turn;      /* engine turn number, 0 = unknown */
+  int    live;      /* a call still being written; replaced when it runs */
 } chat_entry;
 
 typedef struct {
@@ -312,6 +321,8 @@ void        chat_init(tui_chat *c);
 void        chat_free(tui_chat *c);
 chat_entry *chat_push(tui_chat *c, chat_role role);
 int         chat_append(tui_chat *c, chat_entry *e, const char *s, size_t n);
+void        chat_set(tui_chat *c, chat_entry *e, const char *s); /* replace the text */
+void        chat_pop(tui_chat *c);                               /* drop the last entry */
 void        chat_badge(tui_chat *c, chat_entry *e, const char *badge);
 void        chat_systemf(tui_chat *c, const char *fmt, ...);
 void        chat_scroll_by(tui_chat *c, int lines);
@@ -320,28 +331,26 @@ void        chat_draw(tui_chat *c, tui_frame *f, const tui_theme *th,
 
 /* ── telemetry ring + panes (panes.c) ─────────────────────────────────── */
 
-enum {
-  PANE_TRACE = 0, PANE_STATS, PANE_MEMORY, PANE_TOOLS, PANE_CACHE,
-  PANE_COUNT
-};
+/* The inspector, on the right: the numbers, the models and settings,
+ * the tools called and the memory. */
+enum { PANE_STATS = 0, PANE_INFO, PANE_MONITOR, PANE_COUNT };
+extern const char *const TUI_PANE_NAME[PANE_COUNT];
+#define TUI_INSPECTOR_W 30
 
+/* A row of the monitor: a tool call, or a warning. */
 typedef struct {
-  char   kind[16];  /* event kind, or "log" */
-  char   name[40];  /* classify / tool.command / guard: x / ...        */
-  char   tier[16];  /* model id, "tool", outcome, ...                  */
-  char   extra[32]; /* "0.3s", "12ms · 236 tok", cos, ...              */
-  int    ok;        /* tool_call: 1/0; -1 not applicable               */
-  int    amber, red;
-  int    repeats;   /* log rows: extra consecutive identical lines     */
-  double cos;       /* cache_probe cosine; < 0 none                    */
+  char name[40];  /* tool.command, or the warning's text     */
+  char extra[32]; /* "12ms", "reused", "x3"                  */
+  int  ok;        /* a tool call: 1 or 0; -1: a warning      */
+  int  red;
+  int  repeats;   /* a warning: how many more times it came  */
 } tui_ev;
 
 #define TUI_EV_CAP 256
 
 typedef struct {
-  tui_ev   ev[TUI_EV_CAP]; /* ring; ev[seq % CAP]                      */
-  uint64_t seq;            /* total events pushed                      */
-  uint64_t turn_seq;       /* seq at the last turn_start (trace reset) */
+  tui_ev   ev[TUI_EV_CAP]; /* ring; ev[seq % CAP] */
+  uint64_t seq;            /* total rows pushed   */
 } tui_evring;
 
 struct tui_app; /* below */
@@ -375,32 +384,138 @@ typedef struct {
   int              top;   /* first visible row (scroll)  */
 } tui_perms;
 
-/* One row of the session-picker overlay (/session). The display
- * strings are precomputed in main.c when the modal opens. */
-typedef struct {
-  char   slug[72];
-  size_t turns;
-  char   tok[16];     /* formatted spent tokens        */
-  char   age[32];     /* "3h ago" / "now" / "empty"    */
-  char   project[65]; /* "" = none                     */
-  int    current;
-  int    unreadable;  /* peek failed: shown dimmed     */
-} tui_sess_row;
-
-typedef struct {
-  int           active;
-  tui_sess_row *rows; /* free(); NULL when empty       */
-  size_t        n;
-  int           cur;  /* cursor index into rows        */
-  int           top;  /* first visible row (scroll)    */
-  char          confirm_del[72]; /* slug awaiting the second d; "" none */
-  char          note[96];        /* one-line hint at the modal foot     */
-} tui_sess;
-
 void modal_draw_confirm(struct tui_app *a, tui_frame *f);
 void modal_draw_help(struct tui_app *a, tui_frame *f);
 void modal_draw_perms(struct tui_app *a, tui_frame *f);
-void modal_draw_sessions(struct tui_app *a, tui_frame *f);
+/* Clears a centered box of at most bw x bh cells over a dimmed screen and
+ * draws its border and title. Returns 0 when the screen is too small. */
+int  modal_box(struct tui_app *a, tui_frame *f, int bw, int bh,
+               const char *title, int *bx, int *by, int *w, int *h);
+
+/* ── sessions sidebar (nav.c) ─────────────────────────────────────────── */
+
+/* Projects and their sessions, and the chats that belong to no project.
+ * The rows are rebuilt from disk whenever the list may have changed. */
+enum { NAV_CHATS = 0, NAV_PROJECTS, NAV_PROJECT, NAV_SESSION };
+
+typedef struct {
+  int       kind;
+  char      name[72];    /* session slug, project name, or the heading */
+  char      project[65]; /* NAV_SESSION: its project; "" = a chat      */
+  char      meta[24];    /* age, or how many sessions are folded away  */
+  long long at;          /* last used, unix seconds (sorting)          */
+  int       current;     /* the open session, or its project           */
+  int       open;        /* NAV_PROJECT: its sessions are listed       */
+} tui_nav_row;
+
+#define TUI_NAV_W        28
+#define TUI_NAV_OPEN_MAX 32
+
+typedef struct {
+  int          on;    /* shown                                         */
+  int          focus; /* keys go to it                                 */
+  tui_nav_row *rows;  /* free(); NULL when empty                       */
+  size_t       n;
+  int          cur, top;
+  char         open[TUI_NAV_OPEN_MAX][ASNGN_PROJECT_NAME_MAX + 1];
+  int          open_n; /* projects whose sessions are listed           */
+  char         note[96]; /* why the last key did nothing               */
+} tui_nav;
+
+void nav_build(struct tui_app *a);
+void nav_expand(struct tui_app *a, const char *project, int on);
+/* Put the cursor on the row of that kind and name (NULL: the first). */
+void nav_select(struct tui_app *a, int kind, const char *name);
+void nav_draw(struct tui_app *a, tui_frame *f, int x, int y, int w, int h);
+void nav_key(struct tui_app *a, const tui_key *k);
+
+/* ── actions: everything the menu, the sidebar and the keys can do ────── */
+
+typedef enum {
+  ACT_NONE = 0,
+  ACT_SESSION_NEW, ACT_CHAT_NEW, ACT_SIDEBAR, ACT_EXPORT, ACT_COMPACT,
+  ACT_SESSION_DELETE,
+  ACT_PROJECT_NEW, ACT_PROJECT_OPEN, ACT_PROJECT_REMOVE,
+  ACT_MORE, ACT_RETRY, ACT_RATE_GOOD, ACT_RATE_POOR, ACT_PIN,
+  ACT_INSPECTOR, ACT_HELP,
+  ACT_SETTINGS, ACT_TOOLS, ACT_MEMORY_ASK, ACT_CACHE_CLEAR, ACT_QUIT
+} tui_action;
+
+/* 1 when the action can run now. desc receives one line that says what it
+ * would do, or why it cannot. */
+int  tui_action_state(struct tui_app *a, tui_action id, char *desc, size_t n);
+void tui_action_run(struct tui_app *a, tui_action id);
+
+/* Session and project operations (main.c). Each returns 0 on success;
+ * otherwise err says why in plain words. */
+int tui_session_switch(struct tui_app *a, const char *slug, char *err, size_t n);
+int tui_session_create(struct tui_app *a, const char *name, const char *project,
+                       char *err, size_t n);
+int tui_session_delete(struct tui_app *a, const char *slug, char *err, size_t n);
+int tui_project_open(struct tui_app *a, const char *name, char *err, size_t n);
+int tui_project_create(struct tui_app *a, const char *name, const char *folder,
+                       char *err, size_t n);
+int tui_project_session_count(struct tui_app *a, const char *name);
+int tui_project_remove(struct tui_app *a, const char *name, char *err, size_t n);
+void tui_sidebar_toggle(struct tui_app *a);
+
+/* ── the menu (menu.c) ────────────────────────────────────────────────── */
+
+typedef struct {
+  int active;
+  int cur; /* index into the menu's items */
+  int top; /* first visible row when the screen is short */
+} tui_menu;
+void menu_open(struct tui_app *a);
+void menu_draw(struct tui_app *a, tui_frame *f);
+void menu_key(struct tui_app *a, const tui_key *k);
+/* The letter a key stands for in a menu: 'n' for n, N and Ctrl+N. 0: none. */
+char tui_key_letter(const tui_key *k);
+
+/* ── forms: a name to type, or a yes/no question (form.c) ─────────────── */
+
+typedef enum {
+  FORM_NONE = 0,
+  FORM_SESSION_NEW,    /* arg: its project, "" = a chat  */
+  FORM_PROJECT_NEW,
+  FORM_SESSION_DELETE, /* arg: the session               */
+  FORM_PROJECT_REMOVE, /* arg: the project               */
+  FORM_MEMORY_ASK,     /* a question for the memory      */
+  FORM_CACHE_CLEAR
+} tui_form_kind;
+
+typedef struct {
+  tui_form_kind kind; /* FORM_NONE: closed */
+  char title[48];
+  const char *verb;   /* what Enter does: "create", "ask"    */
+  char text[2][120];  /* what is asked                       */
+  int  nfields, cur;  /* no fields: a yes/no question        */
+  char label[2][16];
+  char hint[2][64];   /* shown while the field is empty      */
+  char val[2][256];
+  int  slug[2];       /* the field takes a name: a-z 0-9 -   */
+  char arg[72];
+  char err[160];
+} tui_form;
+void form_open(struct tui_app *a, tui_form_kind kind, const char *arg);
+void form_draw(struct tui_app *a, tui_frame *f, int *cx, int *cy);
+void form_key(struct tui_app *a, const tui_key *k);
+/* main.c: do what the form asked. 0 closes it; otherwise err is shown. */
+int  tui_form_submit(struct tui_app *a);
+
+/* ── settings (settings.c) ────────────────────────────────────────────── */
+
+typedef struct {
+  int  active;
+  int  cur;
+  char note[120]; /* why the last change was refused */
+} tui_settings;
+void settings_draw(struct tui_app *a, tui_frame *f);
+void settings_key(struct tui_app *a, const tui_key *k);
+/* main.c: apply a new look, and remember what the user chose. */
+void tui_theme_set(struct tui_app *a, int plain);
+void tui_confirm_mode_step(struct tui_app *a, int dir);
+const char *tui_confirm_mode_name(struct tui_app *a);
 
 /* ── engine → main-loop queue ────────────────────────────────────────── */
 
@@ -408,9 +523,7 @@ void modal_draw_sessions(struct tui_app *a, tui_frame *f);
  * only append here and write one byte to the self-pipe. The main loop
  * drains under the same mutex; asngn_* is never called from callbacks. */
 typedef enum {
-  TMSG_TOKEN = 0,
-  TMSG_REASONING,
-  TMSG_NOTICE,
+  TMSG_STREAM = 0, /* level = asngn_stream_kind */
   TMSG_EVENT,
   TMSG_LOG
 } tui_msg_kind;
@@ -418,7 +531,7 @@ typedef enum {
 typedef struct tui_msg {
   struct tui_msg *next;
   tui_msg_kind    kind;
-  int             level; /* TMSG_LOG */
+  int             level; /* TMSG_LOG: log level; TMSG_STREAM: stream kind */
   char            text[];
 } tui_msg;
 
@@ -437,6 +550,8 @@ tui_msg *tui_queue_drain(tui_queue *q); /* linked list, oldest first */
 /* ── app state (main.c) ───────────────────────────────────────────────── */
 
 #define TUI_PENDING_MAX 16
+#define TUI_PLAN_MAX     12
+#define TUI_PLAN_TEXT    200
 #define TUI_SPARK_N     20
 
 typedef struct tui_app {
@@ -453,15 +568,21 @@ typedef struct tui_app {
 
   char slug[72];
   char project[65];                          /* session's project or ""  */
-  char project_dir[ASNGN_WORKSPACE_PATH_MAX]; /* its folder; "" = memory */
-  int  pane;       /* active sidebar pane */
-  int  sidebar_on;
+  char project_dir[ASNGN_WORKSPACE_PATH_MAX]; /* its folder */
+  int  pane;       /* active inspector pane */
+  int  sidebar_on; /* the inspector, on the right */
   int  help_on;
   int  quit;
 
   tui_confirm  confirm;
   tui_perms    perms;
-  tui_sess     sess;
+  tui_nav      nav;
+  tui_menu     menu;
+  tui_form     form;
+  tui_settings settings;
+  int  theme_plain, utf8; /* the look in use; utf8: the terminal can do both */
+  int  redact_on;         /* the session hides secrets from the model */
+  int  prefs_dirty;       /* the user changed a remembered setting */
   asngn_detail detail; /* submit detail for future turns */
   asngn_usage_mode usage_mode;
   asngn_security_profile security_profile;
@@ -473,7 +594,8 @@ typedef struct tui_app {
   asngn_module_stats mods;
   asngn_model_info    models[8];
   size_t              models_n;
-  int stats_ok, sstats_ok, mod_ok, consumption_ok;
+  asngn_workspace_info ws;                  /* the folder the session works in */
+  int stats_ok, sstats_ok, mod_ok, consumption_ok, ws_ok;
 
   /* config snapshot (read once after asngn_open; see main.c) */
   long long budget_session;
@@ -490,6 +612,20 @@ typedef struct tui_app {
   long long aux_tokens;      /* model_call tokens, task != answer */
   int       turn_guard_stop; /* step_budget / tool_cap tripped */
   int       live_idx;        /* streaming assistant entry, -1 none */
+
+  /* the running turn, as the engine reports it (see asngn_stream_kind) */
+  char      plan[TUI_PLAN_MAX][TUI_PLAN_TEXT]; /* steps, as the model wrote them */
+  int       plan_n, plan_cur; /* plan_cur: 1-based step in progress; > plan_n = all done */
+  int       think_idx, draft_idx; /* entries still receiving pieces, -1 none */
+  int       tool_idx;        /* last tool entry, for its result; -1 none */
+  int       live_calls;      /* entries at the end of the chat for calls being written */
+  size_t    call_bytes;      /* arguments received for the call being written */
+  char      call_name[64];
+  char      call_tail[400];  /* the end of those arguments, to show them moving */
+  size_t    call_tail_n;
+  char      act[80];         /* what happens right now; "" = nothing */
+  long long act_t0_ms;
+  int       resp_open;       /* pieces of one model response are arriving */
   size_t    last_turn;       /* last committed assistant turn */
 
   /* local pending FIFO while a turn runs */

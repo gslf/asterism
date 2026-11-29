@@ -604,6 +604,24 @@ asngn_err asngn_modules_object_put(asngn_ctx *c, const void *data,
   return mod_asper_err(c, ae, "object_put");
 }
 
+asngn_err asngn_modules_scope_forget(asngn_ctx *c, const char *scope) {
+  if (!c || !scope) return ASNGN_ERR_INVALID;
+  if (!c->asper_ok || !c->asper) return ASNGN_OK; /* nothing was kept */
+  return mod_asper_err(c, asper_scope_forget(c->asper, scope), "scope_forget");
+}
+
+asngn_err asngn_modules_objects_release(asngn_ctx *c, const char *const *refs, size_t n) {
+  if (!c || (!refs && n)) return ASNGN_ERR_INVALID;
+  if (!c->asper_ok || !c->asper || n == 0) return ASNGN_OK;
+  return mod_asper_err(c, asper_objects_release(c->asper, refs, n), "objects_release");
+}
+
+asngn_err asngn_modules_project_forget(asngn_ctx *c, const char *name) {
+  if (!c || !name) return ASNGN_ERR_INVALID;
+  if (!c->asper_ok || !c->asper) return ASNGN_OK;
+  return mod_asper_err(c, asper_project_forget(c->asper, name), "project_forget");
+}
+
 asngn_err asngn_modules_object_read(asngn_ctx *c, const char *ref,
                                      size_t offset, size_t max_bytes,
                                      void **out, size_t *out_len) {

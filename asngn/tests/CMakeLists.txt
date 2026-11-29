@@ -97,6 +97,11 @@ set_tests_properties(asngn.quality_oracle PROPERTIES TIMEOUT 120)
 
 if(TARGET asterism)
   asngn_py_test(confirmation_tui confirmation_tui.py 60 $<TARGET_FILE:asterism>)
+  asngn_py_test(live_tui live_tui.py 60 $<TARGET_FILE:asterism>)
+  asngn_py_test(menu_tui menu_tui.py 60 $<TARGET_FILE:asterism>)
+  if(UNIX) # drives the program with keys through a pseudo-terminal
+    asngn_py_test(sessions_tui sessions_tui.py 120 $<TARGET_FILE:asterism>)
+  endif()
 endif()
 
 if(TARGET asterism)
@@ -114,6 +119,11 @@ if(TARGET asterism)
   if(NOT WIN32 AND "CURL::libcurl" IN_LIST ASNGN_MODEL_LINKS)
     asngn_py_test(serve_e2e serve_e2e.py 180 $<TARGET_FILE:asterism> ${CMAKE_BINARY_DIR}/packages)
     asngn_py_test(serve_native_e2e serve_native_e2e.py 180 $<TARGET_FILE:asterism> ${CMAKE_BINARY_DIR}/packages)
+    # A long task on a slow model: the plan and every call are shown as they
+    # happen, and a response cut at the output limit writes nothing.
+    if(NOT WIN32)
+      asngn_py_test(live_e2e live_e2e.py 180 $<TARGET_FILE:asterism> ${CMAKE_BINARY_DIR}/packages)
+    endif()
     # A new turn must extend the previous request, not rewrite it.
     asngn_py_test(native_prefix prefix_probe.py 180 $<TARGET_FILE:asterism> ${CMAKE_BINARY_DIR}/packages
                   --classifier off --min-turn-reuse 0.9)

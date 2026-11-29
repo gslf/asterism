@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Outcome-gated real-model coding evaluation on temporary repositories."""
 from __future__ import annotations
-import argparse, hashlib, json, os, re, shutil, stat, tempfile, time, uuid
+import argparse, hashlib, json, os, re, shutil, stat, sys, tempfile, time, uuid
 from pathlib import Path
 from oracle import protected_checks
 from sandbox import isolated
@@ -123,7 +123,8 @@ def evaluate(binary, source_engine, artifacts, task, timeout_s):
     baseline_broken = (all(check.ok for check in baseline[:fail_index]) and
                        baseline[fail_index].error is None and
                        baseline[fail_index].returncode != 0)
-    cmd=[str(binary),"--root",str(engine),"--workspace",str(repo),"--session",session,"--confirm","allow","--once",task["prompt"]]
+    turn = Path(__file__).resolve().parents[3] / "scripts" / "mcp_turn.py"
+    cmd=[sys.executable,str(turn),str(binary),"--root",str(engine),"--workspace",str(repo),"--session",session,"--allow-tools",task["prompt"]]
     agent = run(cmd, repo, timeout_s, measure=True)
     # Capture additions too, including legitimate regression tests, for audit.
     added = run(['git', 'ls-files', '--others', '--exclude-standard', '-z'], repo)

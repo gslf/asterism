@@ -105,8 +105,12 @@ asngn_err asngn_native_input(asngn_ctx *c, asngn_turn_state *t, const asngn_nati
       astools_selection_count(t->tool_selection),
       (unsigned long long)astools_selection_revision(t->tool_selection),
       astools_selection_omitted(t->tool_selection), ceiling);
+  if (e == ASNGN_OK)
+    e = asngn_session_place_text(t->s, c->astools_ok && !t->opts.no_tools, state);
   if (e == ASNGN_OK && c->cfg.classifier != ASNGN_CLASSIFIER_OFF)
     e = asngn_buf_printf(state, "Response style: %s\n", asngn_detail_directive(t->detail));
+  if (e == ASNGN_OK) e = asngn_plan_state(&t->s->plan, state);
+  if (e == ASNGN_OK && t->native_note[0]) e = asngn_buf_printf(state, "%s\n", t->native_note);
   if (e == ASNGN_OK) e = asngn_work_render(t->s, state);
   if (e == ASNGN_OK && closing) e = asngn_buf_printf(state, "\n%s\n", closing);
   if (e != ASNGN_OK) return e;

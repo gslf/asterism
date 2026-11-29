@@ -12,8 +12,7 @@ after a restart. The memory is the `asper` module; it lives in
    model reads the latest conversation and writes short notes: who you are,
    what you prefer, what you are working on. It never works while a request
    is being answered: it stops, and starts again half a minute after the
-   answer. With `--once` the program does not wait for it; the notes are
-   written the next time the agent stays running.
+   answer.
 3. **Only the useful notes reach the model.** Before each answer the agent
    picks the notes that match your request, up to a fixed size, so a small
    model is not flooded.
@@ -44,8 +43,9 @@ Changing the model size keeps the memory: all sizes use the same search model.
 ## Use it
 
 - On Telegram: `/memory where is the NAS?` answers from the memory.
-- In the terminal chat: `/memory <question>` does the same, and `/pin` keeps
-  the last exchange in view even when the conversation gets long.
+- In the terminal: `Ctrl+X` then `a` asks the memory a question, and
+  `Ctrl+X` then `.` pins the last exchange, which then stays in view even
+  when the conversation gets long.
 
 ## Settings
 

@@ -26,6 +26,8 @@ typedef struct {
   int input_tokens, output_tokens, reasoning_tokens, cached_tokens;
   int usage_known, reasoning_known;
   char code[64], message[256], param[96], reason[64];
+  asmodel_delta_fn delta_fn;  /* optional live view; set after init */
+  void *delta_ud;
 } chatgpt_stream;
 
 void chatgpt_stream_init(chatgpt_stream *s, asmodel_tool_calls *calls, size_t text_limit);

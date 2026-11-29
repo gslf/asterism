@@ -842,6 +842,19 @@ asngn_err asngn_cache_clear_scope(asngn_ctx *c, const char *scope) {
   return e;
 }
 
+asngn_err asngn_cache_forget_session(asngn_ctx *c, const char *slug) {
+  size_t i;
+  asngn_err e;
+  if (c->owner) c = c->owner;
+  os_rwlock_wrlock(&c->cache_mu);
+  for (i = c->cache_n; i-- > 0;)
+    if (c->cache[i].session != NULL && strcmp(c->cache[i].session, slug) == 0)
+      cache_remove_at(c, i);
+  e = cache_compact_locked(c);
+  os_rwlock_wrunlock(&c->cache_mu);
+  return e;
+}
+
 asngn_err asngn_cache_sweep(asngn_ctx *c) {
   size_t i, dropped = 0;
   core_time now;

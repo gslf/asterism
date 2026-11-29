@@ -132,6 +132,16 @@ asper_err asper_event_set_pinned(asper_ctx *c, const char *scope,
                                  const char *event_id, int pinned);
 void asper_events_free(asper_event *events, size_t n);
 
+/* Forget a scope for good: its events, pins and checkpoint, the curation
+ * still queued for it, the objects only its events refer to, and the
+ * curated records made from it (retired at once; unless locked). The caller
+ * no longer writes to the scope. A scope with nothing stored is not an
+ * error. ASPER_ERR_BUSY while curation.deferred names one of its events. */
+asper_err asper_scope_forget(asper_ctx *c, const char *scope);
+/* Delete each object that no scope's event refers to. For objects the host
+ * stored itself and no longer needs. */
+asper_err asper_objects_release(asper_ctx *c, const char *const *refs, size_t n);
+
 /* Content-addressed exact objects, up to 64 MiB each. Writes are atomic and
  * deduplicated; references use lowercase SHA-256. Range reads verify the whole
  * object hash while allocating only the selected bytes plus a small buffer.
@@ -359,6 +369,9 @@ asper_err asper_project_select(asper_ctx *c, const char *slug);
 asper_err asper_project_list(asper_ctx *c, char ***out_slugs, size_t *out_n);
 /* Active project slug into *out_slug (asper_free), or NULL if none. */
 asper_err asper_project_active(asper_ctx *c, char **out_slug);
+/* Retire every record of a project; a project made again under the same
+ * name starts with no memory. */
+asper_err asper_project_forget(asper_ctx *c, const char *slug);
 
 /* ---- direct memory access (host tooling) -------------------------------- */
 

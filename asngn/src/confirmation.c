@@ -49,21 +49,24 @@ asngn_err asngn_call_confirm(asngn_ctx *c, asngn_turn_state *t,
    * or reaches the network runs on policy alone. Only a person reviewing the
    * exact arguments can allow it, so standing grants and autoconfirm do not
    * apply, and a host that cannot prompt denies. */
+  /* The host sets the policy on the engine it opened (settings, mcp.autoconfirm);
+   * a session's own runtime copied the settings before that. */
+  asngn_confirm_mode policy = (c->owner ? c->owner : c)->cfg.autoconfirm;
   bool tainted = t->taint != ASNGN_ORIGIN_HOST && t->taint != ASNGN_ORIGIN_OWNER;
   bool gated = tainted && (!note->read_only || note->destructive || note->network);
   if (gated) {
-    if (c->cfg.autoconfirm != ASNGN_CONFIRM_PROMPT) {
+    if (policy != ASNGN_CONFIRM_PROMPT) {
       *deny_code = "asngn/tainted-confirm-required";
       return ASNGN_OK;
     }
   } else {
-    if ((note->read_only && !note->destructive) || c->cfg.autoconfirm == ASNGN_CONFIRM_ALLOW ||
-        (c->cfg.autoconfirm == ASNGN_CONFIRM_PROMPT &&
+    if ((note->read_only && !note->destructive) || policy == ASNGN_CONFIRM_ALLOW ||
+        (policy == ASNGN_CONFIRM_PROMPT &&
          t->security_profile == ASNGN_SECURITY_AUTOMATION_CI && !note->destructive)) {
       *allowed = true;
       return ASNGN_OK;
     }
-    if (c->cfg.autoconfirm == ASNGN_CONFIRM_DENY) {
+    if (policy == ASNGN_CONFIRM_DENY) {
       *deny_code = "asngn/confirm-required";
       return ASNGN_OK;
     }

@@ -606,27 +606,45 @@ static int tool_session_delete(server_state *st, const asmodel_json_value *args,
 
 static int tool_session_new(server_state *st, const asmodel_json_value *args,
                             asmodel_json_value **out, const char **msg) {
-  const char *slug = NULL;
+  const char *slug = NULL, *project = NULL;
   asngn_session *s = NULL;
+  asngn_workspace_info w;
+  asngn_usage_mode mode = ASNGN_USAGE_CHAT;
+  asngn_security_profile profile = ASNGN_SECURITY_CHAT;
   asngn_err e;
   asmodel_json_value *o;
-  int rc;
+  int rc, ok;
 
+  memset(&w, 0, sizeof w);
   if (arg_str(args, "slug", &slug, msg) < 0)
     BADP("session_new: \"slug\" must be a string");
-  if (slug) {
+  if (arg_str(args, "project", &project, msg) < 0)
+    BADP("session_new: \"project\" must be a string");
+  if (slug && !project &&
+      asngn_session_peek(st->ctx, slug, &(asngn_session_peek_info){0}) == ASNGN_OK) {
     rc = state_session(st, slug, &s, out);
     if (rc != TOOL_OK) return rc;
   } else {
     if (st->sessions_n >= MAX_SESSIONS)
       return fail_payload(out, "ASNGN_ERR_UNSUPPORTED",
                           "session registry full");
-    e = asngn_session_open(st->ctx, NULL, &s);
+    e = asngn_session_create(st->ctx, slug, project, &s);
     if (e != ASNGN_OK) return engine_fail(st, e, out);
     st->sessions[st->sessions_n++] = s;
   }
+  e = asngn_session_get_mode(s, &mode, &profile);
+  if (e == ASNGN_OK) e = asngn_session_workspace(s, &w);
+  if (e != ASNGN_OK) return engine_fail(st, e, out);
+  project = asngn_session_project_name(s);
   o = asmodel_json_object();
-  if (asmodel_json_object_set(o, "slug", asmodel_json_string(asngn_session_slug(s))) != 0) {
+  ok = (o != NULL);
+  ok &= asmodel_json_object_set(o, "slug", asmodel_json_string(asngn_session_slug(s))) == 0;
+  ok &= asmodel_json_object_set(o, "project", project[0] ? asmodel_json_string(project) : asmodel_json_null()) == 0;
+  ok &= asmodel_json_object_set(o, "workspace", asmodel_json_string(w.canonical_root)) == 0;
+  ok &= asmodel_json_object_set(o, "mode", asmodel_json_string(asngn_usage_mode_name(mode))) == 0;
+  ok &= asmodel_json_object_set(o, "security_profile",
+                      asmodel_json_string(asngn_security_profile_name(profile))) == 0;
+  if (!ok) {
     asmodel_json_free(o);
     return TOOL_OOM;
   }
@@ -819,62 +837,20 @@ static int tool_project_remove(server_state *st, const asmodel_json_value *args,
   if (arg_str(args, "name", &name, msg) != 1)
     BADP("project_remove: \"name\" must be a string");
   e = asngn_project_get(st->ctx, name, &p);
+  /* its sessions go with it: the ones this server holds open close first */
+  for (size_t i = 0; e == ASNGN_OK && i < st->sessions_n;) {
+    if (strcmp(asngn_session_project_name(st->sessions[i]), name) != 0) {
+      i++;
+      continue;
+    }
+    asngn_session_close(st->sessions[i]);
+    st->sessions[i] = st->sessions[--st->sessions_n];
+  }
   if (e == ASNGN_OK) e = asngn_project_remove(st->ctx, name);
   if (e != ASNGN_OK) return engine_fail(st, e, out);
   /* the folder is never touched */
   *out = project_json(&p);
   return *out != NULL ? TOOL_OK : TOOL_OOM;
-}
-
-static int tool_project_bind(server_state *st, const asmodel_json_value *args,
-                             asmodel_json_value **out, const char **msg) {
-  const asmodel_json_value *pv = asmodel_json_object_get(args, "project");
-  const char *name = NULL, *session = NULL;
-  asngn_session *s = NULL;
-  asngn_workspace_info w;
-  asngn_usage_mode mode = ASNGN_USAGE_CHAT;
-  asngn_security_profile profile = ASNGN_SECURITY_CHAT;
-  asngn_err e;
-  asmodel_json_value *o;
-  int rc, ok;
-
-  memset(&w, 0, sizeof w);
-  if (!pv)
-    BADP("project_bind: \"project\" is required (string or null)");
-  if (asmodel_json_typeof(pv) == ASMODEL_JSON_STRING) {
-    if (asmodel_json_string_length(pv) != strlen(asmodel_json_string_value(pv)))
-      BADP("string must not contain NUL");
-    name = asmodel_json_string_value(pv);
-  } else if (asmodel_json_typeof(pv) != ASMODEL_JSON_NULL) {
-    BADP("project_bind: \"project\" must be a string or null");
-  }
-  if (arg_str(args, "session", &session, msg) < 0)
-    BADP("project_bind: \"session\" must be a string");
-
-  rc = state_session(st, session, &s, out);
-  if (rc != TOOL_OK) return rc;
-  e = asngn_session_project(s, name);
-  if (e == ASNGN_ERR_INVALID)
-    return fail_payload(out, asngn_err_name(e), "invalid project name");
-  if (e == ASNGN_ERR_BUSY)
-    return fail_payload(out, asngn_err_name(e), "a turn is running");
-  if (e == ASNGN_OK) e = asngn_session_get_mode(s, &mode, &profile);
-  if (e == ASNGN_OK) e = asngn_session_workspace(s, &w);
-  if (e != ASNGN_OK) return engine_fail(st, e, out);
-
-  o = asmodel_json_object();
-  ok = (o != NULL);
-  ok &= asmodel_json_object_set(o, "project", name ? asmodel_json_string(name) : asmodel_json_null()) == 0;
-  ok &= asmodel_json_object_set(o, "workspace", asmodel_json_string(w.canonical_root)) == 0;
-  ok &= asmodel_json_object_set(o, "mode", asmodel_json_string(asngn_usage_mode_name(mode))) == 0;
-  ok &= asmodel_json_object_set(o, "security_profile",
-                      asmodel_json_string(asngn_security_profile_name(profile))) == 0;
-  if (!ok) {
-    asmodel_json_free(o);
-    return TOOL_OOM;
-  }
-  *out = o;
-  return TOOL_OK;
 }
 
 static int tool_cache_stats(server_state *st, const asmodel_json_value *args,
@@ -1025,8 +1001,7 @@ static int tool_workspace_info(server_state *st, const asmodel_json_value *args,
   memset(&w, 0, sizeof w);
   e = asngn_session_workspace(s, &w);
   if (e != ASNGN_OK) return engine_fail(st, e, out);
-  if (asngn_session_peek(st->ctx, asngn_session_slug(s), &pi) != ASNGN_OK)
-    pi.project[0] = '\0';
+  snprintf(pi.project, sizeof pi.project, "%s", asngn_session_project_name(s));
   o = asmodel_json_object(); ok = o != NULL;
   ok &= asmodel_json_object_set(o, "session", asmodel_json_string(asngn_session_slug(s))) == 0;
   ok &= asmodel_json_object_set(o, "project", pi.project[0] ? asmodel_json_string(pi.project) : asmodel_json_null()) == 0;
@@ -1095,8 +1070,8 @@ static const tool_def TOOLS[] = {
      "\"required\":[\"session\",\"turn\",\"signal\"]}",
      tool_agent_feedback},
     {"workspace_info",
-     "Return a session's canonical workspace (its project's folder when "
-     "bound), repository identity, build adapter and live content "
+     "Return a session's project and canonical workspace (the project's "
+     "folder, or a private scratch folder), repository identity, build adapter and live content "
      "fingerprint.",
      "{\"type\":\"object\",\"properties\":{"
      "\"session\":{\"type\":\"string\",\"description\":\"Session slug "
@@ -1107,10 +1082,15 @@ static const tool_def TOOLS[] = {
      "{\"type\":\"object\",\"properties\":{}}",
      tool_session_list},
     {"session_new",
-     "Create (or open) a session; returns its slug.",
+     "Create a session, in a project or in none; returns its slug, project, "
+     "folder and mode. A session belongs to its project for good and works "
+     "in the project's folder. Without \"project\", an existing slug is "
+     "opened and a new one starts in chat mode with no project folder.",
      "{\"type\":\"object\",\"properties\":{"
      "\"slug\":{\"type\":\"string\",\"description\":\"Session slug; "
-     "omitted generates one\"}}}",
+     "omitted generates one\"},"
+     "\"project\":{\"type\":\"string\",\"description\":\"Registered "
+     "project the new session belongs to\"}}}",
      tool_session_new},
     {"session_delete",
      "Delete a session's files (transcript, ledger, blobs). "
@@ -1152,21 +1132,11 @@ static const tool_def TOOLS[] = {
      "\"required\":[\"name\"]}",
      tool_project_create},
     {"project_remove",
-     "Remove a project from the list. Its folder is left untouched.",
+     "Remove a project from the list and delete its sessions. Its folder "
+     "is left untouched.",
      "{\"type\":\"object\",\"properties\":{"
      "\"name\":{\"type\":\"string\"}},\"required\":[\"name\"]}",
      tool_project_remove},
-    {"project_bind",
-     "Make a session work in a project's folder (and its memory); a chat "
-     "session switches to coding. null unbinds. A name that is not "
-     "registered selects a memory-only project.",
-     "{\"type\":\"object\",\"properties\":{"
-     "\"project\":{\"type\":[\"string\",\"null\"],\"description\":"
-     "\"Project name; null unbinds\"},"
-     "\"session\":{\"type\":\"string\",\"description\":\"Session slug "
-     "(default \\\"main\\\")\"}},"
-     "\"required\":[\"project\"]}",
-     tool_project_bind},
     {"cache_stats",
      "Semantic-cache hit / adapt / miss counters.",
      "{\"type\":\"object\",\"properties\":{}}",

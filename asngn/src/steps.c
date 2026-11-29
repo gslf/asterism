@@ -38,6 +38,7 @@ const char *asngn_step_name(asngn_step_kind k) {
     case ASNGN_STEP_THINK:   return "think";
     case ASNGN_STEP_CLARIFY: return "clarify";
     case ASNGN_STEP_ANSWER:  return "answer";
+    case ASNGN_STEP_PLAN:    return "plan";
   }
   return "unknown";
 }
@@ -286,6 +287,9 @@ asngn_err asngn_step_parse(asngn_ctx *c, const char *line, asngn_step *out) {
 
   /* required fields per action */
   switch (out->kind) {
+  case ASNGN_STEP_PLAN: /* native control only; the action grammar has no plan */
+    e = asngn_seterr(c, ASNGN_ERR_PROTOCOL, "step: unknown action");
+    goto fail;
   case ASNGN_STEP_ANSWER:
     if (out->why != NULL || out->text != NULL || out->success != NULL ||
         out->fallback != NULL) {

@@ -34,6 +34,7 @@ static asngn_err provider_generate(void *ud, const asmodel_input *input,
   p.output_schema = params->output_schema; p.tools = params->tools;
   p.require_constraint = params->require_constraint ? 1 : 0;
   p.deadline_ms = params->deadline_ms; p.result_info = params->result_info;
+  p.delta_fn = params->delta_fn; p.delta_userdata = params->delta_userdata;
   bridge.fn = token_fn; bridge.ud = token_ud;
   rc = u->provider.generate(u->provider.userdata, input, grammar, &p,
                             token_fn ? provider_token : NULL, &bridge, cancel,

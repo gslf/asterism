@@ -227,6 +227,19 @@ typedef struct {
   asmodel_tool_calls *output; /* required, caller-owned */
 } asmodel_tools;
 
+/* A response seen while it is being written, for display only: the result
+ * of the call is still the complete, validated text and tool calls it
+ * returns. `index` is the tool call the piece belongs to (0 otherwise).
+ * A provider that cannot report pieces never calls it. */
+typedef enum {
+  ASMODEL_DELTA_REASONING = 0, /* the model's reasoning                  */
+  ASMODEL_DELTA_TEXT,          /* message text                           */
+  ASMODEL_DELTA_TOOL_NAME,     /* a tool call starts: its function name  */
+  ASMODEL_DELTA_TOOL_ARGUMENTS /* the next piece of its JSON arguments   */
+} asmodel_delta_kind;
+typedef void (*asmodel_delta_fn)(asmodel_delta_kind kind, int index, const char *utf8,
+                                 size_t len, void *userdata);
+
 typedef struct {
   double temperature;
   double top_p;
@@ -248,6 +261,8 @@ typedef struct {
    * Borrowed for this call, passed intact to the loader's provider, never sent
    * by the built-in HTTP adapter. It is not a cache or idempotency key. */
   const char *request_id;
+  asmodel_delta_fn delta_fn; /* optional live view; see asmodel_delta_kind */
+  void *delta_userdata;
 } asmodel_generate_params;
 
 typedef struct {

@@ -194,26 +194,6 @@ TEST(list_sorted) {
   fx_drop(&f);
 }
 
-TEST(manifest_project_persists) {
-  fx f;
-  asngn_session *s = NULL;
-
-  ASSERT_TRUE(fx_setup(&f, CACHE_OFF));
-  ASSERT_OK(asngn_session_open(f.c, "alpha", &s));
-  /* Session/project metadata is restored while ⁂ asper owns memory. */
-  ASSERT_OK(asngn_session_project(s, "proj-x"));
-  ASSERT_EQ_STR(s->project, "proj-x");
-  asngn_session_close(s);
-  s = NULL;
-
-  ASSERT_OK(asngn_session_open(f.c, "alpha", &s));
-  ASSERT_TRUE(s->project != NULL);
-  ASSERT_EQ_STR(s->project, "proj-x");
-  ASSERT_EQ_INT(s->created_at, 1755150000);
-  asngn_session_close(s);
-  fx_drop(&f);
-}
-
 TEST(mode_and_security_profile_persist) {
   fx f;
   asngn_session *s = NULL;
@@ -813,66 +793,95 @@ TEST(projects_register_validate_and_persist) {
   fx_drop(&f);
 }
 
-TEST(project_binding_moves_workspace_and_mode) {
+TEST(session_belongs_to_its_project) {
   fx f;
-  asngn_session *s = NULL;
+  asngn_session *s = NULL, *other = NULL;
   asngn_project_info p;
   asngn_workspace_info w;
   asngn_usage_mode mode;
   asngn_security_profile profile;
+  core_buf place;
 
   ASSERT_TRUE(fx_setup(&f, CACHE_OFF));
   ASSERT_TRUE(fx_session_workspaces(&f));
   ASSERT_OK(asngn_project_add(f.c, "demo", NULL, &p));
-  ASSERT_OK(asngn_session_open(f.c, "alpha", &s));
-  ASSERT_OK(asngn_session_set_mode(s, ASNGN_USAGE_CHAT));
 
-  /* A chat session bound to a project works in its folder, with tools. */
-  ASSERT_OK(asngn_session_project(s, "demo"));
+  /* Made in a project: its folder, with tools. */
+  ASSERT_OK(asngn_session_create(f.c, "alpha", "demo", &s));
+  ASSERT_EQ_STR(asngn_session_project_name(s), "demo");
   ASSERT_OK(asngn_session_workspace(s, &w));
   ASSERT_EQ_STR(w.canonical_root, p.path);
   ASSERT_OK(asngn_session_get_mode(s, &mode, &profile));
   ASSERT_EQ_INT(mode, ASNGN_USAGE_CODING);
   ASSERT_EQ_INT(profile, ASNGN_SECURITY_CODING_SANDBOXED);
+  core_buf_init(&place);
+  ASSERT_OK(asngn_session_place_text(s, true, &place));
+  ASSERT_TRUE(fx_contains(place.data, "session \"alpha\" of project \"demo\""));
+  ASSERT_TRUE(fx_contains(place.data, p.path));
+  core_buf_free(&place);
+
+  /* A second session of the project shares the folder. */
+  ASSERT_OK(asngn_session_create(f.c, "beta", "demo", &other));
+  ASSERT_OK(asngn_session_workspace(other, &w));
+  ASSERT_EQ_STR(w.canonical_root, p.path);
+  asngn_session_close(other);
+  other = NULL;
+
+  /* The name is taken, the project is unknown. */
+  ASSERT_EQ_INT(asngn_session_create(f.c, "alpha", "demo", &other), ASNGN_ERR_INVALID);
+  ASSERT_TRUE(fx_contains(asngn_last_error(f.c), "exists already"));
+  ASSERT_EQ_INT(asngn_session_create(f.c, "gamma", "nowhere", &other), ASNGN_ERR_NOT_FOUND);
+  ASSERT_EQ_INT(asngn_session_peek(f.c, "gamma", &(asngn_session_peek_info){0}),
+                ASNGN_ERR_NOT_FOUND);
   asngn_session_close(s);
   s = NULL;
 
-  /* The binding survives reopening. */
+  /* It is still the project's after reopening. */
   ASSERT_OK(asngn_session_open(f.c, "alpha", &s));
-  ASSERT_EQ_STR(s->project, "demo");
+  ASSERT_EQ_STR(asngn_session_project_name(s), "demo");
+  ASSERT_EQ_INT(s->created_at, 1755150000);
   ASSERT_OK(asngn_session_workspace(s, &w));
   ASSERT_EQ_STR(w.canonical_root, p.path);
+  asngn_session_close(s);
+  s = NULL;
 
-  /* Unbound, or bound to a memory-only project: the private folder. */
-  ASSERT_OK(asngn_session_project(s, NULL));
-  ASSERT_OK(asngn_session_workspace(s, &w));
-  ASSERT_TRUE(fx_contains(w.canonical_root, "alpha"));
-  ASSERT_TRUE(fx_contains(w.canonical_root, "workspace"));
-  ASSERT_OK(asngn_session_project(s, "notes"));
-  ASSERT_OK(asngn_session_workspace(s, &w));
-  ASSERT_TRUE(fx_contains(w.canonical_root, "alpha"));
+  /* Made in no project: a conversation, with a folder of its own only as
+   * scratch space. */
+  ASSERT_OK(asngn_session_create(f.c, "talk", NULL, &s));
+  ASSERT_EQ_STR(asngn_session_project_name(s), "");
   ASSERT_OK(asngn_session_get_mode(s, &mode, &profile));
-  ASSERT_EQ_INT(mode, ASNGN_USAGE_CODING);
+  ASSERT_EQ_INT(mode, ASNGN_USAGE_CHAT);
+  ASSERT_EQ_INT(profile, ASNGN_SECURITY_CHAT);
+  ASSERT_OK(asngn_session_workspace(s, &w));
+  ASSERT_TRUE(fx_contains(w.canonical_root, "talk"));
+  core_buf_init(&place);
+  ASSERT_OK(asngn_session_place_text(s, false, &place));
+  ASSERT_TRUE(fx_contains(place.data, "outside any project"));
+  ASSERT_TRUE(!fx_contains(place.data, w.canonical_root));
+  core_buf_free(&place);
+  asngn_session_close(s);
+  s = NULL;
 
   /* An engine pinned to one workspace has no projects. */
   f.c->session_workspaces = false;
-  ASSERT_EQ_INT(asngn_session_project(s, "demo"), ASNGN_ERR_UNSUPPORTED);
+  ASSERT_EQ_INT(asngn_session_create(f.c, "fixed", "demo", &s), ASNGN_ERR_UNSUPPORTED);
   f.c->session_workspaces = true;
-  asngn_session_close(s);
   fx_drop(&f);
 }
 
-TEST(project_folder_missing_or_unregistered) {
+TEST(project_folder_missing_or_removed) {
   fx f;
   asngn_session *s = NULL;
   asngn_project_info p;
-  asngn_workspace_info w;
+  asngn_session_peek_info peek;
 
   ASSERT_TRUE(fx_setup(&f, CACHE_OFF));
   ASSERT_TRUE(fx_session_workspaces(&f));
   ASSERT_OK(asngn_project_add(f.c, "demo", NULL, &p));
-  ASSERT_OK(asngn_session_open(f.c, "alpha", &s));
-  ASSERT_OK(asngn_session_project(s, "demo"));
+  ASSERT_OK(asngn_session_create(f.c, "alpha", "demo", &s));
+  asngn_session_close(s);
+  s = NULL;
+  ASSERT_OK(asngn_session_create(f.c, "talk", NULL, &s));
   asngn_session_close(s);
   s = NULL;
 
@@ -885,11 +894,44 @@ TEST(project_folder_missing_or_unregistered) {
   ASSERT_OK(asngn_session_project_sync(f.c, s));
   ASSERT_EQ_STR(s->workspace.canonical_root, p.path);
 
-  /* Unregistered: the session falls back to its private folder. */
+  /* Removing a project takes its sessions with it, once none is open; the
+   * folder and the sessions of no project stay. */
+  ASSERT_EQ_INT(asngn_project_remove(f.c, "demo"), ASNGN_ERR_BUSY);
+  ASSERT_TRUE(fx_contains(asngn_last_error(f.c), "session alpha is open"));
+  asngn_session_close(s);
   ASSERT_OK(asngn_project_remove(f.c, "demo"));
-  ASSERT_OK(asngn_session_project_sync(f.c, s));
-  ASSERT_OK(asngn_session_workspace(s, &w));
-  ASSERT_TRUE(fx_contains(w.canonical_root, "alpha"));
+  ASSERT_EQ_INT(asngn_session_peek(f.c, "alpha", &peek), ASNGN_ERR_NOT_FOUND);
+  ASSERT_OK(asngn_session_peek(f.c, "talk", &peek));
+  ASSERT_TRUE(os_is_dir(p.path));
+  fx_drop(&f);
+}
+
+TEST(deleted_session_leaves_no_memory) {
+  fx f;
+  asngn_session *s = NULL;
+  asngn_transcript_entry *ents = NULL;
+  size_t n = 0;
+  char *scope;
+
+  ASSERT_TRUE(fx_setup(&f, CACHE_OFF));
+  ASSERT_OK(asngn_session_open(f.c, "gone", &s));
+  ASSERT_TRUE(fx_turn(&f, s, "How are things today", "Hello!\n", NULL));
+  ASSERT_OK(asngn_session_transcript(s, &ents, &n));
+  ASSERT_EQ_INT((long long)n, 2);
+  asngn_free(ents);
+  asngn_session_close(s);
+  s = NULL;
+  scope = os_path_join(f.c->root, "memory/scopes/gone");
+  ASSERT_TRUE(scope != NULL && os_is_dir(scope));
+
+  ASSERT_OK(asngn_session_delete(f.c, "gone"));
+  ASSERT_TRUE(!os_is_dir(scope));
+  free(scope);
+
+  /* The same name again is a new conversation. */
+  ASSERT_OK(asngn_session_open(f.c, "gone", &s));
+  ASSERT_OK(asngn_session_transcript(s, &ents, &n));
+  ASSERT_EQ_INT((long long)n, 0);
   asngn_session_close(s);
   fx_drop(&f);
 }
@@ -902,10 +944,8 @@ TEST(one_turn_per_project) {
   ASSERT_TRUE(fx_setup(&f, CACHE_OFF));
   ASSERT_TRUE(fx_session_workspaces(&f));
   ASSERT_OK(asngn_project_add(f.c, "demo", NULL, NULL));
-  ASSERT_OK(asngn_session_open(f.c, "alpha", &a));
-  ASSERT_OK(asngn_session_open(f.c, "beta", &b));
-  ASSERT_OK(asngn_session_project(a, "demo"));
-  ASSERT_OK(asngn_session_project(b, "demo"));
+  ASSERT_OK(asngn_session_create(f.c, "alpha", "demo", &a));
+  ASSERT_OK(asngn_session_create(f.c, "beta", "demo", &b));
 
   ASSERT_OK(asngn_project_hold(f.c, "demo", "alpha"));
   ASSERT_EQ_INT(asngn_project_hold(f.c, "demo", "gamma"), ASNGN_ERR_BUSY);
@@ -937,7 +977,6 @@ TEST_LIST = {
   TEST_ENTRY(create_layout_and_busy),
   TEST_ENTRY(generated_and_invalid_slugs),
   TEST_ENTRY(list_sorted),
-  TEST_ENTRY(manifest_project_persists),
   TEST_ENTRY(mode_and_security_profile_persist),
   TEST_ENTRY(transcript_roundtrip),
   TEST_ENTRY(transcript_public_api),
@@ -947,8 +986,9 @@ TEST_LIST = {
   TEST_ENTRY(workspace_discovers_repository_identity),
   TEST_ENTRY(session_workspace_is_private_and_switches_deterministically),
   TEST_ENTRY(projects_register_validate_and_persist),
-  TEST_ENTRY(project_binding_moves_workspace_and_mode),
-  TEST_ENTRY(project_folder_missing_or_unregistered),
+  TEST_ENTRY(session_belongs_to_its_project),
+  TEST_ENTRY(deleted_session_leaves_no_memory),
+  TEST_ENTRY(project_folder_missing_or_removed),
   TEST_ENTRY(one_turn_per_project),
 };
 

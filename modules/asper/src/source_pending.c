@@ -164,6 +164,17 @@ asper_err asper_source_replay_pending(asper_ctx *c) {
   os_mutex_unlock(&c->replay_mu); return e;
 }
 
+void asper_source_pending_drop(asper_ctx *c, const char *scope) {
+  os_mutex_lock(&c->replay_mu);
+  struct asper_source_pending *p = c->source_pending;
+  for (size_t i = 0; p && i < p->n; i++) if (!strcmp(p->scopes[i].scope, scope)) {
+    p->scopes[i] = p->scopes[--p->n];
+    if (p->next >= p->n) p->next = 0;
+    break;
+  }
+  os_mutex_unlock(&c->replay_mu);
+}
+
 asper_err asper_source_pending_note(asper_ctx *c, const char *scope) {
   os_mutex_lock(&c->replay_mu);
   asper_err e = initialize(c);

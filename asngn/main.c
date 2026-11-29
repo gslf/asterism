@@ -2,7 +2,7 @@
  * main.c — the asterism executable. One binary; the first argument picks
  * the mode:
  *
- *   asterism [options]          terminal UI, or one turn with --once
+ *   asterism [options]          terminal UI
  *   asterism mcp [options]      MCP server on stdio
  *   asterism acp [options]      editor host on stdio (POSIX)
  *   asterism serve [options]    always-on daemon reachable on Telegram
@@ -25,7 +25,6 @@
 static void usage(FILE *out) {
   fputs("asterism — agent harness for real workflows\n\n"
         "usage: asterism [options]              terminal UI\n"
-        "       asterism --once <message|-> [options]\n"
         "       asterism mcp [options]          MCP server on stdio\n"
         "       asterism acp --workspace <dir>  editor host on stdio\n"
         "       asterism serve [options]        always-on agent on Telegram\n"

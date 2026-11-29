@@ -3,6 +3,7 @@
 #include "asper_test.h"
 
 #include "asper_internal.h"
+#include "source_internal.h"
 #include "fakes.h"
 
 static fake_clock g_clk;
@@ -62,6 +63,74 @@ TEST(event_roundtrip_and_pinning) {
 
   asper_close(c);
   fake_curator_dispose(&g_cur);
+  test_rmtree(root);
+}
+
+TEST(forgetting_a_scope_leaves_nothing_of_it) {
+  char root[256], path[512], gone_ref[72], shared_ref[72], host_ref[72];
+  asper_ctx *c;
+  asper_event_input in;
+  asper_event *events = NULL;
+  size_t n = 0, size = 0;
+  void *data = NULL;
+  char *text = NULL;
+  const char *host[1];
+  ASSERT_TRUE(test_tmpdir(root));
+  fake_clock_set(&g_clk, 1785319920LL);
+  fake_curator_init(&g_cur);
+  c = open_store(root);
+  ASSERT_TRUE(c != NULL);
+  ASSERT_OK(asper_object_put(c, "only gone", 9, gone_ref));
+  ASSERT_OK(asper_object_put(c, "both", 4, shared_ref));
+  ASSERT_OK(asper_object_put(c, "host", 4, host_ref));
+  memset(&in, 0, sizeof in);
+  in.kind = ASPER_EVENT_TOOL_RESULT;
+  in.scope = "gone";
+  in.text = "one";
+  in.object_ref = gone_ref;
+  ASSERT_OK(asper_event_append(c, &in, NULL));
+  in.text = "two";
+  in.object_ref = shared_ref;
+  ASSERT_OK(asper_event_append(c, &in, NULL));
+  in.scope = "kept";
+  ASSERT_OK(asper_event_append(c, &in, NULL));
+  ASSERT_OK(asper_checkpoint_commit(c, "gone", "where it stopped", NULL));
+
+  ASSERT_OK(asper_scope_forget(c, "gone"));
+  ASSERT_OK(asper_event_list(c, "gone", &events, &n));
+  ASSERT_EQ_INT(n, 0);
+  ASSERT_EQ_INT(asper_checkpoint_load(c, "gone", &text), ASPER_ERR_NOT_FOUND);
+  snprintf(path, sizeof path, "%s/scopes/index.log", root);
+  ASSERT_OK(asper_source_text_read(path, 4096, &text, &size));
+  ASSERT_EQ_STR(text, "kept\n");
+  free(text);
+  /* its own object is gone, the one another scope still uses is not */
+  ASSERT_EQ_INT(asper_object_read(c, gone_ref, 0, 0, &data, &size), ASPER_ERR_NOT_FOUND);
+  ASSERT_OK(asper_object_read(c, shared_ref, 0, 0, &data, &size));
+  asper_free(data);
+  ASSERT_OK(asper_event_list(c, "kept", &events, &n));
+  ASSERT_EQ_INT(n, 1);
+  asper_events_free(events, n);
+  /* the name can be used again and starts empty */
+  in.scope = "gone";
+  in.object_ref = NULL;
+  ASSERT_OK(asper_event_append(c, &in, NULL));
+  ASSERT_OK(asper_event_list(c, "gone", &events, &n));
+  ASSERT_EQ_INT(n, 1);
+  ASSERT_EQ_INT(events[0].sequence, 1);
+  asper_events_free(events, n);
+  ASSERT_OK(asper_scope_forget(c, "gone"));
+  ASSERT_OK(asper_scope_forget(c, "never-there"));
+
+  /* objects the host stored itself go when it releases them, unless used */
+  host[0] = host_ref;
+  ASSERT_OK(asper_objects_release(c, host, 1));
+  ASSERT_EQ_INT(asper_object_read(c, host_ref, 0, 0, &data, &size), ASPER_ERR_NOT_FOUND);
+  host[0] = shared_ref;
+  ASSERT_OK(asper_objects_release(c, host, 1));
+  ASSERT_OK(asper_object_read(c, shared_ref, 0, 0, &data, &size));
+  asper_free(data);
+  asper_close(c);
   test_rmtree(root);
 }
 
@@ -485,6 +554,7 @@ TEST(event_corruption_is_not_repaired_as_a_torn_tail) {
 
 TEST_LIST = {
     TEST_ENTRY(event_roundtrip_and_pinning),
+    TEST_ENTRY(forgetting_a_scope_leaves_nothing_of_it),
     TEST_ENTRY(event_index_rebuild_and_late_page),
     TEST_ENTRY(event_corruption_is_not_repaired_as_a_torn_tail),
     TEST_ENTRY(object_range_and_dedup),

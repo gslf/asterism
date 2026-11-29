@@ -4,7 +4,7 @@ set(ASPER_SOURCES
   src/log.c src/config.c src/manifest.c
   src/store.c src/store_files.c src/store_transaction.c src/store_compact.c
   src/record_table.c src/record_encode.c src/record_decode.c src/record_strings.c
-  src/source_paths.c src/source_view.c src/source_pins.c src/source_events.c
+  src/source_paths.c src/source_view.c src/source_pins.c src/source_events.c src/source_forget.c
   src/source_objects.c src/source_checkpoint.c src/source_context.c
   src/source_history.c src/source_replay.c src/source_pending.c
   src/source_deferred.c

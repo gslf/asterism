@@ -63,6 +63,7 @@ static int generate(void *ud, const asmodel_input *input, const char *grammar,
   params.output_schema = p->output_schema; params.tools = p->tools; params.result_info = info;
   params.require_constraint = p->require_constraint != 0;
   params.deadline_ms = p->deadline_ms;
+  params.delta_fn = p->delta_fn; params.delta_userdata = p->delta_userdata;
   asmodel_provider counter = {0};
   counter.userdata = b->iface.ud; counter.count_prompt_tokens = b->iface.count_prompt_tokens;
   int prompt = asmodel_provider_measure_prompt(&counter,input).admission_tokens;
