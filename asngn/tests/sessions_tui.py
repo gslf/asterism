@@ -12,6 +12,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import termios
 import time
 
@@ -67,6 +68,7 @@ class Terminal:
             os.execve(argv[0], argv, env)
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", H, W, 0, 0))
         self.screen = Screen()
+        self.received, self.last = 0, b""
         self.decoder = __import__("codecs").getincrementaldecoder("utf-8")("replace")
 
     def pump(self, seconds):
@@ -81,6 +83,8 @@ class Terminal:
                 return
             if not data:
                 return
+            self.received += len(data)
+            self.last = data[-120:]
             self.screen.feed(self.decoder.decode(data))
 
     def keys(self, text):
@@ -96,12 +100,25 @@ class Terminal:
         raise AssertionError(f"{what!r} is not on screen:\n{self.screen.text()}\n{self.stacks()}")
 
     def stacks(self):
-        """Where the program is right now (macOS): says what it waits for."""
+        """Where the program is right now (macOS): says what it waits for.
+        Its output keeps being read meanwhile, so the sample shows the program
+        as it was, not one held up by a full terminal."""
         if not shutil.which("sample"):
             return ""
-        done = subprocess.run(["sample", str(self.pid), "2", "-mayDie"], capture_output=True,
-                              text=True, timeout=60, check=False)
-        return "\n".join(done.stdout.splitlines()[:160])
+        before = self.received
+        state = termios.tcgetattr(self.fd)
+        run = subprocess.Popen(["sample", str(self.pid), "2", "-mayDie"], stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, text=True)
+        lines = []
+        reader = threading.Thread(target=lambda: lines.extend(run.stdout.read().splitlines()))
+        reader.start()
+        while reader.is_alive():
+            self.pump(0.1)
+        reader.join()
+        run.wait()
+        head = (f"terminal: iflag {state[0]:#x} lflag {state[3]:#x}; bytes read {self.received}, "
+                f"{self.received - before} of them while sampling; last: {self.last!r}")
+        return "\n".join([head] + lines[:70])
 
     def gone(self, what, timeout=10):
         end = time.time() + timeout
