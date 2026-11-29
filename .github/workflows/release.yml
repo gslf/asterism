@@ -23,7 +23,7 @@ jobs:
           # the oldest glibc of the supported runners, so the binary runs on more systems
           - { platform: linux-x86_64,   os: ubuntu-22.04,     flags: "" }
           - { platform: linux-arm64,    os: ubuntu-24.04-arm, flags: "" }
-          - { platform: macos-arm64,    os: macos-14,         flags: "-DGGML_METAL=ON" }
+          - { platform: macos-arm64,    os: macos-15,         flags: "-DGGML_METAL=ON" }
           - { platform: macos-x86_64,   os: macos-15-intel,   flags: "" }
           - { platform: windows-x86_64, os: windows-latest,   flags: "-DASLINK_TRANSPORT=winhttp" }
     steps:
@@ -84,5 +84,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           ls -l dist
-          gh release create "${{ github.ref_name }}" dist/* --repo "${{ github.repository }}" \
-            --title "asterism ${{ github.ref_name }}" --generate-notes
+          # A release written by hand on GitHub exists already: add the files to it.
+          if gh release view "${{ github.ref_name }}" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "${{ github.ref_name }}" dist/* --repo "${{ github.repository }}" --clobber
+          else
+            gh release create "${{ github.ref_name }}" dist/* --repo "${{ github.repository }}" \
+              --title "asterism ${{ github.ref_name }}" --generate-notes
+          fi
