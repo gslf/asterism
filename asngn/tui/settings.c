@@ -15,15 +15,15 @@
 #include <string.h>
 
 enum {
-  SET_MODE = 0, SET_PROFILE, SET_REDACT,
-  SET_DETAIL, SET_CONFIRM,
+  SET_MODE = 0, SET_PROFILE, SET_REDACT, SET_CONFIRM,
+  SET_DETAIL,
   SET_SIDEBAR, SET_INSPECTOR, SET_THEME,
   SET_N
 };
 
 static const char *const LABEL[SET_N] = {
-    "Mode", "Safety profile", "Hide secrets",
-    "Answer length", "Before it acts",
+    "Mode", "Safety profile", "Hide secrets", "Permissions",
+    "Answer length",
     "Sessions sidebar", "Inspector", "Look",
 };
 
@@ -75,10 +75,10 @@ static const char *about(tui_app *a, int id) {
     return a->detail == ASNGN_DETAIL_AUTO ? "The agent picks the length that fits the question."
                                           : "Every answer aims for this length.";
   case SET_CONFIRM: {
-    const char *v = tui_confirm_mode_name(a);
-    return v[0] == 'a' && v[1] == 's' ? "It asks you before it changes anything."
-           : v[0] == 'r' ? "Every change is refused without asking."
-                         : "Careful: every change runs without asking.";
+    asngn_permission mode = asngn_session_permission(a->ses);
+    if (mode == ASNGN_PERMISSION_AUTO) return "Ask before overwrites, deletes, commands and network access.";
+    if (mode == ASNGN_PERMISSION_ALLOW) return "Run permitted tools without asking in this session.";
+    return "Ask before every tool, including reads.";
   }
   case SET_SIDEBAR: return "Projects and sessions, on the left. Ctrl+B.";
   case SET_INSPECTOR: return "Numbers, models and settings, tools and memory. Tab.";
@@ -159,7 +159,9 @@ static void step(tui_app *a, int id, int dir) {
     break;
   }
   case SET_CONFIRM:
-    tui_confirm_mode_step(a, dir);
+    if (asngn_session_set_permission(a->ses,
+        (asngn_permission)turn(asngn_session_permission(a->ses), dir, 3)) != ASNGN_OK)
+      refused(a);
     break;
   case SET_SIDEBAR:
     a->nav.on = !a->nav.on;

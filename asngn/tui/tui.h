@@ -514,7 +514,6 @@ void settings_draw(struct tui_app *a, tui_frame *f);
 void settings_key(struct tui_app *a, const tui_key *k);
 /* main.c: apply a new look, and remember what the user chose. */
 void tui_theme_set(struct tui_app *a, int plain);
-void tui_confirm_mode_step(struct tui_app *a, int dir);
 const char *tui_confirm_mode_name(struct tui_app *a);
 
 /* ── engine → main-loop queue ────────────────────────────────────────── */

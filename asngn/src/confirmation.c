@@ -37,6 +37,23 @@ static asngn_err publish(asngn_ctx *c, asngn_turn_state *t, const asngn_tool_not
   return e;
 }
 
+static bool routine_action(const astools_selected_command *tool, const char *args,
+                           const asngn_tool_note *note) {
+  if (note->network || note->delegate) return false;
+  if (note->read_only && !note->destructive) return true;
+  if (!strcmp(tool->tool, "fs.mkdir")) return true;
+  if (strcmp(tool->tool, "fs.write")) return false;
+  /* The standard fs package uses exclusive creation, including when mode
+   * is omitted. Checking whether the destination exists would race a writer. */
+  xcdn_document_t *doc = xcdn_parse(args, NULL);
+  const xcdn_value_t *obj = doc && doc->values_len == 1 ? doc->values[0]->value : NULL;
+  const xcdn_value_t *mode = obj ? asngn_xfield(obj, "mode") : NULL;
+  bool create = obj && obj->type == XCDN_VAL_OBJECT &&
+                (!mode || (asngn_xstr(mode) && !strcmp(asngn_xstr(mode), "create")));
+  xcdn_document_free(doc);
+  return create;
+}
+
 asngn_err asngn_call_confirm(asngn_ctx *c, asngn_turn_state *t,
                              const astools_selected_command *tool, const char *args,
                              const asngn_tool_note *note, bool *allowed, const char **deny_code) {
@@ -45,16 +62,21 @@ asngn_err asngn_call_confirm(asngn_ctx *c, asngn_turn_state *t,
   *allowed = false;
   *deny_code = "astools/denied";
   t->approval_id[0] = 0;
-  /* Taint gate: after untrusted content entered the turn, nothing that writes
-   * or reaches the network runs on policy alone. Only a person reviewing the
-   * exact arguments can allow it, so standing grants and autoconfirm do not
-   * apply, and a host that cannot prompt denies. */
-  /* The host sets the policy on the engine it opened (settings, mcp.autoconfirm);
-   * a session's own runtime copied the settings before that. */
-  asngn_confirm_mode policy = (c->owner ? c->owner : c)->cfg.autoconfirm;
+  /* Lanes share the host policy. Only the local interactive host opts into
+   * session permissions. Other origins retain their host's taint gate. */
+  asngn_ctx *host = c->owner ? c->owner : c;
+  asngn_confirm_mode policy = host->cfg.autoconfirm;
+  bool interactive = host->session_permissions && t->opts.origin == ASNGN_ORIGIN_HOST;
   bool tainted = t->taint != ASNGN_ORIGIN_HOST && t->taint != ASNGN_ORIGIN_OWNER;
   bool gated = tainted && (!note->read_only || note->destructive || note->network);
-  if (gated) {
+  if (interactive) {
+    asngn_permission level = asngn_session_permission(s);
+    if (level == ASNGN_PERMISSION_ALLOW ||
+        (level == ASNGN_PERMISSION_AUTO && !gated && routine_action(tool, args, note))) {
+      *allowed = true;
+      return ASNGN_OK;
+    }
+  } else if (gated) {
     if (policy != ASNGN_CONFIRM_PROMPT) {
       *deny_code = "asngn/tainted-confirm-required";
       return ASNGN_OK;
@@ -72,7 +94,7 @@ asngn_err asngn_call_confirm(asngn_ctx *c, asngn_turn_state *t,
     }
   }
   asngn_approval_grant_key(t, tool, grant);
-  for (size_t i = 0; !gated && i < s->allow_n; i++)
+  for (size_t i = 0; !interactive && !gated && i < s->allow_n; i++)
     if (!strcmp(s->allow[i], grant)) {
       *allowed = true;
       return ASNGN_OK;
@@ -137,7 +159,7 @@ asngn_err asngn_call_confirm(asngn_ctx *c, asngn_turn_state *t,
   *allowed = status == ASNGN_APPROVAL_CONSUMED;
   if (*allowed) memcpy(t->approval_id, id, 37);
   /* A tainted review is one-shot: it never becomes a standing grant. */
-  if (*allowed && wide && !gated) {
+  if (*allowed && wide && !interactive && !gated) {
     char **next = realloc(s->allow, (s->allow_n + 1) * sizeof *next);
     if (next) {
       s->allow = next;

@@ -273,6 +273,32 @@ asngn_err asngn_call_execute(asngn_ctx *c, asngn_turn_state *t, const char *line
    * dispatch) gives the model fresh information — not a futile step */
   t->futile_row = 0;
 
+  /* action gate: annotation-driven confirmation */
+  {
+    const char *deny_code = NULL;
+    bool allowed = false;
+    e = asngn_call_confirm(c, t, selected, exec_args, &note, &allowed, &deny_code);
+    if (e != ASNGN_OK) goto out;
+    if (!allowed) {
+      char notice[192];
+      char auth_data[128];
+      t->authorization_blocked = true;
+      if (strcmp(deny_code,"asngn/approval-stale") == 0)
+        snprintf(notice,sizeof notice,
+            "The workspace or tool changed while approval was pending. A new request needs review before execution.");
+      else snprintf(notice, sizeof notice,
+               "Authorization required: %s.%s was not approved. Change the "
+               "security profile or confirmation policy to continue.",
+               ref, cmd);
+      asngn_turn_stream_emit(t, ASNGN_STREAM_NOTICE, notice);
+      snprintf(auth_data, sizeof auth_data, "{granted: false, profile: \"%s\"}",
+               asngn_security_profile_name(t->security_profile));
+      asngn_tele_emit(c, "authorization", t->span_root, NULL, s->slug, t->led.turn, auth_data);
+      e = asngn_call_error(c, t, ref, cmd, args, deny_code, notice);
+      if (e == ASNGN_OK) asngn_call_fallback(c, t, fallback);
+      goto out;
+    }
+  }
   /* tool-result cache: read_only AND idempotent commands only */
   if (c->cfg.tool_cache && note.read_only && note.idempotent) {
     char *hit = NULL;
@@ -313,34 +339,6 @@ asngn_err asngn_call_execute(asngn_ctx *c, asngn_turn_state *t, const char *line
       goto out;
     }
   }
-
-  /* action gate: annotation-driven confirmation */
-  {
-    const char *deny_code = NULL;
-    bool allowed = false;
-    e = asngn_call_confirm(c, t, selected, exec_args, &note, &allowed, &deny_code);
-    if (e != ASNGN_OK) goto out;
-    if (!allowed) {
-      char notice[192];
-      char auth_data[128];
-      t->authorization_blocked = true;
-      if (strcmp(deny_code,"asngn/approval-stale") == 0)
-        snprintf(notice,sizeof notice,
-            "The workspace or tool changed while approval was pending. A new request needs review before execution.");
-      else snprintf(notice, sizeof notice,
-               "Authorization required: %s.%s was not approved. Change the "
-               "security profile or confirmation policy to continue.",
-               ref, cmd);
-      asngn_turn_stream_emit(t, ASNGN_STREAM_NOTICE, notice);
-      snprintf(auth_data, sizeof auth_data, "{granted: false, profile: \"%s\"}",
-               asngn_security_profile_name(t->security_profile));
-      asngn_tele_emit(c, "authorization", t->span_root, NULL, s->slug, t->led.turn, auth_data);
-      e = asngn_call_error(c, t, ref, cmd, args, deny_code, notice);
-      if (e == ASNGN_OK) asngn_call_fallback(c, t, fallback);
-      goto out;
-    }
-  }
-
   /* Secrets: placeholders stay in every record; values reach only the tool. */
   {
     char why[256];

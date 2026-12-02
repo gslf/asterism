@@ -46,6 +46,70 @@ static asngn_err decide(eng_fx *f, const char *id, int allow, int wide) {
   return e;
 }
 
+#ifdef ASNGN_STD_PACKAGES
+TEST(interactive_permissions_follow_the_session_and_gate_real_files) {
+  eng_fx f;
+  ASSERT_TRUE(eng_setup_tool_mode(&f, NULL, NULL, "routing:{native_actions:true,classifier:\"off\"}",
+                                  0, ASNGN_STD_PACKAGES));
+  f.c->session_permissions = true;
+  f.c->cfg.tool_limit = 58;
+  char path[512];
+  snprintf(path, sizeof path, "%s/sample.txt", f.ws_raw);
+  const char *file = "{\\\"path\\\":\\\"sample.txt\\\"}";
+  const char *create = "{\\\"path\\\":\\\"sample.txt\\\",\\\"content\\\":\\\"hello\\\"}";
+  const char *overwrite = "{\\\"path\\\":\\\"sample.txt\\\",\\\"mode\\\":\\\"overwrite\\\",\\\"content\\\":\\\"changed\\\"}";
+  enum { NO_PROMPT, APPROVE, DENY };
+  struct { asngn_permission mode; const char *tool, *args; int decision, exists; } cases[] = {
+    {ASNGN_PERMISSION_AUTO, "fs_write", create, NO_PROMPT, 1},
+    {ASNGN_PERMISSION_ASK, "fs_stat", file, APPROVE, 1},
+    {ASNGN_PERMISSION_ASK, "fs_stat", file, APPROVE, 1},
+    {ASNGN_PERMISSION_AUTO, "fs_stat", file, NO_PROMPT, 1},
+    {ASNGN_PERMISSION_AUTO, "fs_write", overwrite, DENY, 1},
+    {ASNGN_PERMISSION_AUTO, "fs_remove", file, DENY, 1},
+    {ASNGN_PERMISSION_ALLOW, "fs_remove", file, NO_PROMPT, 0}
+  };
+  ASSERT_EQ_INT(asngn_session_permission(f.s), ASNGN_PERMISSION_ASK);
+  for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
+    ASSERT_OK(asngn_session_set_permission(f.s, cases[i].mode));
+    char call[512];
+    snprintf(call, sizeof call, "[{\"id\":\"case-%zu\",\"name\":\"%s\",\"arguments\":\"%s\"}]",
+             i, cases[i].tool, cases[i].args);
+    ASSERT_TRUE(fake_model_push_native(&f.stdm, call));
+    ASSERT_TRUE(fake_model_push(&f.stdm, "Result received.\n"));
+    asngn_task *task = NULL;
+    ASSERT_OK(asngn_submit(f.s, "Use the requested filesystem tool", NULL, NULL, NULL, &task));
+    if (cases[i].decision != NO_PROMPT) {
+      asngn_approval *review = wait_pending(&f, task);
+      ASSERT_TRUE(review != NULL);
+      ASSERT_TRUE(os_file_exists(path));
+      ASSERT_OK(decide(&f, review->id, cases[i].decision == APPROVE, 0));
+      asngn_approval_free(review);
+    }
+    asngn_turn_result result = {0};
+    ASSERT_OK(asngn_task_wait(task, 5000, &result));
+    asngn_turn_result_free(&result);
+    asngn_task_free(task);
+    ASSERT_EQ_INT(os_file_exists(path), cases[i].exists);
+    if (cases[i].exists) {
+      char *contents = NULL;
+      size_t len = 0;
+      ASSERT_OK(os_read_file(path, &contents, &len));
+      ASSERT_EQ_STR(contents, "hello");
+      free(contents);
+    }
+  }
+  asngn_session_close(f.s);
+  f.s = NULL;
+  ASSERT_OK(asngn_session_open(f.c, "s1", &f.s));
+  ASSERT_EQ_INT(asngn_session_permission(f.s), ASNGN_PERMISSION_ALLOW);
+  asngn_session *other = NULL;
+  ASSERT_OK(asngn_session_open(f.c, "other", &other));
+  ASSERT_EQ_INT(asngn_session_permission(other), ASNGN_PERMISSION_ASK);
+  asngn_session_close(other);
+  eng_drop(&f);
+}
+#endif
+
 TEST(approval_binds_payload_and_is_durable_before_execution) {
   eng_fx f;
   ASSERT_TRUE(eng_setup(&f, "echo", NULL));
@@ -396,6 +460,9 @@ TEST(synchronous_missing_decision_finishes_without_execution) {
 
 TEST_LIST = {
 #ifndef ASTERISM_NO_THREADS
+  #ifdef ASNGN_STD_PACKAGES
+  TEST_ENTRY(interactive_permissions_follow_the_session_and_gate_real_files),
+  #endif
   TEST_ENTRY(approval_binds_payload_and_is_durable_before_execution),
   TEST_ENTRY(session_grants_cannot_authorize_a_replaced_package),
   TEST_ENTRY(tainted_turns_ignore_standing_grants),

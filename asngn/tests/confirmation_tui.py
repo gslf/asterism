@@ -8,4 +8,5 @@ assert "PAYLOAD_END" in result.stdout, result.stdout
 assert "Review line 119" in result.stdout, result.stdout
 assert "Review line 000" not in result.stdout, result.stdout
 assert "edit@1.0.0.patch" in result.stdout, result.stdout
-assert "a allow package for session" in result.stdout, result.stdout
+assert "a auto | l allow" in result.stdout, result.stdout
+assert "permissions ask" in result.stdout, result.stdout

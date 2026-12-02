@@ -22,12 +22,12 @@ void tui_confirm_open(tui_app *a, const char *id, int destructive) {
   a->confirm.destructive = destructive;
 }
 
-static void resolve(tui_app *a, int allow, int wide) {
+static void resolve(tui_app *a, int allow) {
   if (allow && !a->confirm.review) {
     chat_systemf(&a->chat, "Cannot approve: complete request details are unavailable.");
     return;
   }
-  asngn_err e = asngn_confirm(a->ctx, a->confirm.id, allow, wide);
+  asngn_err e = asngn_confirm(a->ctx, a->confirm.id, allow, 0);
   if (e != ASNGN_OK && e != ASNGN_ERR_NOT_FOUND)
     chat_systemf(&a->chat, "Confirmation failed: %s", asngn_err_name(e));
   else tui_confirm_clear(a);
@@ -37,10 +37,15 @@ static void resolve(tui_app *a, int allow, int wide) {
 void tui_confirm_key(tui_app *a, const tui_key *k) {
   if (k->kind == TK_CHAR) {
     char c = k->utf8[0];
-    if (c == 'y' || c == 'Y') resolve(a, 1, 0);
-    else if (c == 'n' || c == 'N') resolve(a, 0, 0);
-    else if (c == 'a' || c == 'A') resolve(a, 1, 1);
-  } else if (k->kind == TK_ESC || k->kind == TK_CTRL_C || k->kind == TK_CTRL_D) resolve(a, 0, 0);
+    if (c == 'y' || c == 'Y') resolve(a, 1);
+    else if (c == 'n' || c == 'N') resolve(a, 0);
+    else if (a->confirm.review && (c == 'a' || c == 'A' || c == 'l' || c == 'L')) {
+      asngn_permission mode = c == 'a' || c == 'A' ? ASNGN_PERMISSION_AUTO : ASNGN_PERMISSION_ALLOW;
+      asngn_err e = asngn_session_set_permission(a->ses, mode);
+      if (e == ASNGN_OK) resolve(a, 1);
+      else chat_systemf(&a->chat, "Could not save session permissions: %s", asngn_err_name(e));
+    }
+  } else if (k->kind == TK_ESC || k->kind == TK_CTRL_C || k->kind == TK_CTRL_D) resolve(a, 0);
   else if (k->kind == TK_UP) a->confirm.top--;
   else if (k->kind == TK_DOWN) a->confirm.top++;
   else if (k->kind == TK_PGUP) a->confirm.top -= 8;
@@ -109,8 +114,8 @@ void modal_draw_confirm(tui_app *a, tui_frame *f) {
     line[n] = 0;
     d_putn(f, bx + 2, row++, line, bw - 4, TFG_DIM, TBG_DEFAULT, 0);
   }
-  d_putn(f, bx + 2, by + bh - 3, "y allow once | n deny | a allow package for session", bw - 4,
+  d_putn(f, bx + 2, by + bh - 3, "y allow once | n deny", bw - 4,
          TFG_DIM, TBG_DEFAULT, 0);
-  d_putn(f, bx + 2, by + bh - 2, "Session grant also requires the same workspace and profile.",
+  d_putn(f, bx + 2, by + bh - 2, "a auto | l allow   (approve this call and remember the mode)",
          bw - 4, TFG_DIM, TBG_DEFAULT, 0);
 }

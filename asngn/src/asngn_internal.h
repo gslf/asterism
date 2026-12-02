@@ -446,6 +446,7 @@ struct asngn_session {
   bool        workspace_loaded;
   bool        redact_context;
   asngn_usage_mode usage_mode;
+  asngn_permission permission;
   asngn_security_profile security_profile;
   /* process-local view of ⁂ asper source events */
   asngn_turn *log;
@@ -1183,6 +1184,7 @@ struct asngn_ctx {
   asngn_workspace_info workspace;
   asngn_repo_stats repo_stats; /* refreshed with the fingerprint     */
   bool          allow_degraded;
+  bool          session_permissions;
   bool          session_workspaces; /* sessions/<slug>/workspace mode */
   /* projects.xcdn writers and the projects a turn holds (project.c) */
   os_mutex      projects_mu;

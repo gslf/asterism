@@ -57,6 +57,20 @@ or the project's folder when you choose one (see Projects in the README).
 
 ## What needs your OK
 
+In the terminal, the header shows the session's permission level. Press
+Ctrl+X, then comma, and change **Permissions** with the arrow keys.
+The session remembers the choice when you reopen it.
+
+- **ask** asks before each tool call, including reads. This is the default.
+- **auto** allows local reads, directory creation, and creating a new file.
+  It asks before overwriting or deleting files, running commands or using the network.
+- **allow** runs tools permitted by the workspace and safety profile without prompting.
+
+At a confirmation, **y** approves once and **n** denies. **a** approves the
+displayed call and switches the session to **auto**. **l** does the same for **allow**.
+
+On Telegram, the existing confirmation rules apply.
+
 - Reading and searching: nothing to approve.
 - Changing files, running programs, using the internet: the agent asks
   first. On Telegram you answer with buttons; "Always" stops the question for

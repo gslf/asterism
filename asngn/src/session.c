@@ -242,6 +242,47 @@ out:
   return e;
 }
 
+const char *asngn_permission_name(asngn_permission mode) {
+  return mode == ASNGN_PERMISSION_ALLOW ? "allow" : mode == ASNGN_PERMISSION_AUTO ? "auto" : "ask";
+}
+
+asngn_permission asngn_session_permission(asngn_session *s) {
+  if (!s) return ASNGN_PERMISSION_ASK;
+  os_rwlock_rdlock(&s->lock);
+  asngn_permission mode = s->permission;
+  os_rwlock_rdunlock(&s->lock);
+  return mode;
+}
+
+/* A permission can change while a turn is waiting for approval. Persist it
+ * independently of the turn's manifest and publish it only after the write. */
+asngn_err asngn_session_set_permission(asngn_session *s, asngn_permission mode) {
+  if (!s || mode < ASNGN_PERMISSION_ASK || mode > ASNGN_PERMISSION_ALLOW) return ASNGN_ERR_INVALID;
+  char *path = sess_path(s, "permission");
+  if (!path) return ASNGN_ERR_NOMEM;
+  const char *name = asngn_permission_name(mode);
+  os_rwlock_wrlock(&s->lock);
+  asngn_err e = asngn_write_atomic(s->ctx, path, name, strlen(name));
+  if (e == ASNGN_OK) s->permission = mode;
+  os_rwlock_wrunlock(&s->lock);
+  free(path);
+  return e;
+}
+
+static asngn_err load_permission(asngn_session *s) {
+  char *path = sess_path(s, "permission"), *text = NULL;
+  size_t len = 0;
+  if (!path) return ASNGN_ERR_NOMEM;
+  asngn_err e = os_file_exists(path) ? os_read_file(path, &text, &len) : ASNGN_OK;
+  free(path);
+  if (e == ASNGN_OK && text) {
+    if (len == 4 && !memcmp(text, "auto", 4)) s->permission = ASNGN_PERMISSION_AUTO;
+    if (len == 5 && !memcmp(text, "allow", 5)) s->permission = ASNGN_PERMISSION_ALLOW;
+  }
+  free(text);
+  return e;
+}
+
 static void sess_apply_manifest(asngn_session *s, const xcdn_node_t *node) {
   const xcdn_value_t *obj, *v;
   int64_t n;
@@ -567,6 +608,8 @@ asngn_err asngn_session_load(asngn_ctx *c, const char *slug,
     e = asngn_seterr(c, e, "session %s: cannot create directory", slug);
     goto fail;
   }
+  e = load_permission(s);
+  if (e != ASNGN_OK) goto fail;
   session_workspace = c->session_workspaces;
   if (session_workspace) {
     wdir = sess_path(s, "workspace");

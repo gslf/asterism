@@ -29,7 +29,7 @@ assert "n session · p project" in out, out
 
 out = frame("--frame-dump-settings")
 for text in ("THIS SESSION", "THIS RUN", "SCREEN, REMEMBERED", "▸ Mode", "< coding >",
-             "Before it acts          ask me", "Left Right change"):
+             "Permissions             ask", "Left Right change"):
     assert text in out, out
 
 out = frame("--frame-dump-form")
@@ -46,7 +46,7 @@ VIEWS = {
     "stats": ("SESSION", "turns                   12", "tok in               48.2k", "budget                 27%",
               "RUN", "cache miss              12", "ALL SESSIONS", "tok today           120.0k"),
     "info": ("MODELS", "● main qwen3-14b-q4.gguf", "router planner generator", "CONFIG",
-             "mode                coding", "confirm             ask me", "folder      /srv/code/site"),
+             "mode                coding", "confirm                ask", "folder      /srv/code/site"),
     "monitor": ("TOOLS", "on                     5/7", "✓ fs.read             12ms",
                 "✗ shell.run           2.4s", "MEMORY", "about you               12", "curated"),
 }

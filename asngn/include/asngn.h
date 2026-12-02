@@ -99,6 +99,7 @@ typedef struct {
   const char *project_id;     /* stable project id; NULL=derived           */
   const char *build_adapter;  /* cmake/npm/cargo/...; NULL=auto-detect      */
   int         allow_degraded; /* explicit opt-in to missing coding deps     */
+  int         session_permissions; /* local interactive host uses session approval levels */
 } asngn_open_params;
 
 #define ASNGN_WORKSPACE_PATH_MAX 1024
@@ -183,6 +184,12 @@ const char *asngn_session_slug(const asngn_session *s);
 /* The project an open session belongs to, "" for none; valid until close. */
 const char *asngn_session_project_name(const asngn_session *s);
 asngn_err asngn_session_set_mode(asngn_session *s, asngn_usage_mode mode);
+typedef enum {
+  ASNGN_PERMISSION_ASK = 0, ASNGN_PERMISSION_AUTO, ASNGN_PERMISSION_ALLOW
+} asngn_permission;
+const char *asngn_permission_name(asngn_permission mode);
+asngn_permission asngn_session_permission(asngn_session *s);
+asngn_err asngn_session_set_permission(asngn_session *s, asngn_permission mode);
 asngn_err asngn_session_set_security_profile(
     asngn_session *s, asngn_security_profile profile);
 asngn_err asngn_session_get_mode(const asngn_session *s,
@@ -339,7 +346,8 @@ typedef void (*asngn_stream_fn)(const asngn_stream_event *event, void *ud);
  * origin is untrusted data and taints the turn: each action that is not purely
  * read-only, or whose tool may reach the network, then needs an explicit
  * confirmation whatever the profile, autoconfirm policy or earlier
- * session-wide grants. A turn also becomes tainted when a network-capable
+ * session-wide grants. The local interactive operator may explicitly select
+ * allow for their own turns. A turn also becomes tainted when a network-capable
  * tool or a delegated agent returns content. */
 typedef enum {
   ASNGN_ORIGIN_HOST = 0,

@@ -91,7 +91,7 @@ int modal_box(tui_app *a, tui_frame *f, int bw, int bh, const char *title,
   char head[80];
   int x, y;
   if (bw > f->w - 2) bw = f->w - 2;
-  if (bh > f->h) bh = f->h;
+  if (bh > f->h - 2) bh = f->h - 2;
   if (bw < 20 || bh < 5) return 0; /* hopeless geometry: keys still work */
   *bx = (f->w - bw) / 2;
   *by = (f->h - bh) / 2;
@@ -133,7 +133,7 @@ void modal_draw_help(tui_app *a, tui_frame *f) {
   char title[64];
 
   if (bw > 56) bw = 56;
-  if (bh > f->h) bh = f->h;
+  if (bh > f->h - 2) bh = f->h - 2;
   bx = (f->w - bw) / 2;
   by = (f->h - bh) / 2;
   if (bx < 0) bx = 0;

@@ -215,6 +215,7 @@ asngn_err asngn_open_with(const asngn_open_params *p,
   core_log_set_callback(&c->log, default_log_cb, NULL);
   c->consumption.utc_day = core_clock_now(&c->clock) / 86400;
   c->allow_degraded = p->allow_degraded != 0;
+  c->session_permissions = p->session_permissions != 0;
 
   asngn_config_defaults(&c->cfg);
   bootstrap_root = p->engine_root;

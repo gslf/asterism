@@ -9,10 +9,9 @@
  * called from inside a callback.
  *
  * INTERNAL-HEADER EXCEPTION: this file includes "asngn_internal.h" for
- * what the public API does not expose: (a) the confirmation policy
- * c->cfg.autoconfirm, set by the settings window; (b) a read-only snapshot of the TUI/budget config (tui.theme,
+ * what the public API does not expose: a read-only snapshot of the TUI/budget config (tui.theme,
  * tui.truecolor, tui.inspector, budgets.session, budgets.warn_at) and of the
- * open session's redaction and answer-continuation state; (c) the engine root and the xCDN
+ * open session's redaction and answer-continuation state, plus the engine root and xCDN
  * helpers, to keep what the user chose on screen in <root>/tui.xcdn.
  * Everything else goes strictly through asngn.h.
  *
@@ -147,6 +146,8 @@ static void render_header(tui_app *a, tui_frame *f) {
   x = 1;
   x += d_put(f, x, 0, " ", TFG_DIM, TBG_DEFAULT, 0);
   x += d_put(f, x, 0, "asterism", TFG_ACCENT, TBG_DEFAULT, TA_BOLD);
+  x += d_put(f, x, 0, f->w >= 30 ? " permissions " : " ", TFG_DIM, TBG_DEFAULT, 0);
+  x += d_put(f, x, 0, tui_confirm_mode_name(a), TFG_BRIGHT, TBG_DEFAULT, TA_BOLD);
   x += d_put(f, x, 0, " ", TFG_DIM, TBG_DEFAULT, 0);
   x += d_put(f, x, 0, th->star, TFG_ACCENT, TBG_DEFAULT, 0);
   x += d_put(f, x, 0, " ", TFG_DIM, TBG_DEFAULT, 0);
@@ -288,7 +289,8 @@ void tui_render_frame(tui_app *a, tui_frame *f, int *cx, int *cy) {
 
   d_clear(f);
   if (f->w < 24 || f->h < 7) {
-    d_put(f, 0, 0, "asterism: window too small", TFG_DIM, TBG_DEFAULT, 0);
+    d_put(f, 0, 0, tui_confirm_mode_name(a), TFG_BRIGHT, TBG_DEFAULT, TA_BOLD);
+    d_put(f, 0, 1, "window too small", TFG_DIM, TBG_DEFAULT, 0);
     return;
   }
 
@@ -1421,18 +1423,7 @@ void tui_theme_set(tui_app *a, int plain) {
 }
 
 const char *tui_confirm_mode_name(tui_app *a) {
-  asngn_confirm_mode m = a->ctx != NULL ? a->ctx->cfg.autoconfirm : ASNGN_CONFIRM_PROMPT;
-  return m == ASNGN_CONFIRM_DENY ? "refuse everything"
-         : m == ASNGN_CONFIRM_ALLOW ? "allow everything" : "ask me";
-}
-
-void tui_confirm_mode_step(tui_app *a, int dir) {
-  static const asngn_confirm_mode ORDER[3] = {ASNGN_CONFIRM_PROMPT, ASNGN_CONFIRM_DENY,
-                                              ASNGN_CONFIRM_ALLOW};
-  int i = 0;
-  if (a->ctx == NULL) return;
-  while (i < 2 && ORDER[i] != a->ctx->cfg.autoconfirm) i++;
-  a->ctx->cfg.autoconfirm = ORDER[(i + dir + 3) % 3]; /* see the exception note */
+  return asngn_permission_name(asngn_session_permission(a->ses));
 }
 
 static void prefs_load(tui_app *a) {
@@ -1924,6 +1915,7 @@ static int run_interactive(const char *root, const char *config,
 
   memset(&p, 0, sizeof p);
   p.engine_root = root;
+  p.session_permissions = 1;
   p.config_path = config;
   p.workspace_root = workspace;
   p.allow_degraded = allow_degraded;

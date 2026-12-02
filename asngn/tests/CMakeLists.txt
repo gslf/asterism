@@ -34,6 +34,10 @@ foreach(name ${ASNGN_UNIT_TESTS} ${ASNGN_INTEGRATION_TESTS})
 endforeach()
 
 # Extra sources: write-ahead fixtures and the MCP task layer.
+if(TARGET astools_packages)
+  add_dependencies(asngn_test_approvals astools_packages)
+  target_compile_definitions(asngn_test_approvals PRIVATE "ASNGN_STD_PACKAGES=\"${CMAKE_BINARY_DIR}/packages\"")
+endif()
 foreach(name stream operations native_actions)
   target_sources(asngn_test_${name} PRIVATE wal_fixture.c)
 endforeach()
