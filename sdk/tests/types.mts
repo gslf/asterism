@@ -1,4 +1,8 @@
-import { Client, type Definition, type Poll, ToolError } from '../javascript/src/index.mjs';
+import { Client, type Definition, type Event, type Poll, ToolError } from '../javascript/src/index.mjs';
+
+const streamKinds: Event['kind'][] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+// @ts-expect-error Unknown stream kind.
+streamKinds.push(11);
 
 const definition: Definition = { goal: 'Fix', constraints: 'Keep tests', criteria: [{
   id: 'build', requirement: 'Build succeeds', command: 'build', path: '.', adapter: 'cmake', depends_on: 0,

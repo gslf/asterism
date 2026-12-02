@@ -95,8 +95,14 @@ static asngn_err walk_dir(int dir, const char *relative, unsigned depth, asngn_t
     if (fstat(fd, &opened) || opened.st_dev != entry.st_dev || opened.st_ino != entry.st_ino ||
         opened.st_mode != entry.st_mode)
       e = ASNGN_ERR_BUSY;
-    else if (directory) e = walk_dir(fd, path, depth + 1, scan);
-    else {
+    else if (directory) {
+      e = walk_dir(fd, path, depth + 1, scan);
+      /* A renamed directory stays open. Check its name in the parent even
+       * when the filesystem clock gave both directory changes the same tick. */
+      if ((e == ASNGN_OK || e == ASNGN_ERR_LIMIT) &&
+          (fstatat(dir, name, &after, AT_SYMLINK_NOFOLLOW) || !unchanged(&opened, &after)))
+        e = ASNGN_ERR_BUSY;
+    } else {
       FILE *file = fdopen(fd, "rb");
       if (!file) e = ASNGN_ERR_IO;
       else {

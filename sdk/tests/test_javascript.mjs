@@ -136,3 +136,12 @@ test('cursor gaps cannot become complete task claims', () => {
     assert.throws(() => poll({ ...packet, ...change }, 'task', 0), ProtocolError);
   }
 });
+
+test('poll accepts every engine stream kind and rejects invalid kinds', () => {
+  const events = Array.from({ length: 11 }, (_, kind) => ({ cursor: kind, kind, text: '', truncated: false }));
+  const page = { task_id: 'task', done: false, cursor_gap: false, next_cursor: events.length, events };
+  assert.deepEqual(poll(page, 'task', 0).events, events);
+  for (const kind of [-1, 11, 1.5, true, '2', null]) {
+    assert.throws(() => poll({ ...page, next_cursor: 1, events: [{ ...events[0], kind }] }, 'task', 0), ProtocolError);
+  }
+});

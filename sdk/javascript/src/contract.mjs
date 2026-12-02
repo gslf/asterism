@@ -2,6 +2,7 @@ import { decode, integer, object } from './json.mjs';
 import { ProtocolError, ToolError } from './errors.mjs';
 
 export const states = new Set(['unconfirmed', 'unavailable', 'superseded', 'succeeded', 'incomplete']);
+const lastStreamKind = 10; // ASNGN_STREAM_MODEL_WAIT in asngn_stream_kind
 
 export function payload(result) {
   if (!object(result) || typeof result.isError !== 'boolean' || !Array.isArray(result.content) ||
@@ -26,7 +27,8 @@ export function poll(value, identity, cursor) {
   const start = end - events.length;
   if ((start > cursor) !== value.cursor_gap || start < cursor) throw new ProtocolError('inconsistent cursor gap');
   events.forEach((event, index) => {
-    if (!object(event) || !integer(event.cursor) || event.cursor !== start + index || ![0, 1, 2].includes(event.kind) ||
+    if (!object(event) || !integer(event.cursor) || event.cursor !== start + index ||
+        !integer(event.kind) || event.kind > lastStreamKind ||
         typeof event.text !== 'string' || typeof event.truncated !== 'boolean') throw new ProtocolError('invalid stream event');
   });
   if (value.done && (typeof value.outcome !== 'string' || typeof value.answer !== 'string' || !states.has(value.task_state))) {

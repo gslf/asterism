@@ -1,9 +1,12 @@
 """Validate lifecycle and cursor fields before they guide a caller's decisions."""
 import re
+from typing import get_args
 from .errors import ProtocolError, ToolError
 from .transport import decode
+from .types import StreamKind
 
 STATES = {"unconfirmed", "unavailable", "superseded", "succeeded", "incomplete"}
+STREAM_KINDS = frozenset(get_args(StreamKind))
 
 
 def integer(value):
@@ -40,7 +43,7 @@ def poll(value, identity, cursor):
         raise ProtocolError("inconsistent cursor gap")
     for index, event in enumerate(events):
         if not isinstance(event, dict) or not integer(event.get("cursor")) or event["cursor"] != start + index or \
-                type(event.get("kind")) is not int or event["kind"] not in (0, 1, 2) or \
+                type(event.get("kind")) is not int or event["kind"] not in STREAM_KINDS or \
                 not isinstance(event.get("text"), str) or type(event.get("truncated")) is not bool:
             raise ProtocolError("invalid stream event")
     if value["done"] and (not isinstance(value.get("outcome"), str) or

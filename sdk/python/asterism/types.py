@@ -2,6 +2,7 @@
 from typing import Literal, NotRequired, TypedDict
 
 TaskState = Literal["unconfirmed", "unavailable", "superseded", "succeeded", "incomplete"]
+StreamKind = Literal[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]  # asngn_stream_kind
 
 
 class ConsumptionTotals(TypedDict):
@@ -60,7 +61,7 @@ class WorkState(TypedDict):
 
 class Event(TypedDict):
     cursor: int
-    kind: Literal[0, 1, 2]
+    kind: StreamKind
     text: str
     truncated: bool
 

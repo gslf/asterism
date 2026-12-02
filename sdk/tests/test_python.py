@@ -141,6 +141,14 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ProtocolError):
                 poll({**packet, **change}, "task", 0)
 
+    def test_stream_kinds(self):
+        events = [{"cursor": k, "kind": k, "text": "", "truncated": False} for k in range(11)]
+        page = {"task_id": "task", "done": False, "cursor_gap": False, "next_cursor": len(events), "events": events}
+        self.assertEqual(poll(page, "task", 0)["events"], events)
+        for kind in (-1, 11, 1.5, True, "2", None):
+            with self.subTest(kind=kind), self.assertRaises(ProtocolError):
+                poll({**page, "next_cursor": 1, "events": [{**events[0], "kind": kind}]}, "task", 0)
+
 
 if __name__ == "__main__":
     unittest.main()

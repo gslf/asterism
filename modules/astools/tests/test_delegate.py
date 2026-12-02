@@ -175,8 +175,9 @@ def main():
         for fixture in ("claude_not_logged_in.jsonl", "codex_unauthorized.jsonl"):
             shutil.copy(a.fake.parent / fixture, bin_dir / fixture)
         (ws_git / "src.txt").write_text("src\n", encoding="utf-8")
-        have_git = shutil.which("git") is not None
-        if have_git:
+        git_executable = shutil.which("git")
+        if git_executable:
+            (bin_dir / "git").symlink_to(Path(git_executable).absolute())
             git("init", "-q", cwd=ws_git)
             git("add", "src.txt", cwd=ws_git)
             git("commit", "-q", "-m", "init", cwd=ws_git)
@@ -215,7 +216,7 @@ def main():
         assert res["malformed_lines"] == 0 and res["oversized_lines"] == 0, res
         assert res["events"] == 8, res  # unknown event types count, are ignored
         assert "error" not in res and "stderr_tail" not in res, res
-        if have_git:
+        if git_executable:
             assert res["changed_files"] == [] and res["changed_files_truncated"] is False, res
 
         # Optional knobs, and a task that starts like a flag.
@@ -228,7 +229,7 @@ def main():
         assert rec["argv"][-4:] == ["--max-turns", "7", "--model", "opus[1m]"], rec["argv"]
 
         # claude-edit: acceptEdits, write tools only; git evidence, scratch excluded.
-        if have_git:
+        if git_executable:
             (ws_git / "src.txt").write_text("src\ndirty before the run\n", encoding="utf-8")
         rc, res, err = host.invoke(cfg_git, "delegate.claude-edit",
                                    '{task: "scenario:edit add new.txt"}')
@@ -239,7 +240,7 @@ def main():
         assert argv[argv.index("--permission-mode") + 1] == "acceptEdits", argv
         assert argv[argv.index("--tools") + 1] == "Read,Edit,Write,Glob,Grep", argv
         assert "read-only" not in argv[-1], argv[-1]
-        if have_git:
+        if git_executable:
             # src.txt was already modified: only its content hash shows the edit.
             assert res["changed_files"] == [{"path": "new.txt", "status": "??"},
                                             {"path": "src.txt", "status": "M"}], res
@@ -331,7 +332,7 @@ def main():
                                    "workspace-write", "--skip-git-repo-check", "--cd", str(ws_git),
                                    "-c", "sandbox_workspace_write.network_access=false",
                                    "--model", "gpt-5.1-codex", "-"], rec["argv"]
-        if have_git:
+        if git_executable:
             assert res["changed_files"] == [{"path": "new.txt", "status": "??"},
                                             {"path": "src.txt", "status": "M"}], res
             git("checkout", "--", "src.txt", cwd=ws_git)
