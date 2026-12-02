@@ -648,6 +648,20 @@ static astools_err parse_sec_sandbox(const xcdn_value_t *v,
     } else if (strcmp(k, "executable_paths") == 0) {
       char **arr = NULL;
       size_t alen = 0, j;
+      if (kn->value && kn->value->type == XCDN_VAL_STRING) {
+        const char *mode = xcdn_value_as_string(kn->value);
+        if (!mode || strcmp(mode, "inherit") != 0)
+          return cfg_fail(err_msg, "config: sandbox.executable_paths: expected an array of directories or \"inherit\"");
+        char *path = os_env_dup("PATH");
+        if (!path) path = core_strdup("");
+        if (!path) return cfg_oom(err_msg);
+        free(cfg->inherited_path);
+        cfg->inherited_path = path;
+        free_str_array(cfg->executable_paths, cfg->executable_paths_len);
+        cfg->executable_paths = NULL;
+        cfg->executable_paths_len = 0;
+        continue;
+      }
       e = parse_str_array(kn->value, "sandbox.executable_paths", &arr, &alen,
                           err_msg);
       if (e != ASTOOLS_OK) return e;
@@ -661,6 +675,8 @@ static astools_err parse_sec_sandbox(const xcdn_value_t *v,
         }
       }
       free_str_array(cfg->executable_paths, cfg->executable_paths_len);
+      free(cfg->inherited_path);
+      cfg->inherited_path = NULL;
       cfg->executable_paths = arr;
       cfg->executable_paths_len = alen;
     } else {
@@ -1112,6 +1128,7 @@ void astools_config_free(astools_config *cfg) {
   free_pins(cfg->pins, cfg->pins_len);
   free(cfg->workspace_root);
   free(cfg->scratch);
+  free(cfg->inherited_path);
   free_str_array(cfg->executable_paths, cfg->executable_paths_len);
   free_grants(cfg->tool_grants, cfg->tool_grants_len);
   free_str_array(cfg->priority, cfg->priority_len);

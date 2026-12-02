@@ -19,6 +19,19 @@ module; they live in `~/asterism/tools/`.
 | `sys` | report the system: OS, processor, memory |
 | `delegate` | hand a coding task to Codex or Claude Code |
 
+## Running interactive programs on Windows
+
+For a game such as Pong, call `proc.run` with the executable's path in
+`argv` and `"terminal": "window"`. The game opens in a separate console,
+receives the user's keystrokes directly and draws on that screen. The tool
+returns the exit status when the game closes. The invocation deadline still applies.
+
+For an automated check, use `"terminal": "pty"` and supply keys such as
+`"stdin": "q"`. The program runs in an 80-by-25 Windows pseudoconsole.
+The result contains the combined terminal output in `stdout`. Decode it
+when `stdout_encoding` is `base64` to recover the original ANSI bytes.
+Omit `terminal` for ordinary commands with separate stdout and stderr.
+
 ## Editing by line anchor
 
 The most reliable way for a model to change a file:
@@ -64,6 +77,9 @@ do:
 - `executable_paths` lists the folders they may start programs from. Setup
   adds Codex and Claude Code there when it finds them, so install those first
   and then run `asterism setup` again.
+  For a local development profile, set `executable_paths: "inherit"` to use
+  the launcher's entire `PATH` in its original order. This option applies
+  only to `PATH`. The usual environment grants still apply to other variables.
 
 After changing it, run `asterism stop` and `asterism start`. In the terminal,
 `F6` lists the tools and `Ctrl+X` then `t` turns them on or off.

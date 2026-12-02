@@ -10,6 +10,7 @@
  */
 
 #define ASTD_COMPAT_IMPL 1
+#include "sdk.h"
 #include "compat_win32.h"
 
 #include <stdarg.h>
@@ -663,11 +664,25 @@ static int cl_append_arg(char **buf, size_t *n, size_t *cap, const char *arg) {
   return 0;
 }
 
-static wchar_t *build_cmdline(char *const *argv) {
+static wchar_t *build_cmdline(char *const *argv, const char *cwd) {
   char *cl = NULL;
   size_t n = 0, cap = 0, i;
   wchar_t *w;
-  for (i = 0; argv[i] != NULL; i++) {
+  i = 0;
+  /* CreateProcess resolves an explicit relative executable against the
+   * launcher directory before assigning the child's working directory. */
+  const char *exe = argv[0];
+  if (cwd && exe && strpbrk(exe, "/\\") && !strchr("/\\", exe[0]) && exe[1] != ':') {
+    size_t size = strlen(cwd) + strlen(exe) + 2;
+    char *full = malloc(size);
+    if (!full) return NULL;
+    snprintf(full, size, "%s/%s", cwd, exe);
+    int result = cl_append_arg(&cl, &n, &cap, full);
+    free(full);
+    if (result != 0) { free(cl); return NULL; }
+    i++;
+  }
+  for (; argv[i] != NULL; i++) {
     if (cl_append_arg(&cl, &n, &cap, argv[i]) != 0) {
       free(cl);
       return NULL;
@@ -720,7 +735,7 @@ static unsigned __stdcall pump_read_main(void *arg) {
   DWORD got;
   while (ReadFile(p->h, tmp, sizeof tmp, &got, NULL) && got > 0) {
     size_t keep = 0;
-    if (p->n < p->cap) {
+    if (!p->oom && p->n < p->cap) {
       keep = p->cap - p->n;
       if (keep > got) keep = got;
     }
@@ -732,7 +747,7 @@ static unsigned __stdcall pump_read_main(void *arg) {
         np = realloc(p->buf, nc);
         if (!np) {
           p->oom = 1;
-          return 0;
+          continue; /* keep draining, including during pseudoconsole shutdown */
         }
         p->buf = np;
         p->alloc = nc;
@@ -768,6 +783,124 @@ static unsigned __stdcall pump_write_main(void *arg) {
 static void np_close(HANDLE *h) {
   if (*h != NULL && *h != INVALID_HANDLE_VALUE) CloseHandle(*h);
   *h = NULL;
+}
+
+/* Terminal children stay in the invocation's job and never inherit the
+ * package's RPC pipes. Keep draining ConPTY during shutdown, which can
+ * itself write a final frame before closing the output pipe. */
+int astd_run_terminal(char *const *argv, char *const *envp, const char *cwd,
+                      int window, const char *keys, size_t cap, int64_t timeout_ms,
+                      astd_run_res *rr, char *emsg, size_t emsg_sz) {
+  STARTUPINFOEXW si = {0};
+  PROCESS_INFORMATION pi = {0};
+  HANDLE console = NULL, in_rd = NULL, in_wr = NULL, out_rd = NULL, out_wr = NULL;
+  HANDLE reader = NULL, writer = NULL;
+  pump_read output = {0};
+  pump_write input = {0};
+  HRESULT (WINAPI *create_console)(COORD, HANDLE, HANDLE, DWORD, HANDLE *) = NULL;
+  void (WINAPI *close_console)(HANDLE) = NULL;
+  SIZE_T attr_size = 0;
+  int attrs_ready = 0, ok = 0;
+  DWORD flags = CREATE_UNICODE_ENVIRONMENT, code, wait;
+  wchar_t *cmd = build_cmdline(argv, cwd), *environment = build_envblock(envp);
+  wchar_t *dir = cwd ? u8_to_wide(cwd) : NULL;
+  memset(rr, 0, sizeof *rr);
+  if (!cmd || !environment || (cwd && !dir)) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); goto fail; }
+  si.StartupInfo.cb = sizeof(STARTUPINFOW);
+  if (window) {
+    flags |= CREATE_NEW_CONSOLE;
+  } else {
+    HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
+    FARPROC create = GetProcAddress(kernel, "CreatePseudoConsole");
+    FARPROC close_pc = GetProcAddress(kernel, "ClosePseudoConsole");
+    if (!create || !close_pc) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); goto fail; }
+    memcpy(&create_console, &create, sizeof create_console);
+    memcpy(&close_console, &close_pc, sizeof close_console);
+    if (!CreatePipe(&in_rd, &in_wr, NULL, 0) || !CreatePipe(&out_rd, &out_wr, NULL, 0)) goto fail;
+    output.h = out_rd;
+    output.cap = cap;
+    reader = (HANDLE)_beginthreadex(NULL, 0, pump_read_main, &output, 0, NULL);
+    if (!reader) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); goto fail; }
+    COORD size = {80, 25};
+    HRESULT hr = create_console(size, in_rd, out_wr, 0, &console);
+    if (FAILED(hr)) { SetLastError((DWORD)hr); goto fail; }
+    np_close(&in_rd);
+    np_close(&out_wr);
+    InitializeProcThreadAttributeList(NULL, 1, 0, &attr_size);
+    si.lpAttributeList = malloc(attr_size);
+    if (!si.lpAttributeList) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); goto fail; }
+    if (!InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &attr_size)) goto fail;
+    attrs_ready = 1;
+    if (!UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
+                                   console, sizeof console, NULL, NULL)) goto fail;
+    flags |= EXTENDED_STARTUPINFO_PRESENT;
+    si.StartupInfo.cb = sizeof si;
+  }
+  /* Windows can propagate redirected standard handles even with handle
+   * inheritance disabled. Let the new console initialize all three. This
+   * one-shot tool launches a single child and its pumps use explicit handles. */
+  DWORD slots[] = {STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE};
+  HANDLE saved[3];
+  for (size_t i = 0; i < 3; i++) {
+    saved[i] = GetStdHandle(slots[i]);
+    SetStdHandle(slots[i], NULL);
+  }
+  BOOL launched = CreateProcessW(NULL, cmd, NULL, NULL, FALSE, flags, environment, dir, &si.StartupInfo, &pi);
+  DWORD launch_error = GetLastError();
+  for (size_t i = 0; i < 3; i++) SetStdHandle(slots[i], saved[i]);
+  if (!launched) { SetLastError(launch_error); goto fail; }
+  if (!window && keys && *keys) {
+    /* The pump closes its duplicate; the terminal's input remains connected
+     * until exit so a program using raw input can process the last key. */
+    if (!DuplicateHandle(GetCurrentProcess(), in_wr, GetCurrentProcess(), &input.h,
+                         0, FALSE, DUPLICATE_SAME_ACCESS)) goto fail;
+    input.data = keys;
+    input.n = strlen(keys);
+    writer = (HANDLE)_beginthreadex(NULL, 0, pump_write_main, &input, 0, NULL);
+    if (!writer) { np_close(&input.h); SetLastError(ERROR_NOT_ENOUGH_MEMORY); goto fail; }
+  }
+  wait = WaitForSingleObject(pi.hProcess, timeout_ms ? (DWORD)timeout_ms : INFINITE);
+  if (wait == WAIT_TIMEOUT) {
+    rr->timed_out = 1;
+    rr->exit_code = -9;
+  } else if (wait == WAIT_OBJECT_0 && GetExitCodeProcess(pi.hProcess, &code)) {
+    rr->exit_code = (int)code;
+  } else goto fail;
+  ok = 1;
+  goto cleanup;
+fail:
+  snprintf(emsg, emsg_sz, "terminal launch or I/O failed for '%s' (Windows error %lu)",
+           argv[0], (unsigned long)GetLastError());
+cleanup:
+  if (pi.hProcess && (!ok || rr->timed_out)) {
+    TerminateProcess(pi.hProcess, 137);
+    WaitForSingleObject(pi.hProcess, INFINITE);
+  }
+  np_close(&pi.hThread);
+  np_close(&pi.hProcess);
+  np_close(&out_wr);
+  np_close(&in_rd);
+  np_close(&in_wr);
+  if (console) close_console(console);
+  if (writer) { WaitForSingleObject(writer, INFINITE); np_close(&writer); }
+  if (reader) { WaitForSingleObject(reader, INFINITE); np_close(&reader); }
+  np_close(&out_rd);
+  if (attrs_ready) DeleteProcThreadAttributeList(si.lpAttributeList);
+  free(si.lpAttributeList);
+  free(cmd);
+  free(environment);
+  free(dir);
+  if (!ok) { free(output.buf); return -1; }
+  rr->out = output.buf ? output.buf : calloc(1, 1);
+  rr->err = calloc(1, 1);
+  rr->out_n = output.n;
+  rr->out_trunc = output.trunc;
+  if (!rr->out || !rr->err || output.oom) {
+    free(rr->out); free(rr->err);
+    snprintf(emsg, emsg_sz, "out of memory capturing terminal output");
+    return -1;
+  }
+  return 0;
 }
 
 int astd_spawn_capture(char *const *argv, char *const *envp, const char *cwd,
@@ -810,7 +943,7 @@ int astd_spawn_capture(char *const *argv, char *const *envp, const char *cwd,
   if (!CreatePipe(&err_rd, &err_wr, &sa, 0)) goto os_fail;
   SetHandleInformation(err_rd, HANDLE_FLAG_INHERIT, 0);
 
-  cmdline = build_cmdline(argv);
+  cmdline = build_cmdline(argv, cwd);
   if (!cmdline) goto oom_fail;
   if (envp) {
     envblk = build_envblock(envp);

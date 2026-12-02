@@ -568,10 +568,7 @@ static int cg_generate(void *ud, const asmodel_input *input, const char *grammar
     if (rc != ASMODEL_OK)
       snprintf(info->error, sizeof info->error, "structured output does not match the schema wrapper");
   }
-  if (rc == ASMODEL_OK) {
-    rc = asmodel_tools_accept(params->tools, info->finish_reason, input);
-    if (rc != ASMODEL_OK) snprintf(info->error, sizeof info->error, "provider violated the native tool contract");
-  }
+  if (rc == ASMODEL_OK) rc = asmodel_tools_accept(params->tools, info, input);
 done:
   if (streamed) { /* partial bytes never turn an error into success */
     *out_text = chatgpt_stream_take_text(&st);

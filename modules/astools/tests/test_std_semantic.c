@@ -288,7 +288,47 @@ TEST(project_test_reports_real_collection) {
   astools_close(c); test_rmtree(ws);
 }
 
+#ifdef _WIN32
+TEST(proc_pty_captures_console_output_and_accepts_a_raw_key) {
+  char ws[256], config_path[512], config[2048], args[2048], exe[1024];
+  ASSERT_TRUE(test_tmpdir(ws));
+  const char *fixture = getenv("ASTOOLS_TEST_TOOL");
+  ASSERT_TRUE(fixture && strlen(fixture) < sizeof exe);
+  snprintf(exe, sizeof exe, "%s", fixture);
+  for (char *p = exe; *p; p++) if (*p == '\\') *p = '/';
+  snprintf(config_path, sizeof config_path, "%s/terminal.xcdn", ws);
+  snprintf(config, sizeof config,
+           "#astools_config {registry:{paths:[{path:\"%s\",trust:\"standard\"}]},"
+           "grants:{workspace_access:\"read-write\",tools:[{tool:\"proc\",proc:true}]}}",
+           ASTOOLS_STD_PACKAGES);
+  ASSERT_TRUE(write_text(config_path, config));
+  astools_open_params op = {0};
+  op.config_path = config_path;
+  op.workspace_root = ws;
+  astools_ctx *c = NULL;
+  ASSERT_OK(astools_open(&op, &c));
+  snprintf(args, sizeof args, "{argv:[\"%s\",\"terminal-key\"],terminal:\"pty\","
+           "stdin:\"q\",timeout:r\"PT3S\"}", exe);
+  astools_result r = {0};
+  ASSERT_OK(astools_invoke(c, "proc", "run", args, 5000, &r));
+  ASSERT_TRUE(r.ok && r.result_xcdn);
+  xcdn_document_t *doc = xcdn_parse(r.result_xcdn, NULL);
+  ASSERT_TRUE(doc && doc->values_len == 1);
+  const xcdn_value_t *v = doc->values[0]->value;
+  ASSERT_EQ_INT(xcdn_value_as_int(xcdn_object_get(v, "exit_code")->value), 0);
+  ASSERT_EQ_STR(xcdn_value_as_string(xcdn_object_get(v, "stdout_encoding")->value), "base64");
+  ASSERT_TRUE(xcdn_value_as_int(xcdn_object_get(v, "stdout_bytes")->value) > 0);
+  xcdn_document_free(doc);
+  astools_result_free(&r);
+  astools_close(c);
+  test_rmtree(ws);
+}
+#endif
+
 TEST_LIST = {
+#ifdef _WIN32
+  TEST_ENTRY(proc_pty_captures_console_output_and_accepts_a_raw_key),
+#endif
   TEST_ENTRY(edits_reject_stale_versions),
   TEST_ENTRY(project_test_reports_real_collection),
   TEST_ENTRY(code_commands_and_proc_isolation),

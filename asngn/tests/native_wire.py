@@ -48,6 +48,12 @@ class Handler(BaseHTTPRequestHandler):
                     name, call_id, args = definition["name"], "wire-read", {"msg": "wire observation"}
                 if name is not None:
                     calls = [{"name": name, "call_id": call_id, "arguments": json.dumps(args)}]
+                if self.server.direct and not results:
+                    if not self.server.sent_unoffered:
+                        calls.append({"name": "fs_stat", "call_id": "unoffered", "arguments": "{}"})
+                        self.server.sent_unoffered = True
+                    else:
+                        assert "previous batch was rejected before execution" in str(messages[-1])
             elif len(self.server.requests) == 1:
                 text = "CLASS MODERATE | DETAIL NORMAL | MODE PLAN | TASK LOOKUP\n" if "grammar" in request else json.dumps(
                     {"class": "MODERATE", "detail": "NORMAL", "mode": "PLAN", "task": "LOOKUP"})
@@ -79,6 +85,7 @@ class Handler(BaseHTTPRequestHandler):
 def exercise(provider, direct):
     with tempfile.TemporaryDirectory(prefix="asngn-native-wire-") as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         server.requests, server.errors, server.direct = [], [], direct
+        server.sent_unoffered = False
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
@@ -121,7 +128,7 @@ def exercise(provider, direct):
             result = replies[-1]["result"]
             assert result["isError"] is False, result
             assert "Observed the tool result" in result["content"][0]["text"], result
-            assert len(server.requests) == (3 if direct else 4), server.requests
+            assert len(server.requests) == 4, server.requests
         finally:
             server.shutdown()
             thread.join(timeout=5)

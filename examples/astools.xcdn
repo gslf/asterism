@@ -13,12 +13,10 @@
     pinning: "off",
   },
   workspace: { root: "." },
-  // The delegate package (Codex CLI, Claude Code CLI) needs the basic level
-  // and the directories of the CLIs you installed and logged in to yourself
-  // (plus node's, for npm installs). Replace or remove these two lines.
+  // Local development: resolve programs using the shell that starts asterism.
   sandbox: {
     default_level: "basic",
-    executable_paths: ["/usr/local/bin"], // add the directory of claude and codex
+    executable_paths: "inherit",
   },
   grants: {
     workspace_access: "read-write",

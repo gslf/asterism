@@ -41,12 +41,7 @@ asngn_err asngn_native_contract_build(asngn_ctx *c, asngn_turn_state *t, bool ca
     }
     order[k] = i;
   }
-  /* A short fixed list reads better than every tool the registry has, and
-   * it is the same for every message, so the prompt opening is reused. The
-   * rest stays one asterism_discover away; after one, this turn offers
-   * what was found. */
-  const char *core = c->cfg.astools_core && *c->cfg.astools_core && !t->discovered
-                         ? c->cfg.astools_core : NULL;
+  const char *core = c->cfg.astools_core && *c->cfg.astools_core ? c->cfg.astools_core : NULL;
   for (size_t at = 0; call_now && at < n; at++) {
     const astools_selected_command *v = astools_selection_get(t->tool_selection, order[at]);
     if (core && !in_core(core, v->tool)) continue;
@@ -86,6 +81,14 @@ asngn_err asngn_native_contract_build(asngn_ctx *c, asngn_turn_state *t, bool ca
     out->kinds[i] = ASNGN_STEP_CALL;
     out->count++;
   }
+  /* Tool schemas precede conversation history in the provider's template.
+   * Return discovered schemas in the observation, leaving this prefix reusable. */
+  if (core && call_now && (out->count < 58 || out->count < n))
+    control(out, ASNGN_STEP_CALL, "asterism_use",
+            "Run a command returned by asterism_discover using its exact tool name and argument object.",
+            "{\"type\":\"object\",\"properties\":{\"tool\":{\"type\":\"string\"},"
+            "\"arguments\":{\"type\":\"object\"}},\"required\":[\"tool\",\"arguments\"],"
+            "\"additionalProperties\":false}");
   if (out->count > 58)
     return asngn_seterr(c, ASNGN_ERR_CONFIG, "native actions offer %zu tools and reserve six "
                         "control functions of 64: lower tool_limit to 58 or set "
@@ -120,9 +123,53 @@ asngn_err asngn_native_contract_build(asngn_ctx *c, asngn_turn_state *t, bool ca
           "{\"type\":\"string\"},\"minItems\":1,\"maxItems\":12},\"current\":{\"type\":"
           "\"integer\",\"minimum\":1}},\"additionalProperties\":false}");
   control(out, ASNGN_STEP_ANSWER, "asterism_finish",
-            "End actions and prepare a user response. This does not certify task success.",
-            "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}");
+            "End actions and prepare a response. If the plan cannot proceed, give the concrete blocker.",
+            "{\"type\":\"object\",\"properties\":{\"blocked_reason\":{\"type\":\"string\","
+            "\"minLength\":1,\"maxLength\":240}},\"additionalProperties\":false}");
   return ASNGN_OK;
+}
+
+#define DISCOVERY_MATCHES 3
+
+asngn_err asngn_native_discovery_result(asngn_ctx *c, asngn_turn_state *t) {
+  core_buf result = {0};
+  asngn_err e = asngn_buf_appends(&result, "Matching tools (registry metadata):\n");
+  size_t n = astools_selection_count(t->tool_selection);
+  if (!n && e == ASNGN_OK) e = asngn_buf_appends(&result, "No tools available.");
+  for (size_t i = 0; e == ASNGN_OK && i < n && i < DISCOVERY_MATCHES; i++) {
+    const astools_selected_command *v = astools_selection_get(t->tool_selection, i);
+    if (in_core(c->cfg.astools_core, v->tool))
+      e = asngn_buf_printf(&result, "%s: already offered directly.\n", v->tool);
+    else
+      e = asngn_buf_printf(&result, "%s: %s\nasterism_use arguments: %s\n", v->tool, v->summary, v->arguments);
+  }
+  if (e == ASNGN_OK) e = asngn_work_data(c, t, result.data);
+  core_buf_free(&result);
+  return e;
+}
+
+static asngn_err discovered_call(asngn_turn_state *t, const char *args,
+                                 const astools_selected_command **selected, char **inner) {
+  asmodel_json_value *obj = NULL;
+  if (asmodel_json_parse(args, strlen(args), &obj)) return ASNGN_ERR_PROTOCOL;
+  const asmodel_json_value *name = asmodel_json_object_get(obj, "tool");
+  const asmodel_json_value *arguments = asmodel_json_object_get(obj, "arguments");
+  const char *tool = asmodel_json_string_value(name);
+  asngn_err e = ASNGN_ERR_PROTOCOL;
+  if (t->discovered && tool && strlen(tool) == asmodel_json_string_length(name) &&
+      asmodel_json_object_count(obj) == 2 && asmodel_json_typeof(arguments) == ASMODEL_JSON_OBJECT) {
+    size_t n = astools_selection_count(t->tool_selection);
+    for (size_t i = 0; i < n && i < DISCOVERY_MATCHES; i++) {
+      const astools_selected_command *v = astools_selection_get(t->tool_selection, i);
+      if (strcmp(tool, v->tool)) continue;
+      *selected = v;
+      *inner = asmodel_json_write(arguments, 0);
+      e = *inner ? ASNGN_OK : ASNGN_ERR_NOMEM;
+      break;
+    }
+  }
+  asmodel_json_free(obj);
+  return e;
 }
 
 static asngn_err control_args(const char *args, asngn_turn_state *t, asngn_step *step) {
@@ -133,6 +180,15 @@ static asngn_err control_args(const char *args, asngn_turn_state *t, asngn_step 
   if (asmodel_json_typeof(obj) != ASMODEL_JSON_OBJECT) goto out;
   if (step->kind == ASNGN_STEP_ANSWER) {
     if (!fields) e = ASNGN_OK;
+    else if (fields == 1) {
+      const asmodel_json_value *value = asmodel_json_object_get(obj, "blocked_reason");
+      const char *why = asmodel_json_string_value(value);
+      if (why && strlen(why) == asmodel_json_string_length(value) && strlen(why) <= 240 &&
+          why[strspn(why, " \t\r\n")]) {
+        step->text = core_strdup(why);
+        e = step->text ? ASNGN_OK : ASNGN_ERR_NOMEM;
+      }
+    }
     goto out;
   }
   if (step->kind == ASNGN_STEP_PLAN) { /* checked when applied, so the model reads why */
@@ -177,6 +233,11 @@ asngn_err asngn_native_steps(asngn_ctx *c, asngn_turn_state *t,
     if (j == contract->count) return ASNGN_ERR_PROTOCOL;
     const astools_selected_command *v = contract->commands[j];
     steps[i].kind = contract->kinds[j];
+    if (!v && steps[i].kind == ASNGN_STEP_CALL) {
+      asngn_err e = discovered_call(t, call->arguments, &v, &steps[i].call_args);
+      if (e != ASNGN_OK)
+        return asngn_seterr(c, e, "asterism_use requires a tool from the latest discovery and its argument object");
+    }
     if (steps[i].kind == ASNGN_STEP_ANSWER && asngn_generation_needs_artifact(c, t))
       return asngn_seterr(c, ASNGN_ERR_PROTOCOL,
                           "asterism_finish is not available yet: write the requested file first");
@@ -186,14 +247,15 @@ asngn_err asngn_native_steps(asngn_ctx *c, asngn_turn_state *t,
       return asngn_seterr(c, ASNGN_ERR_PROTOCOL,
                           "native batch must contain only read-only, non-destructive tools");
     if (v) {
-      astools_err ae = astools_selection_validate(t->tool_selection, v->tool, call->arguments);
+      if (!steps[i].call_args) steps[i].call_args = core_strdup(call->arguments);
+      if (!steps[i].call_args) return ASNGN_ERR_NOMEM;
+      astools_err ae = astools_selection_validate(t->tool_selection, v->tool, steps[i].call_args);
       if (ae != ASTOOLS_OK)
         return asngn_seterr(c, ASNGN_ERR_PROTOCOL, "native batch rejected before execution: %s",
                             astools_last_error(c->astools));
       const char *dot = strrchr(v->tool, '.');
       steps[i].call_ref = core_strndup(v->tool, (size_t)(dot - v->tool));
       steps[i].call_cmd = core_strdup(v->command);
-      steps[i].call_args = core_strdup(call->arguments);
       if (!steps[i].call_ref || !steps[i].call_cmd || !steps[i].call_args) return ASNGN_ERR_NOMEM;
     } else {
       asngn_err e = control_args(call->arguments, t, &steps[i]);

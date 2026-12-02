@@ -246,7 +246,8 @@ typedef enum {
   ASNGN_STREAM_TOOL_INPUT,
   ASNGN_STREAM_TOOL,
   ASNGN_STREAM_TOOL_RESULT,
-  ASNGN_STREAM_PLAN
+  ASNGN_STREAM_PLAN,
+  ASNGN_STREAM_MODEL_WAIT /* request admitted, before the first visible delta */
 } asngn_stream_kind;
 
 typedef struct {

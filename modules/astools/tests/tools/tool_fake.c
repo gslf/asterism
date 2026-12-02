@@ -30,6 +30,7 @@
 
 #if defined(_WIN32)
 #include <windows.h>
+#include <conio.h>
 #else
 #include <sys/socket.h>
 #include <time.h>
@@ -250,6 +251,18 @@ static int do_request_behavior(const char *behavior) {
 int main(int argc, char **argv) {
   const char *behavior = argc > 1 ? argv[1] : "echo";
 
+#ifdef _WIN32
+  if (!strcmp(behavior, "terminal-key")) {
+    DWORD mode;
+    CONSOLE_SCREEN_BUFFER_INFO screen;
+    if (!GetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), &mode) ||
+        !GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &screen)) return 3;
+    if (screen.dwSize.X != 80 || screen.dwSize.Y != 25) return 4;
+    puts("Terminal ready");
+    fflush(stdout);
+    return _getch() == 'q' ? 0 : 5;
+  }
+#endif
   if (strcmp(behavior, "flood") == 0) return do_flood();
   if (strcmp(behavior, "echo") == 0 || strcmp(behavior, "sleep") == 0 ||
       strcmp(behavior, "crash") == 0 || strcmp(behavior, "badproto") == 0 ||

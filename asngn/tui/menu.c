@@ -36,7 +36,7 @@ static const menu_item ITEMS[] = {
     {ACT_PROJECT_OPEN, 'o', "Open project~", NULL, 0},
     {ACT_PROJECT_REMOVE, 'x', "Remove project~", NULL, 0},
     {ACT_NONE, 0, "ANSWER", NULL, 1},
-    {ACT_MORE, 'm', "Continue it", NULL, 1},
+    {ACT_MORE, 'm', "Extend truncated answer", NULL, 1},
     {ACT_RETRY, 'r', "Retry, stronger model", NULL, 1},
     {ACT_RATE_GOOD, '+', "Rate it good", "F7", 1},
     {ACT_RATE_POOR, '-', "Rate it poor", "F8", 1},

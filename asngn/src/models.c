@@ -190,7 +190,7 @@ asngn_err asngn_models_generate_input(asngn_ctx *c, int slot, asngn_task_kind ta
     const asmodel_input *input, const char *grammar, const char *schema,
     const asmodel_tools *tools, int max_tokens,
     int64_t deadline, asngn_token_fn fn, void *ud, volatile int *cancel,
-    char **out, int *in, int *gen, const asngn_turn_state *turn) {
+    char **out, int *in, int *gen, asngn_turn_state *turn) {
   asmodel_generate_params p = {0};
   asmodel_generation_info info = {0};
   generation_stream stream = {fn, ud};
@@ -240,8 +240,14 @@ asngn_err asngn_models_generate_input(asngn_ctx *c, int slot, asngn_task_kind ta
   char *text = NULL;
   int ti=0, to=0;
   int64_t started=core_clock_mono_ms(&c->clock);
+  if (turn && turn->stream_cb && turn->live) {
+    char status[96];
+    snprintf(status, sizeof status, "waiting for first model output (~%zu input tokens)", budget.prompt_total);
+    asngn_turn_stream_emit(turn, ASNGN_STREAM_MODEL_WAIT, status);
+  }
   e=asngn_from_model_error(asmodel_generate(c->shared_models,c->models[slot].cfg.id,
       input,grammar,&p,fn ? generation_token : NULL,&stream,cancel,&text,&ti,&to));
+  if (turn && tools) memcpy(turn->unoffered_tool, info.unoffered_tool, sizeof turn->unoffered_tool);
   if (e == ASNGN_OK && info.json_output) {
     e = asngn_protocol_decode(task, p.output_schema, &text);
     if (e != ASNGN_OK) snprintf(info.error, sizeof info.error,

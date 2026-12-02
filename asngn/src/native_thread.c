@@ -4,15 +4,17 @@
  * A model server keeps the state of the last prompt it read and resumes from
  * the longest prefix a new prompt shares with it. A session is therefore
  * cheap only when every request starts with the previous one. The thread is
- * that prefix: the system text the session started with, then every finished
+ * the record behind that prefix: the system text the session started with, then every finished
  * turn as the messages the model saw (user message, tool calls, results,
  * answer). A turn only ever appends to it. What changes between rounds
  * (runtime state, the working contract) is sent after it, in the last
- * message, and is never stored.
+ * message, and is never stored. A reopened session may represent bulky tool
+ * exchanges with an evidence index. The index is reused across warm turns;
+ * the original calls and results are still written to the thread in full.
  *
  * sessions/<slug>/native.thread, replaced atomically at each commit:
  *
- *   asterism-native-thread 1\n
+ *   asterism-native-thread 2 <archive_end>\n
  *   <role> <id bytes> <name bytes> <text bytes>\n<id><name><text>\n   (repeated)
  *
  * role: s system text, m memory of older turns, u user, c tool call,
@@ -29,10 +31,13 @@
 #include <string.h>
 
 #define THREAD_MAGIC "asterism-native-thread 1\n"
+#define THREAD_V2 "asterism-native-thread 2 "
 #define THREAD_FILE "native.thread"
 /* asmodel accepts 256 messages and 256 calls; leave room for one turn. */
 #define THREAD_MAX_MESSAGES 150
 #define THREAD_KEEP_TURNS 2
+/* Inline short exchanges. Larger runs of historical tools can be read by offset. */
+#define THREAD_INLINE_TOOL_BYTES 8192
 
 void asngn_native_thread_free(asngn_native_thread *th) {
   if (!th) return;
@@ -40,6 +45,7 @@ void asngn_native_thread_free(asngn_native_thread *th) {
     free(th->v[i].id);
     free(th->v[i].name);
     free(th->v[i].text);
+    free(th->v[i].archive_index);
   }
   free(th->v);
   memset(th, 0, sizeof *th);
@@ -96,7 +102,18 @@ asngn_err asngn_native_thread_load(const asngn_session *s, asngn_native_thread *
   free(path);
   size_t off = strlen(THREAD_MAGIC);
   asngn_err e = ASNGN_OK;
-  bool bad = len < off || memcmp(data, THREAD_MAGIC, off) != 0;
+  bool legacy = len >= off && !memcmp(data, THREAD_MAGIC, off);
+  bool bad = false;
+  if (!legacy) {
+    off = sizeof THREAD_V2 - 1;
+    bad = len <= off || memcmp(data, THREAD_V2, off) || data[off] < '0' || data[off] > '9';
+    while (!bad && off < len && data[off] >= '0' && data[off] <= '9') {
+      size_t digit = (size_t)(data[off++] - '0');
+      if (th->archive_end > (SIZE_MAX - digit) / 10) bad = true;
+      else th->archive_end = th->archive_end * 10 + digit;
+    }
+    if (off >= len || data[off++] != '\n') bad = true;
+  }
   while (!bad && e == ASNGN_OK && off < len) {
     char role = data[off];
     unsigned long long a = 0, b = 0, t = 0;
@@ -122,6 +139,8 @@ asngn_err asngn_native_thread_load(const asngn_session *s, asngn_native_thread *
     off += a + b + t + 1;
   }
   free(data);
+  if (legacy) th->archive_end = th->n;
+  if (th->archive_end > th->n) bad = true;
   if (bad || e != ASNGN_OK) asngn_native_thread_free(th);
   return e;
 }
@@ -129,7 +148,7 @@ asngn_err asngn_native_thread_load(const asngn_session *s, asngn_native_thread *
 static asngn_err thread_save(const asngn_session *s, const asngn_native_thread *th) {
   core_buf b;
   core_buf_init(&b);
-  asngn_err e = asngn_buf_appends(&b, THREAD_MAGIC);
+  asngn_err e = asngn_buf_printf(&b, THREAD_V2 "%zu\n", th->archive_end);
   for (size_t i = 0; e == ASNGN_OK && i < th->n; i++) {
     const asngn_thread_msg *m = &th->v[i];
     size_t a = m->id ? strlen(m->id) : 0, n = m->name ? strlen(m->name) : 0, t = strlen(m->text);
@@ -150,6 +169,56 @@ static asngn_err thread_save(const asngn_session *s, const asngn_native_thread *
   return e;
 }
 
+/* Preserve the user's questions and the assistant's answers verbatim. On a
+ * cold resume, expose bulky old tool exchanges through a turn-local evidence
+ * handle. Each index offset is measured after redaction, in UTF-8 bytes. */
+asngn_err asngn_native_resume(asngn_session *s, asngn_native_thread *th) {
+  if (!s->ctx->asper_ok) return ASNGN_OK;
+  size_t end = th->archive_end;
+  for (size_t first = 0; first < end;) {
+    size_t i = first, bytes = 0;
+    while (i + 1 < end && th->v[i].role == 'c' && th->v[i + 1].role == 'r') {
+      bytes += strlen(th->v[i].text) + strlen(th->v[i + 1].text);
+      i += 2;
+    }
+    if (i == first) { first++; continue; }
+    if (bytes >= THREAD_INLINE_TOOL_BYTES) {
+      core_buf transcript = {0}, index = {0};
+      asngn_err e = asngn_buf_printf(&index,
+          "[Earlier tool exchanges. Read details with asterism_open, blob %zu. Byte offsets:]",
+          s->blobs_n + 1);
+      for (size_t j = first; e == ASNGN_OK && j < i; j += 2) {
+        const char *name = th->v[j].name;
+        if (!name) name = "tool";
+        e = asngn_buf_printf(&index, " %s@%zu", name, transcript.len);
+        for (size_t k = j; e == ASNGN_OK && k < j + 2; k++) {
+          char *masked = NULL;
+          size_t replacements = 0;
+          e = asngn_redact(th->v[k].text, strlen(th->v[k].text), &masked, &replacements);
+          if (e == ASNGN_OK)
+            e = asngn_buf_printf(&transcript, "%s %s\n%s\n", k == j ? "Call" : "Result",
+                                 name, masked ? masked : th->v[k].text);
+          free(masked);
+        }
+      }
+      if (e == ASNGN_OK) {
+        char id[37];
+        core_uuid_v4(id);
+        e = asngn_session_add_blob(s, id, "Historical tool exchanges", transcript.data, transcript.len, NULL);
+        if (e == ASNGN_OK) {
+          th->v[first].archive_index = core_buf_detach(&index);
+          th->v[first].archived_messages = i - first;
+        } else if (e != ASNGN_ERR_NOMEM) e = ASNGN_OK; /* Inline evidence if storage is unavailable. */
+      }
+      core_buf_free(&index);
+      core_buf_free(&transcript);
+      if (e != ASNGN_OK) return e;
+    }
+    first = i;
+  }
+  return ASNGN_OK;
+}
+
 /* Drop the oldest turns, keeping the last THREAD_KEEP_TURNS, and forget the
  * system text and the memory message: the next turn takes both afresh. */
 static void thread_cut(asngn_native_thread *th) {
@@ -168,12 +237,14 @@ static void thread_cut(asngn_native_thread *th) {
       free(m->id);
       free(m->name);
       free(m->text);
+      free(m->archive_index);
       continue;
     }
     th->bytes += strlen(m->text) + (m->id ? strlen(m->id) : 0) + (m->name ? strlen(m->name) : 0) + 16;
     th->v[out++] = *m;
   }
   th->n = out;
+  th->archive_end = out; /* a cut starts a new prefix */
 }
 
 /* Bytes the stored thread may hold: a quarter of the generator's context,

@@ -50,7 +50,7 @@
 
     #command {
       name: "run",
-      summary: "Execute argv directly and capture exit code and output.",
+      summary: "Execute argv directly. On Windows use terminal=pty to test a TUI, or window for live keyboard input.",
       description: """
         Spawns argv[0] with the given arguments and waits for it to exit.
         cwd defaults to the private scratch directory; set it (workspace-
@@ -59,7 +59,7 @@
         scrubbed base environment. timeout kills the child early; it still
         returns a result with timed_out=true (even if the leader had already
         exited). Negative exit_code identifies a terminating signal.
-        NUL or invalid UTF-8 output uses base64 with explicit encoding and
+        Binary output and terminal escape sequences use base64 with explicit encoding and
         captured byte counts. Output is captured up to the runtime caps and flagged
         via stdout_truncated / stderr_truncated.
       """,
@@ -77,6 +77,11 @@
           name: "cwd",
           type: #type { kind: "path", access: "read" },
           description: "Working directory; default is the scratch dir.",
+        },
+        #param {
+          name: "terminal",
+          type: #type { kind: "enum", values: ["pty", "window"] },
+          description: "Windows: pty provides an 80x25 interactive terminal, sends stdin as keystrokes and captures combined ANSI output in stdout. Use a timeout for games. window opens a separate console for a person to play, waits for exit and does not capture the screen. Omit for ordinary pipes.",
         },
         #param {
           name: "stdin",

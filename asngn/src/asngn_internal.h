@@ -357,7 +357,7 @@ asngn_err asngn_models_generate_input(asngn_ctx *c, int slot, asngn_task_kind ta
     const asmodel_input *input, const char *grammar, const char *schema,
     const asmodel_tools *tools, int max_tokens, int64_t deadline, asngn_token_fn fn,
     void *ud, volatile int *cancel, char **out, int *in, int *gen,
-    const struct asngn_turn_state *turn);
+    struct asngn_turn_state *turn);
 int asngn_models_count_input(asngn_ctx *c, int slot, const asmodel_input *input);
 /* Tokens the model may still write after this request's input. */
 int asngn_models_output_room(asngn_ctx *c, int slot, const asmodel_input *input,
@@ -1086,6 +1086,8 @@ typedef struct asngn_turn_state {
   bool           capped, clarify;
   bool           live;          /* show this model call as it is written */
   int            cut_row;       /* consecutive responses cut at the output ceiling */
+  char           unoffered_tool[65];
+  int            unoffered_retries;
   char           native_note[320]; /* told to the model once, in the next request */
   /* streaming */
   asngn_token_fn token_cb; void *token_ud;

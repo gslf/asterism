@@ -11,6 +11,9 @@ static void live_piece(asmodel_delta_kind kind, int index, const char *text, siz
 }
 int test_tools_wire(const char *url) {
   const char *cases[] = {"good","name","duplicate","arguments","missing","length","reused"};
+  const char *diagnostics[] = {NULL, "tool 'write' which was not offered", "repeated tool call ID 'new_call'",
+      "arguments for 'read' must be a valid JSON object", "tool_choice was required", NULL,
+      "reused tool call ID 'past_call' from the conversation"};
   asmodel_tool_schema schema = {"read","Read a file","{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}"};
   asmodel_tool_calls calls = {0};
   asmodel_tools tools = {&schema,1,ASMODEL_TOOLS_REQUIRED,&calls};
@@ -34,6 +37,7 @@ int test_tools_wire(const char *url) {
     int rc = provider.generate(provider.userdata,&input,NULL,&params,NULL,NULL,NULL,&text,NULL,NULL);
     int expected = i == 0 ? ASMODEL_OK : i == 5 ? ASMODEL_ERR_LIMIT : ASMODEL_ERR_BACKEND;
     int bad = rc != expected || !info.usage_known || info.input_tokens != 61 || info.output_tokens != 9;
+    if (diagnostics[i] && !strstr(info.error, diagnostics[i])) bad = 1;
     if (!i) bad |= calls.count != 1 || info.finish_reason != ASMODEL_FINISH_TOOL_CALLS ||
         strcmp(calls.calls[0].name,"read") || strcmp(calls.calls[0].arguments,"{\"path\":\"café.c\"}");
     else bad |= calls.count != 0;
@@ -41,7 +45,7 @@ int test_tools_wire(const char *url) {
     if (!i && !responses) bad |= strcmp(live.reasoning,"weighing") || strcmp(live.name,"read") ||
         strcmp(live.arguments,"{\"path\":\"café.c\"}");
     free(text); provider.destroy(provider.userdata);
-    if (bad) { fprintf(stderr,"tool wire failure: %s responses=%d rc=%d\n",cases[i],responses,rc); return 1; }
+    if (bad) { fprintf(stderr,"tool wire failure: %s responses=%d rc=%d detail=%s\n",cases[i],responses,rc,info.error); return 1; }
   }
   asmodel_tool_calls_clear(&calls);
   return 0;

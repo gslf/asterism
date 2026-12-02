@@ -108,9 +108,14 @@ typedef struct {
   int err_trunc;
 } astd_run_res;
 
-/* Text is UTF-8; NUL or invalid UTF-8 uses base64 with exact captured byte counts. */
+/* Use base64 for binary data and raw control bytes, including terminal escapes. */
 int astd_run_output(xcdn_value_t *value, const astd_run_res *result);
 int64_t astd_run_clock_ms(void);
+#ifdef _WIN32
+int astd_run_terminal(char *const *argv, char *const *envp, const char *cwd,
+                      int window, const char *keys, size_t cap, int64_t timeout_ms,
+                      astd_run_res *rr, char *emsg, size_t emsg_sz);
+#endif
 int astd_run_capture(char *const *argv, char *const *envp, const char *cwd,
                      const char *input, size_t input_n, size_t out_cap,
                      size_t err_cap, int64_t timeout_ms, astd_run_res *rr,

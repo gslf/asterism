@@ -2,6 +2,7 @@
 #include "wal_fixture.h"
 #include "engine_fx.h"
 #include "native.h"
+#include "blob.h"
 #include "xcdn.h"
 
 static void inspect_request_events(eng_fx *f, bool rejected) {
@@ -278,7 +279,7 @@ TEST(native_error_never_executes_partial_proposals) {
 typedef struct { char log[8192]; } live_log;
 static void live_log_cb(const asngn_stream_event *event, void *ud) {
   static const char *const names[] = {"output", "reasoning", "notice", "thinking", "draft",
-                                      "tool_start", "tool_input", "tool", "tool_result", "plan"};
+                                      "tool_start", "tool_input", "tool", "tool_result", "plan", "model_wait"};
   live_log *l = ud;
   size_t n = strlen(l->log);
   snprintf(l->log + n, sizeof l->log - n, "<%s>%s\n", names[event->kind], event->text);
@@ -294,6 +295,11 @@ TEST(native_turn_shows_its_plan_and_every_call_live) {
   ASSERT_TRUE(fake_model_push_native(&f.stdm,
       "[{\"id\":\"p2\",\"name\":\"asterism_plan\",\"arguments\":\"{\\\"current\\\":2}\"},"
       "{\"id\":\"m1\",\"name\":\"fake.mut\",\"arguments\":\"{\\\"msg\\\":\\\"seen\\\"}\"}]"));
+  ASSERT_TRUE(fake_model_push(&f.stdm, "Premature report.\n"));
+  ASSERT_TRUE(fake_model_push_native(&f.stdm,
+      "[{\"id\":\"early\",\"name\":\"asterism_finish\",\"arguments\":\"{}\"}]"));
+  ASSERT_TRUE(fake_model_push_native(&f.stdm,
+      "[{\"id\":\"p3\",\"name\":\"asterism_plan\",\"arguments\":\"{\\\"current\\\":3}\"}]"));
   ASSERT_TRUE(fake_model_push(&f.stdm, "Done.\n"));
   ASSERT_TRUE(fake_model_push(&f.stdm, "Done.\n")); /* unverified change: a response pass follows */
   live_log log = {{0}};
@@ -310,11 +316,31 @@ TEST(native_turn_shows_its_plan_and_every_call_live) {
   ASSERT_CONTAINS(log.log, "<tool>fake.mut msg=seen");
   ASSERT_CONTAINS(log.log, "<tool_result>ok");
   ASSERT_CONTAINS(log.log, "<output>Done.");
+  ASSERT_NOT_CONTAINS(log.log, "<output>Premature report.");
+  ASSERT_CONTAINS(log.log, "Step 2 of 2 is still open");
   /* the plan and one other call shared a response; the model reads its plan back */
-  ASSERT_CONTAINS(f.stdm.last_state, "1 done: Run the tool; 2 now: Report;");
+  ASSERT_CONTAINS(f.stdm.last_state, "1 done: Run the tool; 2 done: Report;");
   asngn_stats stats;
   ASSERT_OK(asngn_get_stats(f.c, &stats));
   ASSERT_EQ_INT(stats.tool_calls, 1);
+  asngn_turn_result_free(&r);
+  eng_drop(&f);
+}
+
+TEST(native_open_plan_can_finish_with_a_concrete_blocker) {
+  eng_fx f;
+  ASSERT_TRUE(eng_setup(&f, "echo", "routing: {native_actions:true}"));
+  ASSERT_TRUE(queue_lookup(&f, "[{\"id\":\"p\",\"name\":\"asterism_plan\",\"arguments\":"
+                               "\"{\\\"steps\\\":[\\\"Inspect\\\",\\\"Verify\\\"]}\"}]"));
+  ASSERT_TRUE(fake_model_push_native(&f.stdm,
+      "[{\"id\":\"f\",\"name\":\"asterism_finish\",\"arguments\":"
+      "\"{\\\"blocked_reason\\\":\\\"Device is disconnected\\\"}\"}]"));
+  ASSERT_TRUE(fake_model_push(&f.stdm, "Verification blocked because the device is disconnected.\n"));
+  asngn_turn_result r = {0};
+  ASSERT_OK(eng_turn(&f, "Inspect fake tools", NULL, NULL, &r));
+  ASSERT_CONTAINS(r.answer, "device is disconnected");
+  ASSERT_CONTAINS(f.stdm.last_state, "Device is disconnected");
+  ASSERT_EQ_INT(f.s->plan.current, 1);
   asngn_turn_result_free(&r);
   eng_drop(&f);
 }
@@ -351,6 +377,43 @@ TEST(native_discovery_changes_the_available_contract) {
   asngn_turn_result r = {0};
   ASSERT_OK(eng_turn(&f, "fake mut", NULL, NULL, &r));
   ASSERT_CONTAINS(f.stdm.last_native_results, "discovered");
+  asngn_turn_result_free(&r);
+  eng_drop(&f);
+}
+
+TEST(native_compact_discovery_reports_completion_and_uses_selected_schema) {
+  eng_fx f;
+  ASSERT_TRUE(eng_setup(&f, "echo", "routing: {native_actions:true}"));
+  f.c->cfg.astools_core = core_strdup("fake.mut");
+  /* The registry is already open with polling off. Explicit discovery must
+   * resolve packages installed since that snapshot. */
+  ASSERT_TRUE(asngn_fix_registry(f.reg_raw, "extra", eng_tool_path(), "echo"));
+  ASSERT_TRUE(queue_lookup(&f, "[{\"id\":\"d\",\"name\":\"asterism_discover\",\"arguments\":"
+                               "\"{\\\"input\\\":\\\"extra.run\\\"}\"}]"));
+  ASSERT_TRUE(fake_model_push_native(&f.stdm,
+      "[{\"id\":\"bad\",\"name\":\"asterism_use\",\"arguments\":"
+      "\"{\\\"tool\\\":\\\"unknown.run\\\",\\\"arguments\\\":{}}\"}]"));
+  ASSERT_TRUE(fake_model_push_native(&f.stdm,
+      "[{\"id\":\"ok\",\"name\":\"asterism_use\",\"arguments\":"
+      "\"{\\\"tool\\\":\\\"extra.run\\\",\\\"arguments\\\":{\\\"msg\\\":\\\"fresh\\\"}}\"}]"));
+  ASSERT_TRUE(fake_model_push_native(&f.stdm,
+      "[{\"id\":\"end\",\"name\":\"asterism_finish\",\"arguments\":\"{}\"}]"));
+  ASSERT_TRUE(fake_model_push(&f.stdm, "Finished.\n"));
+  live_log log = {{0}};
+  asngn_task *task = NULL;
+  asngn_turn_result r = {0};
+  ASSERT_OK(asngn_submit_stream(f.s, "Inspect fake tools", NULL, live_log_cb, &log, &task));
+  ASSERT_OK(asngn_task_wait(task, 60000, &r));
+  asngn_task_free(task);
+  const char *started = strstr(log.log, "<tool>asterism.discover");
+  ASSERT_TRUE(started);
+  const char *finished = strstr(started, "<tool_result>ok: completed in");
+  ASSERT_TRUE(finished && strstr(finished, "<model_wait>waiting for first model output"));
+  ASSERT_CONTAINS(f.stdm.last_native_results, "asterism_use requires a tool");
+  ASSERT_CONTAINS(f.stdm.last_native_results, "fresh");
+  asngn_stats stats;
+  ASSERT_OK(asngn_get_stats(f.c, &stats));
+  ASSERT_EQ_INT(stats.tool_calls, 1);
   asngn_turn_result_free(&r);
   eng_drop(&f);
 }
@@ -392,7 +455,56 @@ TEST(native_contracts_preserve_profiles_and_artifact_gates) {
   eng_drop(&f);
 }
 
-TEST_LIST = {TEST_ENTRY(native_calls_keep_correlated_results_and_use_the_generator),
+TEST(cold_resume_indexes_large_old_tools_and_keeps_warm_results_inline) {
+  eng_fx f;
+  ASSERT_TRUE(eng_setup_asper(&f, "echo", ""));
+  char output[9000];
+  memset(output, 'x', sizeof output - 1);
+  output[sizeof output - 1] = 0;
+  asngn_native_thread th = {0};
+  ASSERT_OK(asngn_native_thread_add(&th, 'u', NULL, NULL, "read the file"));
+  ASSERT_OK(asngn_native_thread_add(&th, 'c', "first", "fs_read", "{}"));
+  ASSERT_OK(asngn_native_thread_add(&th, 'r', "first", NULL, output));
+  ASSERT_OK(asngn_native_thread_add(&th, 'c', "second", "proc_run", "{}"));
+  ASSERT_OK(asngn_native_thread_add(&th, 'r', "second", NULL, "compiler exit 0"));
+  ASSERT_OK(asngn_native_thread_add(&th, 'a', NULL, NULL, "compiled"));
+  ASSERT_OK(asngn_native_resume(f.s, &th));
+  ASSERT_TRUE(!th.v[1].archive_index && !f.s->blobs_n);
+  th.archive_end = th.n;
+  ASSERT_OK(asngn_native_resume(f.s, &th));
+  ASSERT_EQ_INT(th.v[1].archived_messages, 4);
+  ASSERT_EQ_STR(th.v[2].text, output);
+  ASSERT_EQ_INT(f.s->blobs_n, 1);
+  const char *entry = strstr(th.v[1].archive_index, "proc_run@");
+  ASSERT_TRUE(entry);
+  size_t offset = (size_t)strtoul(entry + strlen("proc_run@"), NULL, 10);
+  char *slice = NULL;
+  ASSERT_OK(asngn_blob_read(f.c, &f.s->blobs[0], offset, 512, &slice));
+  ASSERT_CONTAINS(slice, "Call proc_run\n{}\nResult proc_run\ncompiler exit 0");
+  free(slice);
+  /* A large result added in the live turn was sent inline. Reopening must
+   * rebuild that same request prefix, including the earlier evidence index. */
+  ASSERT_OK(asngn_native_thread_add(&th, 'u', NULL, NULL, "read the next file"));
+  ASSERT_OK(asngn_native_thread_add(&th, 'c', "third", "fs_read", "{}"));
+  ASSERT_OK(asngn_native_thread_add(&th, 'r', "third", NULL, output));
+  asngn_turn_state t = {.s = f.s, .gen_slot = 0};
+  f.c->models[0].cfg.ctx = 262144;
+  t.native_pending = malloc(sizeof th);
+  ASSERT_TRUE(t.native_pending);
+  *t.native_pending = th;
+  ASSERT_OK(asngn_native_thread_commit(f.c, &t, "done"));
+  asngn_session_clear_blobs(f.s);
+  ASSERT_OK(asngn_native_thread_load(f.s, &th));
+  ASSERT_EQ_INT(th.archive_end, 6);
+  ASSERT_OK(asngn_native_resume(f.s, &th));
+  ASSERT_TRUE(th.v[1].archive_index && !th.v[7].archive_index);
+  ASSERT_EQ_STR(th.v[8].text, output);
+  asngn_native_thread_free(&th);
+  eng_drop(&f);
+}
+
+TEST_LIST = {TEST_ENTRY(cold_resume_indexes_large_old_tools_and_keeps_warm_results_inline),
+             TEST_ENTRY(native_calls_keep_correlated_results_and_use_the_generator),
              TEST_ENTRY(request_admission_failure_is_traced_without_inference),
              TEST_ENTRY(native_final_text_reuses_the_observation_round_without_a_response_call),
              TEST_ENTRY(native_final_text_still_passes_the_response_protocol_gate),
@@ -402,7 +514,9 @@ TEST_LIST = {TEST_ENTRY(native_calls_keep_correlated_results_and_use_the_generat
              TEST_ENTRY(native_batches_validate_before_the_first_effect),
              TEST_ENTRY(native_error_never_executes_partial_proposals),
              TEST_ENTRY(native_turn_shows_its_plan_and_every_call_live),
+             TEST_ENTRY(native_open_plan_can_finish_with_a_concrete_blocker),
              TEST_ENTRY(native_plan_without_steps_is_refused_and_explained),
              TEST_ENTRY(native_discovery_changes_the_available_contract),
+             TEST_ENTRY(native_compact_discovery_reports_completion_and_uses_selected_schema),
              TEST_ENTRY(native_contracts_preserve_profiles_and_artifact_gates)};
 RUN_ALL_TESTS()

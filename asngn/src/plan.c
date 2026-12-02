@@ -34,7 +34,7 @@ asngn_err asngn_plan_state(const asngn_plan *p, core_buf *out) {
   if (e == ASNGN_OK)
     e = asngn_buf_appends(out, p->current > p->count
                                    ? " all steps done.\n"
-                                   : " call asterism_plan with current when you move on.\n");
+                                   : " continue the open steps; mark the plan complete when ready to report.\n");
   return e;
 }
 

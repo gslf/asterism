@@ -1,5 +1,7 @@
 /* Native tool contracts do not confer execution permission. */
 #include "tools.h"
+#include <stdarg.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 typedef asmodel_json_value json;
@@ -57,28 +59,53 @@ asmodel_err asmodel_tools_json(const asmodel_tools *tools, int responses, char *
   if (!bad) *out = asmodel_json_write(a,0);
   asmodel_json_free(a); return *out ? ASMODEL_OK : ASMODEL_ERR_NOMEM;
 }
-asmodel_err asmodel_tools_accept(const asmodel_tools *tools, asmodel_finish_reason finish, const asmodel_input *input) {
-  if (!tools) return finish == ASMODEL_FINISH_TOOL_CALLS ? ASMODEL_ERR_BACKEND : ASMODEL_OK;
+static asmodel_err reject_tools(asmodel_generation_info *info, const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(info->error, sizeof info->error, fmt, ap);
+  va_end(ap);
+  return ASMODEL_ERR_BACKEND;
+}
+
+asmodel_err asmodel_tools_accept(const asmodel_tools *tools, asmodel_generation_info *info, const asmodel_input *input) {
+  int finished_with_calls = info->finish_reason == ASMODEL_FINISH_TOOL_CALLS;
+  if (!tools) return finished_with_calls ? reject_tools(info, "provider returned tool calls but no tools were offered") : ASMODEL_OK;
   asmodel_tool_calls *out = tools->output;
-  if (out->count > 32 || (out->count && (finish != ASMODEL_FINISH_TOOL_CALLS || tools->choice == ASMODEL_TOOLS_NONE)) ||
-      (!out->count && (finish == ASMODEL_FINISH_TOOL_CALLS || tools->choice == ASMODEL_TOOLS_REQUIRED))) return ASMODEL_ERR_BACKEND;
+  if (out->count > 32) return reject_tools(info, "provider returned more than 32 tool calls in one response");
+  if (out->count && tools->choice == ASMODEL_TOOLS_NONE)
+    return reject_tools(info, "provider returned tool calls while tool_choice was none");
+  if (out->count && !finished_with_calls)
+    return reject_tools(info, "provider returned tool calls without a tool_calls finish reason");
+  if (!out->count && finished_with_calls)
+    return reject_tools(info, "provider reported tool_calls as its finish reason but returned no calls");
+  if (!out->count && tools->choice == ASMODEL_TOOLS_REQUIRED)
+    return reject_tools(info, "provider returned no tool call while tool_choice was required");
   for (size_t i = 0; i < out->count; i++) {
     asmodel_tool_call *c = &out->calls[i];
-    if (!name_valid(c->id,128) || !name_valid(c->name,64) || !c->arguments) return ASMODEL_ERR_BACKEND;
-    for (size_t j = 0; j < i; j++) if (!strcmp(c->id,out->calls[j].id)) return ASMODEL_ERR_BACKEND;
+    if (!name_valid(c->id,128)) return reject_tools(info, "provider tool call %zu has a missing or invalid ID", i+1);
+    if (!name_valid(c->name,64)) return reject_tools(info, "provider tool call %zu has a missing or invalid name", i+1);
+    if (!c->arguments) return reject_tools(info, "provider tool call '%s' has no arguments", c->name);
+    for (size_t j = 0; j < i; j++) if (!strcmp(c->id,out->calls[j].id))
+      return reject_tools(info, "provider repeated tool call ID '%s' in one response", c->id);
     for (size_t m = 0; m < input->count; m++)
       for (size_t b = 0; b < input->messages[m].count; b++) {
         const asmodel_block *block = &input->messages[m].blocks[b];
-        if (block->kind == ASMODEL_BLOCK_TOOL_CALL && !strcmp(c->id,block->id)) return ASMODEL_ERR_BACKEND;
+        if (block->kind == ASMODEL_BLOCK_TOOL_CALL && !strcmp(c->id,block->id))
+          return reject_tools(info, "provider reused tool call ID '%s' from the conversation", c->id);
       }
     size_t j;
     for (j = 0; j < tools->count; j++) if (!strcmp(c->name,tools->schemas[j].name)) break;
-    if (j == tools->count) return ASMODEL_ERR_BACKEND;
+    if (j == tools->count) {
+      snprintf(info->unoffered_tool, sizeof info->unoffered_tool, "%s", c->name);
+      return reject_tools(info, "provider requested tool '%s' which was not offered in this request", c->name);
+    }
     json *args = NULL;
-    int bad = strlen(c->arguments) > 65536 || asmodel_json_parse(c->arguments,strlen(c->arguments),&args);
+    if (strlen(c->arguments) > 65536)
+      return reject_tools(info, "provider arguments for '%s' exceed 65536 bytes", c->name);
+    int bad = asmodel_json_parse(c->arguments,strlen(c->arguments),&args);
     bad |= asmodel_json_typeof(args) != ASMODEL_JSON_OBJECT;
     asmodel_json_free(args);
-    if (bad) return ASMODEL_ERR_BACKEND;
+    if (bad) return reject_tools(info, "provider arguments for '%s' must be a valid JSON object with unique keys", c->name);
   }
   return ASMODEL_OK;
 }

@@ -76,6 +76,10 @@ class Model:
             last_user = max((i for i, m in enumerate(request["messages"]) if m.get("role") == "user"
                              and "[asterism runtime state" not in str(m.get("content"))), default=-1)
             called = any(m.get("role") == "tool" for m in request["messages"][last_user + 1:])
+            if self.turn == 1 and not called and any(t["name"] == "asterism_discover" for t in tools):
+                self.ids += 1
+                return "", {"id": f"call_{self.ids}", "name": "asterism_discover",
+                            "arguments": '{"input":"fs.stat"}'}
             lister = [t for t in tools if t["description"].startswith("fs.list:")]
             if lister and not called:
                 self.ids += 1
@@ -196,6 +200,9 @@ def main():
             seen_turn = turn
             prev = text
         offered = [len(r.get("tools") or []) for _, r in MODEL.requests]
+        discovery = [r["tools"] for turn, r in MODEL.requests if turn == 1 and r.get("tools")]
+        assert len(discovery) >= 2 and discovery[0] == discovery[1], (
+            "discovery rewrote the tool definitions ahead of the conversation")
         print(f"functions offered per request: {min(offered)}..{max(offered)}")
         print(f"requests: {len(MODEL.requests)}; characters to read again: "
               f"{total - reused} of {total} ({100.0 * (total - reused) / max(total, 1):.0f}%)")

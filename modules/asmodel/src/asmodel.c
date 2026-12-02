@@ -396,7 +396,7 @@ asmodel_err asmodel_generate(asmodel_manager *m, const char *id,
       s->provider.generate(s->provider.userdata, input, grammar, &remaining,
                            token_fn, token_ud, cancel, out_text, out_in, out_gen)
       : -1;
-  if (rc == ASMODEL_OK) rc = asmodel_tools_accept(params->tools,info->finish_reason,input);
+  if (rc == ASMODEL_OK) rc = asmodel_tools_accept(params->tools,info,input);
   if (rc != ASMODEL_OK && params->tools) asmodel_tool_calls_clear(params->tools->output);
   if (rc != ASMODEL_OK && rc != ASMODEL_ERR_LIMIT)
     info->finish_reason = rc == ASMODEL_ERR_CANCELLED ? ASMODEL_FINISH_CANCELLED : ASMODEL_FINISH_ERROR;

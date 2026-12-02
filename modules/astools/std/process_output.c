@@ -6,7 +6,13 @@
 #include <string.h>
 
 static int stream(xcdn_value_t *v, const char *name, const char *data, size_t n, int truncated) {
-  int binary = memchr(data, 0, n) != NULL || !core_utf8_valid(data, n);
+  int binary = !core_utf8_valid(data, n);
+  /* Terminal escape sequences and other raw control bytes cannot travel
+   * literally in XCDN strings. Preserve them in the binary representation. */
+  for (size_t i = 0; !binary && i < n; i++) {
+    unsigned char ch = (unsigned char)data[i];
+    binary = ch < 0x20 && ch != '\r' && ch != '\n' && ch != '\t';
+  }
   char *encoded = binary ? core_base64_encode((const uint8_t *)data, n) : NULL;
   if (binary && !encoded)
     return -1;

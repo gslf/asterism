@@ -486,7 +486,7 @@ astools_err astools_sandbox_prepare(astools_ctx *c, const astools_tool *t,
   /* 3. Environment, rebuilt from scratch — the host environment never
    * leaks except through explicit env grants. */
   {
-    char *pathv = sandbox_path(c);
+    char *pathv = c->cfg.inherited_path ? core_strdup(c->cfg.inherited_path) : sandbox_path(c);
     e = strv_push(&envp, &envn, &envcap,
                   pathv != NULL ? env_kv("PATH", pathv) : NULL);
     free(pathv);

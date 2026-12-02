@@ -108,6 +108,7 @@ typedef struct {
   char error[512]; /* per-request provider diagnostic */
   char error_code[64];    /* provider's machine-readable error code, when reported */
   int64_t retry_after_ms; /* provider-reported back-off (Retry-After); 0 = none */
+  char unoffered_tool[65]; /* validated name from a locally rejected tool proposal */
 } asmodel_generation_info;
 
 typedef enum {

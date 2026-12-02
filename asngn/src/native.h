@@ -36,16 +36,19 @@ asngn_err asngn_native_record(asngn_turn_state *t, asngn_native_history *h,
 typedef struct {
   char role;
   char *id, *name, *text;
+  char *archive_index; /* Turn-local model view. The saved thread keeps the original messages. */
+  size_t archived_messages;
 } asngn_thread_msg;
 typedef struct asngn_native_thread {
   asngn_thread_msg *v;
-  size_t n, cap, bytes;
+  size_t n, cap, bytes, archive_end; /* messages eligible for indexing in this saved prefix */
 } asngn_native_thread;
 void asngn_native_thread_free(asngn_native_thread *th);
 asngn_err asngn_native_thread_load(const asngn_session *s, asngn_native_thread *th);
 asngn_err asngn_native_thread_add(asngn_native_thread *th, char role, const char *id,
                                   const char *name, const char *text);
 bool asngn_native_thread_full(asngn_ctx *c, int slot, const asngn_native_thread *th);
+asngn_err asngn_native_resume(asngn_session *s, asngn_native_thread *th);
 /* Messages: the thread, this turn's calls and results, then the state. The
  * arrays are allocated here; free(*messages) and free(*blocks). */
 asngn_err asngn_native_input(asngn_ctx *c, asngn_turn_state *t, const asngn_native_thread *th,

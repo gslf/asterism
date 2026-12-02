@@ -384,6 +384,7 @@ static void on_stream(const asngn_stream_event *ev, void *ud) {
     sink_status(s, "writing %s (%.1f kB)", s->call, (double)s->call_bytes / 1000.0);
     break;
   case ASNGN_STREAM_TOOL: sink_status(s, "running %.200s", ev->text); break;
+  case ASNGN_STREAM_MODEL_WAIT: sink_status(s, "%.200s", ev->text); break;
   default: sink_status(s, "%.240s", ev->text); break; /* results, notices, rationale */
   }
   os_mutex_unlock(&s->mu);

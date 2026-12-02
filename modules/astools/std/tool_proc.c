@@ -86,7 +86,8 @@ int astd_tool_proc(astd_req *r) {
   char **argv = NULL, **envp = NULL;
   size_t n, i;
   int64_t timeout_ms = 0, t0, elapsed;
-  int bad_env = 0;
+  const char *terminal = astd_arg_str(r, "terminal", NULL);
+  int bad_env = 0, spawn_rc;
   astd_run_res rr;
   char emsg[512];
   if (strcmp(r->command, "run") != 0) {
@@ -118,6 +119,20 @@ int astd_tool_proc(astd_req *r) {
   cwd = astd_arg_str(r, "cwd", NULL);
   if (!cwd) cwd = r->scratch ? r->scratch : r->workspace;
   input = astd_arg_str(r, "stdin", NULL);
+  if (terminal) {
+    const char *error = NULL;
+#ifdef _WIN32
+    if (!strcmp(terminal, "window") && input) error = "window takes live keyboard input; use pty with stdin";
+    else if (strcmp(terminal, "window") && strcmp(terminal, "pty")) error = "unknown terminal mode";
+#else
+    error = "terminal modes are supported on Windows";
+#endif
+    if (error) {
+      free(argv);
+      astd_fail(r, "astools/invalid-args", "%s", error);
+      return 0;
+    }
+  }
   envmap = astd_arg(r, "env");
   tv = astd_arg(r, "timeout");
   if (tv) {
@@ -140,9 +155,15 @@ int astd_tool_proc(astd_req *r) {
   signal(SIGPIPE, SIG_IGN);
 #endif
   t0 = astd_run_clock_ms();
-  if (astd_run_capture(argv, envp, cwd, input, input ? strlen(input) : 0,
-                       PROC_STREAM_CAP, PROC_STREAM_CAP, timeout_ms, &rr,
-                       emsg, sizeof emsg) != 0) {
+#ifdef _WIN32
+  if (terminal)
+    spawn_rc = astd_run_terminal(argv, envp, cwd, !strcmp(terminal, "window"), input,
+                           PROC_STREAM_CAP, timeout_ms, &rr, emsg, sizeof emsg);
+  else
+#endif
+    spawn_rc = astd_run_capture(argv, envp, cwd, input, input ? strlen(input) : 0,
+                          PROC_STREAM_CAP, PROC_STREAM_CAP, timeout_ms, &rr, emsg, sizeof emsg);
+  if (spawn_rc != 0) {
     free(argv);
     free_env(envp);
     astd_fail(r, "proc/failed", "%s", emsg);

@@ -12,7 +12,7 @@
  * what the public API does not expose: (a) the confirmation policy
  * c->cfg.autoconfirm, set by the settings window; (b) a read-only snapshot of the TUI/budget config (tui.theme,
  * tui.truecolor, tui.inspector, budgets.session, budgets.warn_at) and of the
- * open session's redaction switch; (c) the engine root and the xCDN
+ * open session's redaction and answer-continuation state; (c) the engine root and the xCDN
  * helpers, to keep what the user chose on screen in <root>/tui.xcdn.
  * Everything else goes strictly through asngn.h.
  *
@@ -205,7 +205,7 @@ static void render_status(tui_app *a, tui_frame *f) {
   if (a->task != NULL && a->live_tokens >= 5 && a->live_t0_ms > 0) {
     long long el = now_ms() - a->live_t0_ms;
     if (el >= 500) tps = (double)a->live_tokens * 1000.0 / (double)el;
-  } else if (a->tps_last > 0.0) {
+  } else if (a->task == NULL && a->tps_last > 0.0) {
     tps = a->tps_last;
   }
 
@@ -254,7 +254,8 @@ static void plan_draw(tui_app *a, tui_frame *f, int y, int rows) {
   d_cell(f, 0, y, th->sep_l, TFG_DIM, TBG_DEFAULT, 0);
   d_hline(f, 1, y, f->w - 2, th->hline, TFG_DIM, 0);
   d_cell(f, f->w - 1, y, th->sep_r, TFG_DIM, TBG_DEFAULT, 0);
-  snprintf(head, sizeof head, " plan %s %d of %d done ", th->bullet, done, a->plan_n);
+  snprintf(head, sizeof head, " %s %s %d of %d done ",
+           a->task ? "plan" : "turn ended", th->bullet, done, a->plan_n);
   d_put(f, 2, y, head, TFG_ACCENT, TBG_DEFAULT, 0);
   first = a->plan_cur - 1 - shown / 2;
   if (first > a->plan_n - shown) first = a->plan_n - shown;
@@ -623,6 +624,15 @@ static void stream_ingest(tui_app *a, asngn_stream_kind kind, const char *text) 
     act_set(a, "%s", "waiting for the model");
     a->structural = 1;
     break;
+  case ASNGN_STREAM_MODEL_WAIT:
+    live_calls_drop(a);
+    a->resp_open = 0;
+    act_set(a, "%s", text);
+    a->act_t0_ms = now_ms();
+    a->live_tokens = 0;
+    a->live_t0_ms = 0;
+    a->structural = 1;
+    break;
   case ASNGN_STREAM_PLAN:
     live_calls_drop(a);
     a->resp_open = 0;
@@ -748,7 +758,7 @@ static void check_task(tui_app *a) {
       live->turn = r.turn;
       if (r.capped) {
         char b[40];
-        snprintf(b, sizeof b, " [capped %s /more]", a->theme.bullet);
+        snprintf(b, sizeof b, " [truncated %s Ctrl+X m]", a->theme.bullet);
         chat_badge(&a->chat, live, b);
       }
       if (r.clarify) chat_badge(&a->chat, live, " [clarify]");
@@ -1254,6 +1264,20 @@ int tui_action_state(tui_app *a, tui_action id, char *desc, size_t n) {
              a->project);
     break;
   case ACT_MORE:
+    if (a->ses) {
+      os_rwlock_rdlock(&a->ses->lock);
+      on = a->ses->last_capped && a->ses->last_answer && a->ses->last_user_msg;
+      os_rwlock_rdunlock(&a->ses->lock);
+    } else {
+      on = 0;
+    }
+    if (!on) {
+      snprintf(desc, n, "Press Esc and type a message to continue this session.");
+      return 0;
+    }
+    on = !busy;
+    text = "Extend the answer that reached its token limit.";
+    break;
   case ACT_RETRY:
   case ACT_RATE_GOOD:
   case ACT_RATE_POOR:
@@ -1263,8 +1287,7 @@ int tui_action_state(tui_app *a, tui_action id, char *desc, size_t n) {
       return 0;
     }
     on = !busy || id == ACT_RATE_GOOD || id == ACT_RATE_POOR || id == ACT_PIN;
-    text = id == ACT_MORE    ? "Continue the last answer where it stopped."
-           : id == ACT_RETRY ? "Answer the last message again with a stronger model."
+    text = id == ACT_RETRY ? "Answer the last message again with a stronger model."
            : id == ACT_PIN   ? "Keep the last answer in the model's view for good."
            : id == ACT_RATE_GOOD ? "Tell the agent the last answer was good."
                                  : "Tell the agent the last answer was poor.";

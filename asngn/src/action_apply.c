@@ -64,6 +64,22 @@ asngn_err asngn_action_apply(asngn_ctx *c, asngn_turn_state *t, asngn_step *st, 
                           "decision selected ANSWER before producing the "
                           "required workspace artifact");
     }
+    if (c->cfg.native_actions && s->plan.current && s->plan.current <= s->plan.count) {
+      if (!st->text && !t->authorization_blocked) {
+        snprintf(t->native_note, sizeof t->native_note,
+                 "Step %zu of %zu is still open. Continue the work. If the work is already "
+                 "done, update asterism_plan.current to %zu before reporting. If blocked, "
+                 "use asterism_finish with blocked_reason and explain what remains.",
+                 s->plan.current, s->plan.count, s->plan.count + 1);
+        asngn_turn_stream_emit(t, ASNGN_STREAM_NOTICE, t->native_note);
+        return asngn_work_push(c, t, t->native_note);
+      }
+    }
+    if (c->cfg.native_actions && st->text) {
+      snprintf(t->native_note, sizeof t->native_note, "Report the incomplete work and this blocker: %.240s", st->text);
+      e = asngn_work_push(c, t, t->native_note);
+      if (e != ASNGN_OK) return e;
+    }
     *done = true;
     return ASNGN_OK;
   case ASNGN_STEP_DISCOVER:
@@ -72,9 +88,16 @@ asngn_err asngn_action_apply(asngn_ctx *c, asngn_turn_state *t, asngn_step *st, 
       t->futile_row++;
       e = asngn_work_push(c, t, "[notice] tool discovery is disabled for this turn");
     } else {
+      /* An explicit lookup after a package update must see the new package
+       * even when background registry polling is disabled. */
+      astools_err refresh = astools_registry_refresh(c->astools);
+      if (refresh != ASTOOLS_OK)
+        return asngn_seterr(c, ASNGN_ERR_MODULE, "tool registry refresh: %s", astools_err_name(refresh));
       e = asngn_tools_select(c, t, st->text);
       if (e == ASNGN_OK) t->discovered = true;
-      if (e == ASNGN_OK)
+      if (e == ASNGN_OK && c->cfg.native_actions && c->cfg.astools_core && *c->cfg.astools_core)
+        e = asngn_native_discovery_result(c, t);
+      else if (e == ASNGN_OK)
         e = asngn_work_push(
             c, t, "[notice] tool selection replaced; use the current catalog for the next action");
       t->futile_row = 0;

@@ -627,10 +627,7 @@ static int oai_generate(void *ud, const asmodel_input *input,
     rc = ASMODEL_ERR_UNSUPPORTED;
     goto done;
   }
-  if (rc == ASMODEL_OK) {
-    rc = asmodel_tools_accept(params->tools,info->finish_reason,input);
-    if (rc != ASMODEL_OK) snprintf(info->error,sizeof info->error,"provider violated the native tool contract");
-  }
+  if (rc == ASMODEL_OK) rc = asmodel_tools_accept(params->tools,info,input);
   if (rc == ASMODEL_ERR_LIMIT)
     snprintf(info->error,sizeof info->error,"completion reached its output limit");
 

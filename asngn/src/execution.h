@@ -6,6 +6,7 @@
 #include "work_state.h"
 
 void asngn_ledger_zones(asngn_ledger_entry *led, const asngn_prompt *p);
+asngn_err asngn_native_discovery_result(asngn_ctx *c, asngn_turn_state *t);
 void asngn_output_stream(const char *piece, void *ud);
 asngn_err asngn_work_data(asngn_ctx *c, asngn_turn_state *t, const char *payload);
 char *asngn_context_text(asngn_session *s, const char *text);

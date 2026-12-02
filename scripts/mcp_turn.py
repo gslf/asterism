@@ -20,7 +20,7 @@ import time
 
 # asngn_stream_kind, in order (asngn.h)
 KINDS = ["output", "reasoning", "note", "thinking", "draft", "tool start", "tool input",
-         "tool", "result", "plan"]
+         "tool", "result", "plan", "model wait"]
 
 
 def allowing_config(root, config):

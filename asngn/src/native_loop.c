@@ -95,6 +95,20 @@ static asngn_err native_round(asngn_ctx *c, asngn_turn_state *t, const asngn_pro
   free(messages);
   free(blocks);
   t->led.gt_decision += (size_t)(to > 0 ? to : 0);
+  if (e == ASNGN_ERR_MODEL && t->unoffered_tool[0] && t->unoffered_retries < 2) {
+    snprintf(t->native_note, sizeof t->native_note,
+             "The previous batch was rejected before execution. '%s' was not offered. "
+             "Choose an offered function%s.", t->unoffered_tool,
+             discover_now ? " or call asterism_discover to look up the tool first" : "");
+    asngn_turn_stream_emit(t, ASNGN_STREAM_NOTICE, t->native_note);
+    t->unoffered_tool[0] = 0;
+    t->unoffered_retries++;
+    t->steps++;
+    free(text);
+    asmodel_tool_calls_clear(&calls);
+    core_buf_free(&state);
+    return ASNGN_OK;
+  }
   /* A response that ran into the ceiling is not acted on: its call, or its
    * text, stops in the middle. A server may still present such a call as
    * complete, so the token count decides too. The model is told, and the
@@ -124,7 +138,7 @@ static asngn_err native_round(asngn_ctx *c, asngn_turn_state *t, const asngn_pro
     else {
       asngn_step finish = {.kind = ASNGN_STEP_ANSWER};
       e = asngn_action_apply(c, t, &finish, call_now, false, discover_now, done);
-      if (e == ASNGN_OK && (to < response_cap || c->cfg.classifier == ASNGN_CLASSIFIER_OFF)) {
+      if (e == ASNGN_OK && *done && (to < response_cap || c->cfg.classifier == ASNGN_CLASSIFIER_OFF)) {
         t->native_answer = text; text = NULL;
         t->native_answer_tokens = to; t->native_answer_cap = response_cap;
       }
@@ -169,10 +183,18 @@ static asngn_err native_round(asngn_ctx *c, asngn_turn_state *t, const asngn_pro
       }
     } else {
       /* Tool calls are shown where they run; the engine's own ones here. */
-      if (steps[i].kind == ASNGN_STEP_DISCOVER || steps[i].kind == ASNGN_STEP_RECALL ||
-          steps[i].kind == ASNGN_STEP_OPEN)
+      bool internal_tool = steps[i].kind == ASNGN_STEP_DISCOVER || steps[i].kind == ASNGN_STEP_RECALL ||
+                           steps[i].kind == ASNGN_STEP_OPEN;
+      int64_t started = core_clock_mono_ms(&c->clock);
+      if (internal_tool)
         asngn_tool_show(t, "asterism", asngn_step_name(steps[i].kind), calls.calls[i].arguments, NULL);
       e = asngn_action_apply(c, t, &steps[i], call_now, false, discover_now, done);
+      if (internal_tool) {
+        char status[96];
+        long long ms = (long long)(core_clock_mono_ms(&c->clock) - started);
+        snprintf(status, sizeof status, "completed in %lld ms", ms);
+        asngn_tool_show_result(t, e == ASNGN_OK, e == ASNGN_OK ? status : asngn_last_error(c), 0);
+      }
     }
     if (e == ASNGN_OK && !*done) e = asngn_native_record(t, h, &calls.calls[i], before);
     if (*done) break;
@@ -196,6 +218,7 @@ static asngn_err thread_seed(asngn_native_thread *th, const asngn_prompt *seed) 
     if (e == ASNGN_OK) e = asngn_native_thread_add(&fresh, 'm', NULL, NULL, b.data);
     core_buf_free(&b);
   }
+  fresh.archive_end = fresh.n + th->archive_end;
   for (size_t i = 0; e == ASNGN_OK && i < th->n; i++)
     e = asngn_native_thread_add(&fresh, th->v[i].role, th->v[i].id, th->v[i].name, th->v[i].text);
   if (e != ASNGN_OK) {
@@ -220,6 +243,7 @@ static asngn_err thread_take(asngn_native_thread *th, const asngn_native_history
 
 asngn_err asngn_native_run(asngn_ctx *c, asngn_turn_state *t) {
   if (t->phase != ASNGN_PHASE_ACTION) return ASNGN_ERR_PROTOCOL;
+  if (!t->continuation) memset(&t->s->plan, 0, sizeof t->s->plan);
   asngn_native_contract *contract = calloc(1, sizeof *contract);
   asngn_native_thread *th = calloc(1, sizeof *th);
   if (!contract || !th) {
@@ -239,12 +263,17 @@ asngn_err asngn_native_run(asngn_ctx *c, asngn_turn_state *t) {
   if (e == ASNGN_OK && th->n && th->v[0].role == 's' && asngn_native_thread_full(c, t->gen_slot, th))
     asngn_native_thread_free(th); /* an oversized thread from an older build: start over from memory */
   if (e == ASNGN_OK && (!th->n || th->v[0].role != 's')) e = thread_seed(th, &seed);
+  if (e == ASNGN_OK) e = asngn_native_resume(t->s, th);
   if (e == ASNGN_OK) e = asngn_native_thread_add(th, 'u', NULL, NULL, t->user_msg ? t->user_msg : "");
   history.thread = th;
   if (e == ASNGN_OK) {
     size_t tokens = 0;
-    for (size_t i = 1; i < th->n; i++)
-      tokens += (size_t)asngn_models_count_tokens(c, t->gen_slot, th->v[i].text);
+    for (size_t i = 1; i < th->n; i++) {
+      const asngn_thread_msg *msg = &th->v[i];
+      tokens += (size_t)asngn_models_count_tokens(c, t->gen_slot,
+                                                  msg->archive_index ? msg->archive_index : msg->text);
+      if (msg->archive_index) i += msg->archived_messages - 1;
+    }
     seed.tok_memory = 0;
     seed.tok_working = 0;
     seed.tok_verbatim = tokens;

@@ -131,6 +131,12 @@ asngn_err asngn_native_input(asngn_ctx *c, asngn_turn_state *t, const asngn_nati
   n++;
   for (size_t i = 1; i < th->n; i++, n++) {
     const asngn_thread_msg *v = &th->v[i];
+    if (v->archive_index) {
+      b[n] = (asmodel_block){.kind = ASMODEL_BLOCK_TEXT, .text = v->archive_index};
+      m[n] = (asmodel_message){ASMODEL_ROLE_USER, &b[n], 1};
+      i += v->archived_messages - 1;
+      continue;
+    }
     switch (v->role) {
     case 'c':
       b[n] = (asmodel_block){.kind = ASMODEL_BLOCK_TOOL_CALL, .id = v->id, .name = v->name, .text = v->text};

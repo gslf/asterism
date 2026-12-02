@@ -22,17 +22,18 @@ int main(void) {
   CHECK(asmodel_openai_decode(body,0,1,&info,&calls,&text,&reasoning) == ASMODEL_OK);
   CHECK(calls.count == 1 && info.finish_reason == ASMODEL_FINISH_TOOL_CALLS && info.usage_known);
   CHECK(!strcmp(calls.calls[0].arguments,"{\"path\":\"café.c\"}")); free(text);
-  CHECK(asmodel_tools_accept(&tools,info.finish_reason,TEXT_INPUT("s","u")) == ASMODEL_OK);
-  CHECK(asmodel_tools_accept(NULL,info.finish_reason,TEXT_INPUT("s","u")) == ASMODEL_ERR_BACKEND);
+  CHECK(asmodel_tools_accept(&tools,&info,TEXT_INPUT("s","u")) == ASMODEL_OK);
+  CHECK(asmodel_tools_accept(NULL,&info,TEXT_INPUT("s","u")) == ASMODEL_ERR_BACKEND);
   tools.choice = ASMODEL_TOOLS_NONE;
-  CHECK(asmodel_tools_accept(&tools,info.finish_reason,TEXT_INPUT("s","u")) == ASMODEL_ERR_BACKEND);
+  CHECK(asmodel_tools_accept(&tools,&info,TEXT_INPUT("s","u")) == ASMODEL_ERR_BACKEND);
   tools.choice = ASMODEL_TOOLS_REQUIRED;
   schema[0].name = "write";
-  CHECK(asmodel_tools_accept(&tools,info.finish_reason,TEXT_INPUT("s","u")) == ASMODEL_ERR_BACKEND);
+  CHECK(asmodel_tools_accept(&tools,&info,TEXT_INPUT("s","u")) == ASMODEL_ERR_BACKEND);
   schema[0].name = "read";
-  CHECK(asmodel_tools_accept(&tools,ASMODEL_FINISH_STOP,TEXT_INPUT("s","u")) == ASMODEL_ERR_BACKEND);
+  info.finish_reason = ASMODEL_FINISH_STOP;
+  CHECK(asmodel_tools_accept(&tools,&info,TEXT_INPUT("s","u")) == ASMODEL_ERR_BACKEND);
   asmodel_tool_calls_clear(&calls);
-  CHECK(asmodel_tools_accept(&tools,ASMODEL_FINISH_STOP,TEXT_INPUT("s","u")) == ASMODEL_ERR_BACKEND);
+  CHECK(asmodel_tools_accept(&tools,&info,TEXT_INPUT("s","u")) == ASMODEL_ERR_BACKEND);
   const char *bad[] = {
     "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":32}]}}]}\ndata: [DONE]\n",
     "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":-1}]}}]}\ndata: [DONE]\n",
@@ -45,12 +46,12 @@ int main(void) {
   }
   body = "{\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"call_id\":\"call_2\",\"name\":\"read\",\"arguments\":\"{}\"}]}";
   CHECK(asmodel_openai_decode(body,1,0,&info,&calls,&text,&reasoning) == ASMODEL_OK); free(text);
-  CHECK(asmodel_tools_accept(&tools,info.finish_reason,TEXT_INPUT("s","u")) == ASMODEL_OK);
+  CHECK(asmodel_tools_accept(&tools,&info,TEXT_INPUT("s","u")) == ASMODEL_OK);
   asmodel_tool_calls_clear(&calls);
   CHECK(asmodel_openai_decode(body,1,0,&info,NULL,&text,&reasoning) == ASMODEL_ERR_BACKEND); free(text);
   body = "{\"choices\":[{\"message\":{\"tool_calls\":[{\"type\":\"function\",\"id\":\"call_1\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"a\\\":1,\\\"a\\\":2}\"}}]},\"finish_reason\":\"tool_calls\"}]}";
   CHECK(asmodel_openai_decode(body,0,0,&info,&calls,&text,&reasoning) == ASMODEL_OK); free(text);
-  CHECK(asmodel_tools_accept(&tools,info.finish_reason,TEXT_INPUT("s","u")) == ASMODEL_ERR_BACKEND);
+  CHECK(asmodel_tools_accept(&tools,&info,TEXT_INPUT("s","u")) == ASMODEL_ERR_BACKEND);
   asmodel_tool_calls_clear(&calls);
   body = "{\"choices\":[{\"message\":{\"tool_calls\":[{\"type\":\"function\",\"id\":\"call_1\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"length\"}]}";
   CHECK(asmodel_openai_decode(body,0,0,&info,&calls,&text,&reasoning) == ASMODEL_ERR_LIMIT);
