@@ -385,7 +385,9 @@ int cli_main(int argc, char **argv) {
     while (*g_url && g_url[strlen(g_url) - 1] == '/') g_url[strlen(g_url) - 1] = 0;
     g_tty = isatty(0);
     signal(SIGINT, on_sigint);
+#ifndef _WIN32
     signal(SIGPIPE, SIG_IGN);
+#endif
     if (session) {
         char path[128];
         snprintf(path, sizeof(path), "/api/sessions/%s", session);

@@ -108,6 +108,13 @@ char *html_to_text(const char *h) {
     return out.p;
 }
 
+// curl writes the mark after the page, so the last one is the mark
+static char *type_mark(char *s, size_t n) {
+    size_t m = strlen(TYPE_MARK);
+    for (size_t i = n >= m ? n - m + 1 : 0; i-- > 0;) if (!memcmp(s + i, TYPE_MARK, m)) return s + i;
+    return NULL;
+}
+
 char *tool_fetch_url(const tool_ctx *c, const jval *a, bool *ok) {
     const char *url = arg_str(a, "url", NULL);
     if (!url || (strncasecmp(url, "http://", 7) && strncasecmp(url, "https://", 8)))
@@ -121,7 +128,7 @@ char *tool_fetch_url(const tool_ctx *c, const jval *a, bool *ok) {
         return e;
     }
     char *res;
-    char *mark = r.out_len ? memmem(r.out, r.out_len, TYPE_MARK, strlen(TYPE_MARK)) : NULL;
+    char *mark = type_mark(r.out, r.out_len);
     const char *type = mark ? mark + strlen(TYPE_MARK) : "";
     size_t body = mark ? (size_t)(mark - r.out) : r.out_len;
     if (r.status != 0) res = tool_printf("error: download failed (curl exit %d): %.500s", r.status, r.out);
