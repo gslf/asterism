@@ -228,6 +228,7 @@ def main():
             cmd = shlex.split(os.environ.get("CC", "cc")) + [
                 "-O2", "-march=native", "-std=gnu23", "-fopenmp",
                 "-ffunction-sections", "-fdata-sections", "-I", str(ROOT / "src"),
+                f"--embed-dir={ROOT / 'build'}",  # server.c embeds the web UI's app.wasm, built by make
                 str(c), *[str(ROOT / "src" / f) for f in dependencies],
                 "-Wl,--gc-sections", "-lm", "-lpthread", "-luring", "-ldl", "-o", str(exe),
             ]

@@ -20,6 +20,9 @@
 | `chat.c` | C port of the chat template; reasoning / content / tool-call stream parser |
 | `server.c`, `http.c` | OpenAI-compatible API, SSE, web UI ([API.md](API.md)) |
 | `gguf.c`, `json.c`, `sampler.c`, `util.c` | infrastructure |
+| `agent/` | the assistant ([AGENT.md](AGENT.md)): `run.c` the turn loop, `prompt.c` the request to the model, `model.c` the model client, `store.c` projects and sessions on disk, `api.c` the `/api` routes, `events.c` live events, `asters.c` + `schedule.c` scheduled agents, `telegram*.c` the bot, `cli.c` `asterism chat`, `os.c` running programs and paths, `hclient.c` a small HTTP client |
+| `agent/tools/` | the tools, one table in `registry.c`; each file holds a few tools |
+| `../web/ui/` | the web UI in C, compiled to WebAssembly; `web/app.js` only passes DOM events, requests and timers between the browser and it |
 
 ## Memory tiers
 

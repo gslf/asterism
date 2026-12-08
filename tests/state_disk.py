@@ -63,8 +63,9 @@ class Server:
     def __init__(self, port, hot, extra):
         self.port = port
         self.log = open(os.path.join(os.path.dirname(hot), "serve.log"), "a")
+        data = os.path.join(os.path.dirname(hot), "data")  # the assistant's projects and sessions, not the user's
         self.p = subprocess.Popen([str(ROOT / "asterism"), "serve", "--port", str(port), "--hotlist", hot, "--effort", "none",
-                                   *extra], cwd=ROOT, stderr=self.log, stdout=self.log)
+                                   "--data", data, *extra], cwd=ROOT, stderr=self.log, stdout=self.log)
         for _ in range(600):
             try:
                 call(port, "/health", timeout=2)

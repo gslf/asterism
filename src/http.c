@@ -36,6 +36,7 @@ struct http_conn {
     socket_fd fd;
     bool close_after;
     bool dead;
+    bool private_;   // answer without CORS headers
     http_handler h;
     void *ud;
     char remote[64];
@@ -47,8 +48,10 @@ static const char *status_text(int s) {
     case 204: return "No Content";
     case 400: return "Bad Request";
     case 401: return "Unauthorized";
+    case 403: return "Forbidden";
     case 404: return "Not Found";
     case 405: return "Method Not Allowed";
+    case 409: return "Conflict";
     case 413: return "Payload Too Large";
     case 429: return "Too Many Requests";
     case 500: return "Internal Server Error";
@@ -86,6 +89,8 @@ bool http_conn_alive(http_conn *c) {
 
 void http_conn_close_after(http_conn *c) { c->close_after = true; }
 
+void http_conn_private(http_conn *c) { c->private_ = true; }
+
 static const char *CORS =
     "Access-Control-Allow-Origin: *\r\n"
     "Access-Control-Allow-Headers: *\r\n"
@@ -95,7 +100,7 @@ bool http_send(http_conn *c, int status, const char *ctype, const void *body, si
     char hdr[1024];
     int n = snprintf(hdr, sizeof(hdr),
                      "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\n%sConnection: %s\r\n\r\n",
-                     status, status_text(status), ctype, len, CORS, c->close_after ? "close" : "keep-alive");
+                     status, status_text(status), ctype, len, c->private_ ? "" : CORS, c->close_after ? "close" : "keep-alive");
     return http_write_raw(c, hdr, (size_t)n) && (len == 0 || http_write_raw(c, body, len));
 }
 
@@ -108,7 +113,7 @@ bool http_sse_begin(http_conn *c) {
     char hdr[512];
     int n = snprintf(hdr, sizeof(hdr),
                      "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n"
-                     "X-Accel-Buffering: no\r\n%sConnection: close\r\n\r\n", CORS);
+                     "X-Accel-Buffering: no\r\n%sConnection: close\r\n\r\n", c->private_ ? "" : CORS);
     return http_write_raw(c, hdr, (size_t)n);
 }
 
@@ -200,7 +205,11 @@ static void *conn_thread(void *arg) {
         memmove(buf, buf + consumed, have - consumed);
         have -= consumed;
 
-        if (!strcmp(req.method, "OPTIONS")) http_send(c, 204, "text/plain", "", 0);
+        c->private_ = false;
+        if (!strcmp(req.method, "OPTIONS") && !strncmp(req.path, "/api/", 5)) {   // the agent API is not for other sites
+            c->private_ = true;
+            http_send(c, 403, "text/plain", "", 0);
+        } else if (!strcmp(req.method, "OPTIONS")) http_send(c, 204, "text/plain", "", 0);
         else c->h(&req, c, c->ud);
         free(req.body);
         free(hcopy);

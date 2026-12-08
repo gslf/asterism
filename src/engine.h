@@ -77,7 +77,9 @@ int engine_generate(asterism_engine *e, const int32_t *prompt, int n_prompt, con
 // ending with the token that opens the next message. The engine goes back to the start of the prompt's last message
 // and reads on from there: the last message again when the client keeps it, or straight to the reply when the client
 // replaces it every round (a status message). Which of the two a client does is learned from its previous request.
-// A wrong guess costs the time spent here and nothing else: the next request resumes where it would have anyway.
+// When the state already holds what comes back (the last message kept, the reply as it was generated), only the
+// tokens after it are read.
+// A wrong guess costs the time spent here, and the next request reads the last message again.
 // `seq` is the request the reply belongs to; nothing happens if another request ran since.
 void engine_realign(asterism_engine *e, uint64_t seq, const int32_t *reply, int n_reply);
 

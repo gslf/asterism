@@ -7,8 +7,21 @@ LDLIBS  = -lm -lpthread -luring -ldl
 
 SRC = src/main.c src/engine.c src/model_fwd.c src/server.c src/http.c src/chat.c src/json.c src/gguf.c \
       src/gpu.c src/quant.c src/tokenizer.c src/sampler.c src/threadpool.c src/expert_cache.c src/diag.c \
-      src/safetensors.c src/convert.c src/util.c
+      src/safetensors.c src/convert.c src/util.c $(AGENT)
+# the assistant: projects, sessions, tools, permissions, asters, Telegram, terminal client (src/agent)
+AGENT_CORE = $(filter-out src/agent/cli.c src/agent/agent.c src/agent/api.c,$(wildcard src/agent/*.c src/agent/tools/*.c))
+AGENT = $(wildcard src/agent/*.c src/agent/tools/*.c)
 OBJ = $(SRC:src/%.c=build/%.o)
+HDR = $(wildcard src/*.h src/agent/*.h src/agent/tools/*.h)
+
+# the web UI: C compiled to WebAssembly with clang and wasm-ld (package lld), no C library
+WASM_CC ?= clang
+WASM_LD ?= wasm-ld
+WASM_CFLAGS = --target=wasm32 -O2 -std=c2x -nostdlib -ffreestanding -fno-builtin -isystem web/ui/libc -Wall -Wextra -Wno-unused-parameter
+UI_SRC = $(wildcard web/ui/*.c web/ui/*/*.c) src/json.c
+UI_OBJ = $(UI_SRC:%.c=build/wasm/%.o)
+UI_HDR = $(wildcard web/ui/*.h web/ui/*/*.h) src/json.h
+UI_TEST_SRC = $(filter-out web/ui/main.c web/ui/libc/%,$(UI_SRC))
 
 NVCC ?= nvcc
 CUDA ?= $(shell command -v $(NVCC) >/dev/null 2>&1 && echo 1 || echo 0)
@@ -24,18 +37,26 @@ all: asterism
 asterism: $(OBJ)
 	$(CC) $(CFLAGS) -o $@ $(OBJ) $(LDLIBS)
 
-build/%.o: src/%.c src/*.h
-	@mkdir -p build
+build/%.o: src/%.c $(HDR)
+	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-build/server.o: web/index.html
+build/server.o: src/server.c $(HDR) web/index.html web/style.css web/app.js build/app.wasm
+	$(CC) $(CFLAGS) --embed-dir=build -c $< -o $@
+
+build/wasm/%.o: %.c $(UI_HDR)
+	@mkdir -p $(dir $@)
+	$(WASM_CC) $(WASM_CFLAGS) -c $< -o $@
+
+build/app.wasm: $(UI_OBJ)
+	$(WASM_LD) --no-entry --allow-undefined --initial-memory=1048576 -z stack-size=262144 --strip-all -o $@ $(UI_OBJ)
 
 build/tokenizer.o: src/unicode_tables.inc
 
 tools/hwprobe: tools/hwprobe.c
 	$(CC) -O3 $(ARCH) -pthread -o $@ $< -luring
 
-test: asterism tests/test_quant tests/test_tokenizer tests/test_chat tests/test_chat_parse tests/test_forward tests/test_kernels tests/test_kernels_avx2 tests/test_threadpool
+test: asterism tests/test_quant tests/test_tokenizer tests/test_chat tests/test_chat_parse tests/test_forward tests/test_kernels tests/test_kernels_avx2 tests/test_threadpool test-agent
 	./tests/test_quant 1024 2048
 	./tests/test_chat_parse
 	./tests/test_forward
@@ -44,6 +65,18 @@ test: asterism tests/test_quant tests/test_tokenizer tests/test_chat tests/test_
 	./tests/test_threadpool
 	python3 tests/test_regressions.py
 	python3 tests/code_eval.py --selftest
+
+# the assistant and the web UI, without a model: unit tests, then the whole server against a fake model and Telegram
+test-agent: asterism tests/test_agent tests/test_ui
+	./tests/test_agent
+	./tests/test_ui
+	python3 tests/agent_e2e.py
+
+tests/test_agent: tests/test_agent.c $(AGENT_CORE) src/json.c $(HDR)
+	$(CC) $(CFLAGS) -o $@ tests/test_agent.c $(AGENT_CORE) src/json.c -lm -lpthread
+
+tests/test_ui: tests/test_ui.c $(UI_TEST_SRC) $(UI_HDR)
+	$(CC) $(CFLAGS) -o $@ tests/test_ui.c $(UI_TEST_SRC) -lm
 
 tests/test_chat: tests/test_chat.c src/chat.c src/json.c src/util.c
 	$(CC) $(CFLAGS) -o $@ $^ -lm
@@ -73,6 +106,6 @@ tests/bench_matvec: tests/bench_matvec.c src/quant.c src/threadpool.c src/util.c
 	$(CC) $(CFLAGS) -o $@ $^ -lm -lpthread
 
 clean:
-	rm -rf build asterism libasterism_cuda.so tests/test_quant tests/test_tokenizer tests/test_chat tests/test_chat_parse tests/test_forward tests/test_kernels tests/test_kernels_avx2 tests/test_threadpool tests/bench_matvec tools/hwprobe
+	rm -rf build asterism libasterism_cuda.so tests/test_quant tests/test_tokenizer tests/test_chat tests/test_chat_parse tests/test_forward tests/test_kernels tests/test_kernels_avx2 tests/test_threadpool tests/bench_matvec tools/hwprobe tests/test_agent tests/test_ui
 
-.PHONY: all test clean
+.PHONY: all test test-agent clean

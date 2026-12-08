@@ -13,6 +13,8 @@
 /tests/test_threadpool
 /tests/test_forward
 /tests/test_tokenizer
+/tests/test_agent
+/tests/test_ui
 /tests/bench_matvec
 /tools/bench_q38
 /tools/cachesim

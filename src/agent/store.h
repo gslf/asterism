@@ -1,0 +1,78 @@
+// Projects, sessions, messages and settings on disk. Everything lives in the data folder:
+//   settings.json
+//   projects/<id>.json             a project: name, optional work folder, default permission mode
+//   sessions/<id>/session.json     a session: its project, title, permission mode, reasoning effort
+//   sessions/<id>/messages.jsonl   the conversation, one chat message per line
+//   sessions/<id>/files/           files attached to the session and files made for the user
+//   asters/<id>.json               scheduled agents (asters.c)
+// The project "chat" always exists: it has no work folder and holds the sessions made outside any project.
+#ifndef ASTERISM_AGENT_STORE_H
+#define ASTERISM_AGENT_STORE_H
+
+#include <stdbool.h>
+#include <stddef.h>
+
+#include "../json.h"
+
+#define CHAT_PROJECT "chat"
+
+typedef struct {
+    char id[32];
+    char name[128];
+    char folder[1024];   // work folder; "" = none (sessions work in their own files folder)
+    char mode[8];        // permission mode new sessions start with: manual, auto or full
+    double created;
+} project;
+
+typedef struct {
+    char id[32];
+    char project[32];
+    char title[160];
+    char mode[8];        // permission mode: manual, auto or full
+    char effort[8];      // reasoning effort: none, low, medium, high
+    char aster[32];      // the aster that started it, "" for the user's own sessions
+    double created, updated;
+} session_info;
+
+typedef struct {
+    char mode[8];         // permission mode of new projects
+    char effort[8];       // reasoning effort of new sessions
+    char tg_token[128];   // Telegram bot token, "" = Telegram off
+    long long tg_owner;   // the Telegram user who controls the agent, 0 = not paired yet
+    char tg_api[256];     // Telegram API address (tests use a local fake)
+    char tg_session[32];  // the session Telegram messages go to
+    int context;          // model context in tokens, for trimming long sessions
+} settings;
+
+bool store_open(const char *dir, char *err, size_t errlen);   // makes the folders and the Chat project
+const char *store_root(void);
+void store_new_id(char kind, char out[32]);                   // unique, sortable by creation time
+bool mode_valid(const char *m);
+bool effort_valid(const char *e);
+
+int store_projects(project **out);                            // Chat first, then by name; free(*out)
+bool store_project_get(const char *id, project *p);
+bool store_project_find(const char *name_or_id, project *p);  // by id, or by name ignoring case
+bool store_project_put(const project *p);
+bool store_project_delete(const char *id);                    // with its sessions; the work folder stays
+
+int store_sessions(const char *project, session_info **out);  // newest first; project NULL = all; free(*out)
+bool store_session_get(const char *id, session_info *s);
+bool store_session_put(session_info *s);                      // also sets s->updated
+bool store_session_new(const char *project, const char *title, session_info *s);
+bool store_session_delete(const char *id);
+char *store_files_dir(const char *id);                        // malloc'ed
+char *store_workdir(const session_info *s);                   // the project's folder, or the session's files folder
+
+jval *store_messages(const char *id);                         // JSON array, never NULL; json_free it
+char *store_messages_text(const char *id);                    // the same array as JSON text (malloc'ed)
+int store_append(const char *id, const char *message_json);   // one message object; its index, -1 on error
+
+void settings_get(settings *s);
+bool settings_put(const settings *s);
+
+// JSON of a project or session for the API
+void project_json(jw *w, const project *p);
+void session_json(jw *w, const session_info *s);
+
+#endif

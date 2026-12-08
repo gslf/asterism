@@ -1,6 +1,7 @@
 // asterism: command line entry point.
-//   asterism serve   -m model.gguf [--host 127.0.0.1] [--port 8080]  web UI + OpenAI API + diagnostics
-//   asterism run     -m model.gguf [-p prompt]                        interactive chat in the terminal
+//   asterism serve   -m model.gguf [--host 127.0.0.1] [--port 8080]  web UI + agent + OpenAI API + diagnostics
+//   asterism chat    [--project NAME] [message]                       the agent in the terminal (needs serve)
+//   asterism run     -m model.gguf [-p prompt]                        plain chat with the engine in the terminal
 //   asterism bench   -m model.gguf [--tokens N]                       decode/prefill benchmark with breakdown
 //   asterism convert --src DIR --out FILE [--experts q3l] ...          official checkpoint -> ⁂ asterism GGUF
 //   asterism probe   [--ssd FILE]                                     measure RAM / SSD / VNNI limits
@@ -12,6 +13,7 @@
 #include <string.h>
 #include <strings.h>
 
+#include "agent/cli.h"
 #include "chat.h"
 #include "convert.h"
 #include "diag.h"
@@ -34,8 +36,9 @@ static void usage(void) {
             "⁂ asterism %s - Qwen3.8-Flash-Next with SSD expert streaming and automatic CPU/CUDA inference\n\n"
             "usage: asterism <command> [options]\n\n"
             "commands:\n"
-            "  serve    web UI, OpenAI-compatible API and live diagnostics\n"
-            "  run      interactive chat in the terminal\n"
+            "  serve    web UI, assistant (projects, tools, Telegram, asters), OpenAI-compatible API, diagnostics\n"
+            "  chat     the assistant in the terminal (asterism chat --help)\n"
+            "  run      plain chat with the engine in the terminal, no tools\n"
             "  bench    speed benchmark with per-stage breakdown\n"
             "  convert  official safetensors checkpoint -> ⁂ asterism GGUF\n"
             "  dump     teacher-forced logits for validation\n"
@@ -62,6 +65,10 @@ static void usage(void) {
             "      --state-space GB    disk space for those states (default 16)\n"
             "      --no-read-ahead     do not read the reply back into the prompt state while idle\n"
             "      --route-trace FILE  record routing decisions for offline cache simulation\n"
+            "serve options:\n"
+            "      --data DIR          where the assistant keeps projects and sessions (default ~/.local/share/asterism)\n"
+            "      --model-url URL     use a model served elsewhere (OpenAI-compatible, http://.../v1) instead of\n"
+            "                          loading the engine\n"
             "  -v                      verbose\n",
             ASTERISM_VERSION);
 }
@@ -73,13 +80,13 @@ static const struct option common_opts[] = {
     {"prompt", required_argument, 0, 'p'}, {"tokens", required_argument, 0, 'n'}, {"api-key", required_argument, 0, 1009},
     {"hotlist", required_argument, 0, 1010}, {"mlock", no_argument, 0, 1011}, {"temp", required_argument, 0, 1013},
     {"cache-decay", required_argument, 0, 1015}, {"sqpoll", required_argument, 0, 1018}, {"spec-k", required_argument, 0, 1021}, {"exact-head", no_argument, 0, 1022}, {"lookahead", required_argument, 0, 1023}, {"ram-reserve", required_argument, 0, 1024},
-    {"prefix-cache", required_argument, 0, 1025},
+    {"prefix-cache", required_argument, 0, 1025}, {"data", required_argument, 0, 1031}, {"model-url", required_argument, 0, 1032},
     {"no-read-ahead", no_argument, 0, 1030}, {"state-dir", required_argument, 0, 1028}, {"state-space", required_argument, 0, 1029},
     {0, 0, 0, 0}};
 
 typedef struct {
     asterism_opts eo;
-    const char *host, *prompt, *api_key, *effort;
+    const char *host, *prompt, *api_key, *effort, *data_dir, *model_url;
     int port, ntok;
     float temp;
 } cli;
@@ -120,6 +127,8 @@ static void parse_common(int argc, char **argv, cli *c) {
         case 1030: c->eo.read_ahead = false; break;
         case 1028: c->eo.state_dir = optarg; break;  // directory, "auto" or "off"
         case 1029: c->eo.state_space_gb = atof(optarg); break;
+        case 1031: c->data_dir = optarg; break;
+        case 1032: c->model_url = optarg; break;
         default: usage(); exit(1);
         }
     }
@@ -242,11 +251,16 @@ static int cmd_serve(int argc, char **argv) {
     cli c;
     memset(&c, 0, sizeof(c));
     parse_common(argc, argv, &c);
-    char err[512];
-    asterism_engine *e = engine_open(&c.eo, err, sizeof(err));
-    if (!e) { fprintf(stderr, "asterism: %s\n", err); return 1; }
-    int rc = server_run(e, c.host, c.port, c.api_key, c.effort);
-    engine_close(e);
+    char err[512], self[300];
+    asterism_engine *e = NULL;
+    if (!c.model_url) {   // the agent talks to this server's own engine
+        e = engine_open(&c.eo, err, sizeof(err));
+        if (!e) { fprintf(stderr, "asterism: %s\n", err); return 1; }
+        snprintf(self, sizeof(self), "http://%s:%d/v1", strcmp(c.host, "0.0.0.0") ? c.host : "127.0.0.1", c.port);
+    }
+    agent_opts ao = {.data_dir = c.data_dir, .model_url = c.model_url ? c.model_url : self, .api_key = c.api_key, .engine = e != NULL};
+    int rc = server_run(e, c.host, c.port, c.api_key, c.effort, &ao);
+    if (e) engine_close(e);
     return rc;
 }
 
@@ -385,6 +399,7 @@ int main(int argc, char **argv) {
     argc--;
     argv++;
     if (!strcmp(cmd, "serve")) return cmd_serve(argc, argv);
+    if (!strcmp(cmd, "chat")) return cli_main(argc, argv);
     if (!strcmp(cmd, "run")) return cmd_run(argc, argv, false);
     if (!strcmp(cmd, "bench")) return cmd_run(argc, argv, true);
     if (!strcmp(cmd, "convert")) return cmd_convert(argc, argv);

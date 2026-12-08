@@ -12,13 +12,57 @@ Qwen3.8-Flash-Next is a hybrid model:
 On the reference laptop (Core Ultra 7 265U, 62 GB of RAM) it decodes 9.8 tokens/s, 12.0 with MTP speculative decoding (`asterism bench --tokens 160`, warm expert cache, greedy).
 
 
-## Quick start
+## First run
+
+On Linux it takes five steps. You need an x86-64 CPU with AVX2, about 64 GB of RAM and about 300 GB of free disk.
+
+1. **Install the tools.** On Arch Linux (other distributions have packages with the same names):
+
+   ```sh
+   sudo pacman -S --needed gcc make clang lld liburing curl python
+   ```
+
+2. **Build** the engine and its web page, in this folder:
+
+   ```sh
+   make
+   ```
+
+3. **Download the model** (172 GB). If the download stops, run the same command again: it goes on from where it was.
+
+   ```sh
+   mkdir -p models
+   python3 -I tools/hfget.py Qwen/Qwen3.8-Flash-Next-FP8 models/Qwen3.8-Flash-Next-FP8 --skip-vision
+   ```
+
+   On a btrfs disk, run `chattr +C models` right after `mkdir`.
+
+4. **Convert it** into the file the engine reads (124 GB):
+
+   ```sh
+   ./asterism convert --src models/Qwen3.8-Flash-Next-FP8 --out models/qwen3.8-flash-next-q4q8.asterism.gguf --experts Q4L --dense Q8G --hc Q8G --shared Q8G --ple Q8G --router F16 --head F16 --screen Q4L --embed F16
+   ```
+
+   The [importance step](#get-the-model-and-convert-it) makes the model a little more precise. You can add it later.
+
+5. **Start it:**
+
+   ```sh
+   ./asterism serve
+   ```
+
+   When it prints `serving on http://127.0.0.1:8080` (after about a minute), open <http://127.0.0.1:8080> in your browser. Press `Ctrl+C` to stop it.
+
+The sections below explain each part, Windows, and NVIDIA GPUs.
+
+
+## Building and using
 
 Use an x86-64 CPU with AVX2, FMA and F16C. AVX-VNNI accelerates supported kernels when available. Allow about 64 GB of RAM for the reference configuration. Place the converted model at `models/qwen3.8-flash-next-q4q8.asterism.gguf` or pass `-m PATH`. [Get the model and convert it](#get-the-model-and-convert-it).
 
 ### Windows 10 and 11
 
-Use a 64-bit LLVM-MinGW toolchain with Clang 21, OpenMP and winpthreads, CMake 3.21 or later, and MinGW Make. Put the toolchain's `bin` directory on `PATH` for both the build and the runtime DLLs. To build CUDA support, install the NVIDIA CUDA Toolkit and its supported Visual Studio x64 C++ build tools before configuring. CMake detects `nvcc` and the host compiler.
+Use a 64-bit LLVM-MinGW toolchain with Clang 21, OpenMP and winpthreads, CMake 3.21 or later, and MinGW Make. Put the toolchain's `bin` directory on `PATH` for both the build and the runtime DLLs. The web UI also needs `wasm-ld` (LLVM's lld) on `PATH`. The assistant's tools that run programs are not available on Windows yet. To build CUDA support, install the NVIDIA CUDA Toolkit and its supported Visual Studio x64 C++ build tools before configuring. CMake detects `nvcc` and the host compiler.
 
 ```powershell
 cmake -S . -B build -G "MinGW Makefiles" -DCMAKE_C_COMPILER=clang
@@ -31,7 +75,7 @@ Windows uses overlapped SSD reads with I/O completion ports for expert streaming
 
 ### Linux
 
-Install GCC 15 or later (or Clang 19 with `make CC=clang-19`), liburing and OpenMP. The default build detects `nvcc` on `PATH`.
+Install GCC 15 or later (or Clang 19 with `make CC=clang-19`), liburing and OpenMP. The web UI is C compiled to WebAssembly: it needs `clang` and `lld` (`wasm-ld`). The assistant uses `bash` and `curl`. The default build detects `nvcc` on `PATH`.
 
 ```sh
 make
@@ -60,16 +104,20 @@ Open <http://127.0.0.1:8080> once the server prints `serving on http://127.0.0.1
 
 ### The web UI
 
-- **Thinking** sets the reasoning effort. At *high* the model may think for minutes before it answers; *medium* or *low* suit quick questions, *off* answers directly.
+- **Projects and sessions** are in the sidebar. A project can have a work folder; chats outside any project go to **Chat**.
+- **The mode** (manual, auto, full) decides which tool calls need your OK. [The assistant](docs/AGENT.md) explains the tools.
+- **Thinking** sets the reasoning effort. At *high* the model may think for minutes before it answers; *medium* or *low* suit quick questions, *none* answers directly.
+- **Asters** are agents that run on a schedule, e.g. every hour check something and act on it.
+- **Settings** connects a Telegram bot, to use the assistant from your phone.
 - **Monitor** shows live speed, expert-cache hit rate, MTP acceptance and where each token's time goes.
 
 ### The terminal
 
 ```sh
-./asterism run --effort medium
+./asterism chat
 ```
 
-Type a message and press Enter; `/quit` exits.
+It works in the project whose folder holds the current folder, else in Chat. Add a message to ask once and exit. `./asterism run --effort medium` is a plain chat with the model, without tools or a server.
 
 ### Other programs
 

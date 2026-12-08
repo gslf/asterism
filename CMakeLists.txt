@@ -10,11 +10,44 @@ set(ASTERISM_ARCH "-march=native" CACHE STRING "CPU architecture flags")
 add_compile_options(-std=gnu2x ${ASTERISM_ARCH} -fno-strict-aliasing -Wall -Wextra -Wno-unused-parameter)
 find_package(OpenMP REQUIRED)
 find_package(Threads REQUIRED)
+# the assistant: projects, sessions, tools, permissions, asters, Telegram, terminal client
+file(GLOB ASTERISM_AGENT CONFIGURE_DEPENDS src/agent/*.c src/agent/tools/*.c)
 add_library(asterism_core STATIC
     src/engine.c src/model_fwd.c src/server.c src/http.c src/chat.c src/json.c
     src/gpu.c src/gguf.c src/quant.c src/tokenizer.c src/sampler.c src/threadpool.c
-    src/expert_cache.c src/diag.c src/safetensors.c src/convert.c src/util.c)
+    src/expert_cache.c src/diag.c src/safetensors.c src/convert.c src/util.c ${ASTERISM_AGENT})
 target_link_libraries(asterism_core PUBLIC OpenMP::OpenMP_C Threads::Threads)
+
+# the web UI: C compiled to WebAssembly with clang and wasm-ld (LLVM's lld), no C library; server.c embeds it
+find_program(ASTERISM_WASM_CC NAMES clang)
+find_program(ASTERISM_WASM_LD NAMES wasm-ld)
+if(NOT ASTERISM_WASM_CC OR NOT ASTERISM_WASM_LD)
+    message(FATAL_ERROR "The web UI needs clang and wasm-ld (LLVM's lld) on PATH")
+endif()
+file(GLOB ui_src CONFIGURE_DEPENDS web/ui/*.c web/ui/*/*.c)
+file(GLOB ui_hdr CONFIGURE_DEPENDS web/ui/*.h web/ui/*/*.h)
+set(ui_objs "")
+foreach(src IN LISTS ui_src ITEMS "${CMAKE_CURRENT_SOURCE_DIR}/src/json.c")
+    file(RELATIVE_PATH rel "${CMAKE_CURRENT_SOURCE_DIR}" "${src}")
+    set(obj "${CMAKE_CURRENT_BINARY_DIR}/wasm/${rel}.o")
+    get_filename_component(obj_dir "${obj}" DIRECTORY)
+    add_custom_command(OUTPUT "${obj}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${obj_dir}"
+        COMMAND "${ASTERISM_WASM_CC}" --target=wasm32 -O2 -std=c2x -nostdlib -ffreestanding -fno-builtin
+                -isystem "${CMAKE_CURRENT_SOURCE_DIR}/web/ui/libc" -c "${src}" -o "${obj}"
+        DEPENDS "${src}" ${ui_hdr} src/json.h VERBATIM)
+    list(APPEND ui_objs "${obj}")
+endforeach()
+set(app_wasm "${CMAKE_CURRENT_BINARY_DIR}/app.wasm")
+add_custom_command(OUTPUT "${app_wasm}"
+    COMMAND "${ASTERISM_WASM_LD}" --no-entry --allow-undefined --initial-memory=1048576 -z stack-size=262144
+            --strip-all -o "${app_wasm}" ${ui_objs}
+    DEPENDS ${ui_objs} VERBATIM)
+add_custom_target(web_ui DEPENDS "${app_wasm}")
+add_dependencies(asterism_core web_ui)
+set_source_files_properties(src/server.c PROPERTIES
+    COMPILE_OPTIONS "--embed-dir=${CMAKE_CURRENT_BINARY_DIR}"
+    OBJECT_DEPENDS "${app_wasm};${CMAKE_CURRENT_SOURCE_DIR}/web/index.html;${CMAKE_CURRENT_SOURCE_DIR}/web/style.css;${CMAKE_CURRENT_SOURCE_DIR}/web/app.js")
 if(WIN32)
     add_compile_definitions(_WIN32_WINNT=0x0A00 _FILE_OFFSET_BITS=64)
     target_link_libraries(asterism_core PUBLIC ws2_32 synchronization psapi winpthread)

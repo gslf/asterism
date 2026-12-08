@@ -1,0 +1,191 @@
+// ⁂ asterism web UI: the state every module shares, and the functions they call on each other.
+// The page runs the UI on one thread, so the state is one global, S. Server data stays as parsed JSON (src/json.h)
+// and is read where it is drawn. Modules:
+//   main.c      the exports app.js calls; each ends by drawing what changed (render.c)
+//   state.c     loading data from the server, the event stream, timers, toasts
+//   events.c    applying server events to the state
+//   session.c   the open session: open, draft, send, stop, approve, attachments
+//   actions.c   what the user's clicks do (data-a attributes in the HTML)
+//   render.c    which regions of the page to draw again
+//   views/      HTML for each part of the page;  text/  strings, Markdown, formatting
+#ifndef UI_APP_H
+#define UI_APP_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "../../src/json.h"
+#include "text/buf.h"
+
+typedef enum { V_CHAT, V_ASTERS, V_SETTINGS, V_MONITOR } view_id;
+typedef enum { M_NONE, M_PROJECT, M_ASTER, M_FILES } modal_id;
+
+// regions of the page to draw again, in S.dirty
+enum {
+    R_SIDE = 1 << 0,      // the sidebar
+    R_HEAD = 1 << 1,      // the header
+    R_VIEW = 1 << 2,      // the main area, whole
+    R_HIST = 1 << 3,      // the messages of the open session
+    R_LIVE = 1 << 4,      // the reply being written, approvals, errors
+    R_STATUS = 1 << 5,    // the "working" line only
+    R_COMPOSER = 1 << 6,  // the message box, whole (clears what was typed)
+    R_CONTROLS = 1 << 7,  // the box's buttons and selectors
+    R_ATTACH = 1 << 8,    // the files attached to the next message
+    R_MODAL = 1 << 9,
+    R_TOASTS = 1 << 10,
+    R_CARD = 1 << 11,     // the model card in the sidebar
+    R_MERR = 1 << 12,     // the error line of the open dialog
+    R_ALL = (1 << 13) - 1,
+};
+
+// data to load again, in S.refetch
+enum { F_STATE = 1, F_SESSIONS = 2, F_ASTERS = 4, F_FILES = 8 };
+
+// timers
+enum { T_REFETCH = 1, T_STREAM, T_TICK };
+
+#define MAX_CALLS 16
+#define MAX_PICKS 32
+#define MAX_TOASTS 4
+#define MAX_IDS 64
+#define MAX_REDRAW 8
+#define HIST_N 90
+
+typedef struct {   // a tool call of the turn in progress
+    char id[64], name[64], state[12];   // state: writing, waiting, running, done
+    buf args;
+} live_call;
+
+typedef enum { P_WAIT, P_UPLOADING, P_READY, P_FAILED } pick_state;
+
+typedef struct {   // a file the user picked for the next message
+    int slot;      // app.js keeps the File under this number
+    char name[200];
+    double size;
+    pick_state state;
+} pick;
+
+typedef struct {
+    int id;
+    char text[400], session[32];
+    double until;
+    bool error;
+} toast;
+
+typedef struct {
+    char id[MAX_IDS][32];
+    int n;
+} idset;
+
+typedef struct {
+    // what is on screen
+    view_id view;
+    modal_id modal;
+    char modal_id[32];     // the project or aster being edited, "" for a new one
+    char modal_err[400];
+    unsigned dirty;        // R_*
+    int redraw[MAX_REDRAW], nredraw;   // message blocks to draw again
+    int append_from;       // the first message to add to the drawn history, -1 = none
+    char theme[8];         // auto, light, dark
+    // server data
+    jval *st;              // GET /api/state
+    jval *sessions;        // GET /api/sessions: all of them, newest first
+    jval *asters;          // GET /api/asters
+    jval *diag;            // GET /v1/diag (only with the engine)
+    bool ready;            // the first session list arrived
+    idset running, waiting;   // sessions with a turn running, with a call waiting for the user
+    idset folded, unfolded;   // projects closed in the sidebar; projects showing all their sessions
+    // the open session; cur = "" means a draft: a session that will be made at the first message or file
+    char cur[32], draft_project[32], draft_mode[8], draft_effort[8];
+    jval *sess, *msgs, *files;   // its record, its messages (array) and its files (array)
+    int nmsgs;
+    char workdir[1024], files_dir[1024];
+    bool loading;
+    // the turn in progress in the open session
+    bool busy;
+    double started;
+    buf reasoning, content;
+    live_call calls[MAX_CALLS];
+    int ncalls;
+    bool saved;            // the reply is in the history now: only the states of its calls still change
+    char approval[24], approval_risk[8], approval_tool[64];
+    int approval_i;
+    buf approval_summary;
+    char err[400];         // the last error of the open session
+    // the next message
+    pick picks[MAX_PICKS];
+    int npicks;
+    char *send_text;       // a message waiting for its session to be made
+    // the event stream: the last event applied, to everything and to the open session
+    uint64_t glob_seq, cur_seq;
+    bool stream_on;
+    unsigned refetch;      // F_*
+    toast toasts[MAX_TOASTS];
+    int ntoasts, toast_ids;
+    // the monitor's history
+    float h_tps[HIST_N], h_hit[HIST_N], h_ssd[HIST_N];
+    int nh;
+    double last_ssd;
+    bool diag_down;        // /v1/diag does not answer: no engine in this server
+    bool offline;          // the server stopped answering; the stream retries
+    bool creating;         // a draft's session is being made
+    int then;              // what to do once it is made: 1 send, 2 upload the picked files
+    long ticks;
+} ui_state;
+
+extern ui_state S;
+
+/* state.c */
+void app_start(void);
+void app_timer(int id);
+void app_sse_lost(void);
+void load_state(void);
+void load_sessions(void);
+void load_asters(void);
+void refetch(unsigned what);
+void stream_open(void);
+void toast_add(const char *text, const char *session, bool error);
+double now_s(void);
+bool idset_has(const idset *s, const char *id);
+void idset_put(idset *s, const char *id, bool on);
+const jval *project_get(const char *id);
+const jval *session_get(const char *id);
+const char *setting(const char *key);
+void go_view(view_id v);
+void js_op(const char *op, const char *arg);           // js_do with C strings
+void save_pref(const char *key, const char *value);    // kept by the browser for next time
+
+// JSON trees as data: take a member out of an object, add a value at the end of an array
+jval *jtake(jval *obj, const char *key);
+void jpush(jval *arr, jval *v);
+
+/* events.c */
+void app_event(const char *json);
+
+/* session.c */
+void open_session(const char *id);
+void open_draft(const char *project);
+void close_session(void);
+void live_clear(void);
+void session_send(const char *text);
+void session_stop(void);
+void session_approve(bool allow);
+void session_set(const char *key, const char *value);   // mode or effort
+void session_delete(const char *id);
+void load_files(void);
+void app_pick(int slot, const char *name, double size);
+void pick_drop(const char *name);
+const char *cur_project(void);
+const char *cur_value(const char *key);   // mode, effort or title of the open session or draft
+int message_owner(int k);                // the assistant message whose call tool message k answers, or -1
+
+/* actions.c */
+void app_action(const char *name, const char *value, const char *fields);
+
+/* render.c */
+void render_flush(void);
+void redraw_message(int k);
+void draw(const char *id, const buf *html, bool append);
+
+#endif

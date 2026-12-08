@@ -5,7 +5,8 @@
 `asterism serve` listens on `http://127.0.0.1:8080` by default (`--host`, `--port`). It serves:
 - the web UI at `/`;
 - an OpenAI-compatible API under `/v1`;
-- diagnostics.
+- diagnostics;
+- the assistant's API under `/api` ([AGENT.md](AGENT.md)).
 
 `--api-key KEY` requires `Authorization: Bearer KEY` on the generation endpoints.
 
@@ -62,7 +63,7 @@ A request that cannot continue from RAM takes the longest saved state that is a 
 
 ### Reading ahead while idle
 
-After a reply the engine knows most of the next prompt: the same conversation, with the reply as an assistant message. While the client runs its tools or the user reads, the engine reads that message, so the next request starts further on. It learns from the previous request whether the client resends its last message or replaces it (a status message), and it does nothing until it has seen one. A wrong guess costs the idle time and nothing else. `--no-read-ahead` turns it off; `/v1/diag` reports `read_ahead` (runs, how many were used, tokens).
+After a reply the engine knows most of the next prompt: the same conversation, with the reply as an assistant message. While the client runs its tools or the user reads, the engine reads that message, so the next request starts further on. When the state already holds the reply as the client will send it back, only the few tokens after it are read. The engine learns from earlier requests whether the client resends its last message or replaces it (a status message), and whether it sends the reasoning back; it does nothing until it has seen one. A wrong guess costs the idle time and a second read of the last message. `--no-read-ahead` turns it off; `/v1/diag` reports `read_ahead` (runs, how many were used, tokens).
 
 ## Tools
 

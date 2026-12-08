@@ -1399,17 +1399,26 @@ void engine_realign(asterism_engine *e, uint64_t seq, const int32_t *reply, int 
     int32_t *seqv = asterism_malloc(sizeof(int32_t) * (size_t)(at + n));
     if (keep_tail) memcpy(seqv + at, e->tail_tok, sizeof(int32_t) * (size_t)keep_tail);
     memcpy(seqv + at + keep_tail, reply, sizeof(int32_t) * (size_t)n_reply);
+    // The state may hold that already: the client keeps the last message and the reply reads back as it was
+    // generated. Then only the rest (the end of the message) is read, from where the state stands.
+    int from = e->n_past;
+    bool on_path = from <= at + n && (!use_mtp(e) || e->mtp_valid == from - 1);
+    for (int i = at; on_path && i < from; i++) on_path = e->hist[i] == seqv[i];
+    if (!on_path) {
+        mark_restore(e);
+        e->ck_pos = -1;      // the attention entries after the mark are about to be replaced
+        from = at;
+    }
     const double t0 = asterism_now();
-    mark_restore(e);
-    e->ck_pos = -1;          // the attention entries after the mark are about to be replaced
     e->state = "prefill";
     diag_set_phase(PH_PREFILL);
-    prefill(e, seqv, at, at + n);
+    prefill(e, seqv, from, at + n);
     e->state = "idle";
     free(seqv);
-    e->ahead_from = at; e->ahead_to = at + n;
-    e->ahead_runs++; e->ahead_tokens += (uint64_t)n;
-    LOGI("read ahead while idle: %d tokens in %.1f s", n, asterism_now() - t0);
+    e->ahead_from = from; e->ahead_to = at + n;
+    e->ahead_runs++; e->ahead_tokens += (uint64_t)(at + n - from);
+    LOGI("read ahead while idle: %d tokens in %.1f s%s", at + n - from, asterism_now() - t0,
+         on_path ? " (the reply was in the state already)" : "");
 }
 
 /* ------------------------------------------------------------------ */

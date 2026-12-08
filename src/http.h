@@ -27,6 +27,7 @@ bool http_sse_event(http_conn *c, const char *event, const char *data);
 bool http_write_raw(http_conn *c, const void *p, size_t n);
 bool http_conn_alive(http_conn *c);                         // false once client disconnected
 void http_conn_close_after(http_conn *c);
+void http_conn_private(http_conn *c);                       // no CORS headers: other web sites may not read it
 
 int http_serve(const char *host, int port, http_handler h, void *ud, volatile int *stop);
 

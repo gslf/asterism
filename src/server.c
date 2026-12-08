@@ -1,4 +1,4 @@
-// HTTP front-end: OpenAI-compatible API, web UI and diagnostics endpoints.
+// HTTP front-end: OpenAI-compatible API, web UI, diagnostics endpoints and the agent's API (src/agent).
 #define _GNU_SOURCE
 #include "server.h"
 
@@ -15,9 +15,19 @@
 #include "http.h"
 #include "util.h"
 
+// The web UI: a page, its style, the JavaScript bridge and the UI itself, C compiled to WebAssembly (web/ui).
 static const char web_index[] = {
 #embed "../web/index.html"
     , 0};
+static const char web_css[] = {
+#embed "../web/style.css"
+    , 0};
+static const char web_js[] = {
+#embed "../web/app.js"
+    , 0};
+static const unsigned char web_wasm[] = {
+#embed "app.wasm"
+};
 
 typedef struct {
     asterism_engine *eng;
@@ -27,6 +37,7 @@ typedef struct {
     double diag_time;
     const char *api_key;
     const char *effort;     // default reasoning effort (asterism serve --effort)
+    bool keeps_reasoning;   // the client sends the reasoning back: learned from its last request with an assistant message
     char model_id[64];
     volatile int stop;
 } srv;
@@ -294,9 +305,15 @@ static void handle_completion(http_req *r, http_conn *c, bool chat) {
     char *prompt = NULL;
     const char *effort = NULL;
     const jval *tools = NULL;
+    int sends_reasoning = -1;   // -1: no assistant message to tell
     if (chat) {
         const jval *msgs = json_get(req, "messages");
         if (!msgs || msgs->type != JARR) { send_error(c, 400, "messages must be an array"); json_free(req); return; }
+        for (const jval *m = msgs->child; m; m = m->next) {
+            if (strcmp(json_str(json_get(m, "role"), ""), "assistant")) continue;
+            const jval *rcn = json_get(m, "reasoning_content");
+            if (sends_reasoning < 1) sends_reasoning = rcn && rcn->type == JSTR && rcn->len;
+        }
         effort = json_str(json_get(req, "reasoning_effort"), NULL);
         if (!effort) effort = json_str(json_path(req, "reasoning.effort"), NULL);
         if (!effort) effort = g_srv.effort;
@@ -368,6 +385,8 @@ static void handle_completion(http_req *r, http_conn *c, bool chat) {
     gen_result res;
     memset(&res, 0, sizeof(res));
     pthread_mutex_lock(&g_srv.mu);
+    if (sends_reasoning >= 0) g_srv.keeps_reasoning = sends_reasoning;
+    const bool keeps_reasoning = g_srv.keeps_reasoning;
     int rc = engine_generate(g_srv.eng, ids, n, &go, on_token, &g, &res);
     publish_diag(true);
     pthread_mutex_unlock(&g_srv.mu);
@@ -448,15 +467,11 @@ static void handle_completion(http_req *r, http_conn *c, bool chat) {
         http_send_json(c, 200, w.buf);
         jw_free(&w);
     }
-    // While the client runs its tools or the user reads, read what comes back: this reply as an assistant message.
-    // A client that returns the reasoning has sent some in an earlier assistant message; most do not.
+    // While the client runs its tools or the user reads, read what comes back: this reply as an assistant message,
+    // with its reasoning when the client sent some back last time (most clients do not). The first step of a
+    // conversation has no assistant message to tell, so the habit is kept from the client's earlier requests.
     if (chat && rc == 0 && !g.client_gone && !g.stopped_by_string && strcmp(finish, "length") &&
         (g.cp.content_len || tool_calls)) {
-        bool keeps_reasoning = false;
-        for (const jval *m = json_get(req, "messages")->child; m; m = m->next) {
-            const jval *rcn = json_get(m, "reasoning_content");
-            if (rcn && rcn->type == JSTR && rcn->len) keeps_reasoning = true;
-        }
         jw w;
         jw_init(&w);
         jw_arr(&w);
@@ -499,11 +514,19 @@ static void handle_completion(http_req *r, http_conn *c, bool chat) {
 static void handle(http_req *r, http_conn *c, void *ud) {
     (void)ud;
     const bool get = !strcmp(r->method, "GET"), post = !strcmp(r->method, "POST");
+    if (agent_http(r, c)) return;
     if (get && (!strcmp(r->path, "/") || !strcmp(r->path, "/index.html"))) {
         http_send(c, 200, "text/html; charset=utf-8", web_index, sizeof(web_index) - 1);
         return;
     }
+    if (get && !strcmp(r->path, "/style.css")) { http_send(c, 200, "text/css; charset=utf-8", web_css, sizeof(web_css) - 1); return; }
+    if (get && !strcmp(r->path, "/app.js")) { http_send(c, 200, "text/javascript; charset=utf-8", web_js, sizeof(web_js) - 1); return; }
+    if (get && !strcmp(r->path, "/app.wasm")) { http_send(c, 200, "application/wasm", web_wasm, sizeof(web_wasm)); return; }
     if (get && !strcmp(r->path, "/health")) { http_send_json(c, 200, "{\"status\":\"ok\"}"); return; }
+    if (!g_srv.eng && (!strncmp(r->path, "/v1/", 4) || !strcmp(r->path, "/metrics") || !strcmp(r->path, "/tokenize"))) {
+        send_error(c, 503, "no local engine: this server uses a model served elsewhere (--model-url)");
+        return;
+    }
     if (get && !strcmp(r->path, "/v1/models")) {
         jw w;
         jw_init(&w);
@@ -582,7 +605,8 @@ static void handle(http_req *r, http_conn *c, void *ud) {
 
 static void on_sigint(int s) { (void)s; g_srv.stop = 1; }
 
-int server_run(asterism_engine *e, const char *host, int port, const char *api_key, const char *effort) {
+int server_run(asterism_engine *e, const char *host, int port, const char *api_key, const char *effort,
+               const agent_opts *agent) {
     memset(&g_srv, 0, sizeof(g_srv));
     g_srv.eng = e;
     g_srv.api_key = api_key;
@@ -590,9 +614,13 @@ int server_run(asterism_engine *e, const char *host, int port, const char *api_k
     pthread_mutex_init(&g_srv.mu, NULL);
     pthread_mutex_init(&g_srv.diag_mu, NULL);
     publish_diag(true);
-    snprintf(g_srv.model_id, sizeof(g_srv.model_id), "%s", engine_model_name(e));
+    snprintf(g_srv.model_id, sizeof(g_srv.model_id), "%s", e ? engine_model_name(e) : "none");
     signal(SIGINT, on_sigint);
     signal(SIGTERM, on_sigint);
-    fprintf(stderr, "asterism: serving on http://%s:%d  (web UI, /v1/chat/completions, /v1/diag, /metrics)\n", host, port);
-    return http_serve(host, port, handle, NULL, &g_srv.stop);
+    char err[512];
+    if (!agent_start(agent, err, sizeof(err))) { fprintf(stderr, "asterism: %s\n", err); return 1; }
+    fprintf(stderr, "asterism: serving on http://%s:%d  (web UI, /api, /v1/chat/completions, /v1/diag, /metrics)\n", host, port);
+    int rc = http_serve(host, port, handle, NULL, &g_srv.stop);
+    agent_stop();
+    return rc;
 }
