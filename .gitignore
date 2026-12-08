@@ -1,17 +1,23 @@
-# Build trees
-build/
-build-*/
-__pycache__/
-*.egg-info/
-sdk/node_modules/
-
-# Engine-root state never lives in the checkout (see examples/).
-/cache/
-/memory/
+# model downloads and converted GGUFs
 /models/
-/sessions/
-/telemetry/
-/tools/
-/workspace/
-/demo/
-*.log
+
+# build outputs
+/build/
+/asterism
+/libasterism_cuda.so
+/tests/test_chat
+/tests/test_chat_parse
+/tests/test_quant
+/tests/test_kernels
+/tests/test_kernels_avx2
+/tests/test_threadpool
+/tests/test_forward
+/tests/test_tokenizer
+/tests/bench_matvec
+/tools/bench_q38
+/tools/cachesim
+/tools/hwprobe
+__pycache__/
+
+# local editor / agent settings
+/.claude/
