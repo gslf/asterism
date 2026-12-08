@@ -11,8 +11,9 @@
 #include "../../json.h"
 
 // What a call can do, from the least to the most dangerous. The session's permission mode decides which risks
-// need the user's OK: manual asks for all of them, auto only for RISK_EXEC, full for none.
+// need the user's OK: manual asks for all of them but RISK_NONE, auto only for RISK_EXEC, full for none.
 typedef enum {
+    RISK_NONE,    // changes nothing outside the turn: the plan
     RISK_READ,    // only reads, or talks to the user
     RISK_WRITE,   // creates or changes files inside the work folder
     RISK_EXEC,    // runs programs, deletes, uses the network, schedules work, or writes outside the work folder
@@ -72,5 +73,13 @@ char *html_to_text(const char *html);                     // tags removed, entit
 char *tool_notify(const tool_ctx *c, const jval *a, bool *ok);
 char *tool_asters(const tool_ctx *c, const jval *a, bool *ok);
 tool_risk risk_asters(const tool_ctx *c, const jval *a);
+char *tool_plan(const tool_ctx *c, const jval *a, bool *ok);
+
+// The plan (plan.c). A plan is a JSON array of {step, status}; status is pending, in_progress or completed.
+char *plan_json(const jval *args, char *err, size_t errlen);   // a plan call's steps, checked (malloc'ed); NULL + err
+int plan_left(const jval *plan, const char **next);   // steps not completed; *next: the one in progress, or the first
+const jval *plan_latest(const jval *msgs, int from, int *at);   // the last plan saved in msgs[from..], at index *at
+char *plan_note(const jval *plan);       // what the model is told when it stops with steps left; NULL when done
+char *plan_summary(const jval *args);    // "plan: 2/5 · Add the tests" (malloc'ed)
 
 #endif

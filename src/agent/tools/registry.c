@@ -14,6 +14,14 @@
 #define PATH STR("relative to the work folder, or absolute")
 
 static const tool TOOLS[] = {
+    {"plan",
+     "Make the plan of a task that takes several steps, and keep it current: one step in_progress at a time, "
+     "completed as soon as it is done. Give the whole list each time. The user sees the plan, and the turn goes on "
+     "until every step is completed.",
+     "{\"type\":\"object\",\"properties\":{\"steps\":{\"type\":\"array\",\"items\":{\"type\":\"object\","
+     "\"properties\":{\"step\":" STR("what to do, in a few words") ",\"status\":{\"type\":\"string\",\"enum\":"
+     "[\"pending\",\"in_progress\",\"completed\"]}},\"required\":[\"step\",\"status\"]}}},\"required\":[\"steps\"]}",
+     RISK_NONE, NULL, tool_plan},
     {"read_file", "Read a text file. Lines come numbered; use offset and limit for long files.",
      "{\"type\":\"object\",\"properties\":{\"path\":" PATH ",\"offset\":" INT("first line, from 1")
      ",\"limit\":" INT("how many lines (default 400)") "},\"required\":[\"path\"]}",
@@ -103,12 +111,13 @@ tool_risk tool_risk_of(const tool *t, const tool_ctx *c, const jval *args) {
 }
 
 bool tool_needs_ok(const char *mode, tool_risk r) {
-    if (mode && !strcmp(mode, "full")) return false;
+    if (r == RISK_NONE || (mode && !strcmp(mode, "full"))) return false;
     if (mode && !strcmp(mode, "auto")) return r == RISK_EXEC;
     return true;   // manual, or anything unknown
 }
 
 char *tool_summary(const char *name, const jval *args) {
+    if (!strcmp(name, "plan")) return plan_summary(args);
     static const char *keys[] = {"command", "path", "from", "url", "text", "pattern", "action"};
     const char *v = NULL;
     for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]) && !v; i++) v = json_str(json_get(args, keys[i]), NULL);

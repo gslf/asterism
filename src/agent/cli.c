@@ -83,6 +83,7 @@ typedef struct {
     bool done;
     int mode;               // what was printed last: 0 nothing/newline, 1 reasoning, 2 answer, 3 call arguments
     size_t args_shown[16];
+    bool plan_shown;        // the whole plan was printed once: then only its progress
 } follow;
 
 static void to_mode(follow *f, int m) {
@@ -116,6 +117,21 @@ static void show_result(const jval *m) {
     printf("\n");
 }
 
+// The plan: every step the first time, then one line for each change.
+static void show_plan(follow *f, const jval *plan) {
+    int done = 0, n = 0;
+    const char *now = NULL;
+    for (const jval *s = plan->child; s; s = s->next, n++) {
+        const char *st = json_str(json_get(s, "status"), ""), *step = json_str(json_get(s, "step"), "");
+        if (!strcmp(st, "completed")) done++;
+        else if (!now || !strcmp(st, "in_progress")) now = step;
+        if (!f->plan_shown)
+            printf("  %s %s" RESET "\n", !strcmp(st, "completed") ? GREEN "✓" RESET DIM : !strcmp(st, "in_progress") ? YELLOW "▸" RESET : DIM "○", step);
+    }
+    if (f->plan_shown) printf(DIM "  plan %d/%d" RESET "%s%s\n", done, n, now ? YELLOW " ▸ " RESET : "", now ? now : "");
+    f->plan_shown = true;
+}
+
 static bool on_event(void *ud, const char *data) {
     follow *f = ud;
     char err[64];
@@ -130,7 +146,11 @@ static bool on_event(void *ud, const char *data) {
     } else if (!strcmp(type, "call")) {
         int i = (int)json_num(json_get(e, "i"), 0) & 15;
         const char *name = json_str(json_get(e, "name"), ""), *a = json_str(json_get(e, "a"), "");
-        if (*name) { to_mode(f, 0); printf(BOLD "⚙ %s " RESET DIM, name); f->mode = 3; f->args_shown[i] = 0; }
+        if (*name) {
+            to_mode(f, 0);
+            f->args_shown[i] = !strcmp(name, "plan") ? ARGS_SHOWN : 0;   // the plan is printed from its result
+            if (!f->args_shown[i]) { printf(BOLD "⚙ %s " RESET DIM, name); f->mode = 3; }
+        }
         size_t n = strlen(a);
         if (f->args_shown[i] < ARGS_SHOWN) {
             size_t k = n < ARGS_SHOWN - f->args_shown[i] ? n : ARGS_SHOWN - f->args_shown[i];
@@ -144,9 +164,20 @@ static bool on_event(void *ud, const char *data) {
     } else if (!strcmp(type, "message")) {
         const jval *m = json_get(e, "message");
         const char *role = json_str(json_get(m, "role"), "");
-        if (!strcmp(role, "tool")) { to_mode(f, 0); show_result(m); }
-        else if (!strcmp(role, "assistant")) {
+        const jval *plan = json_get(m, "plan");
+        if (!strcmp(role, "tool")) {
             to_mode(f, 0);
+            if (plan && plan->type == JARR) show_plan(f, plan);
+            else show_result(m);
+        } else if (json_bool(json_get(m, "note"), false)) {
+            to_mode(f, 0);
+            printf(DIM "↻ plan not finished: going on" RESET "\n");
+        } else if (json_bool(json_get(m, "steer"), false)) {
+            to_mode(f, 0);
+            printf(BOLD "› %s" RESET "\n", json_str(json_get(m, "content"), ""));
+        } else if (!strcmp(role, "assistant")) {
+            to_mode(f, 0);
+            if (json_bool(json_get(m, "interrupted"), false)) printf(DIM "[interrupted by a new message]" RESET "\n");
             const jval *st = json_get(m, "stats");
             if (st && json_num(json_get(st, "generated"), 0) > 0)
                 printf(DIM "[%d tokens · %.1f tok/s · prompt %d, %d reused]" RESET "\n", (int)json_num(json_get(st, "generated"), 0),

@@ -360,7 +360,7 @@ static void test_tools(void) {
 
     char *all = tools_json();
     jval *v = json_parse(all, strlen(all), NULL, 0);
-    CHECK(v && v->type == JARR && v->len == 11);
+    CHECK(v && v->type == JARR && v->len == 12);
     for (size_t i = 0; v && i < v->len; i++) {
         const char *name = json_str(json_path(json_at(v, i), "function.name"), "");
         CHECK(tool_find(name) != NULL);
@@ -407,15 +407,90 @@ static void test_permissions(void) {
     CHECK(risk("asters", "{\"action\":\"list\"}") == RISK_READ);
     CHECK(risk("asters", "{\"action\":\"create\"}") == RISK_EXEC);
     CHECK(risk("asters", "{\"action\":\"delete\"}") == RISK_EXEC);
+    CHECK(risk("plan", "{\"steps\":[]}") == RISK_NONE);
 
     // a link in the work folder that leads out of it does not make a write safe
     symlink("/tmp", tmp_path("work/escape"));
     CHECK(risk("write_file", "{\"path\":\"escape/x.txt\"}") == RISK_EXEC);
 
     const char *modes[] = {"manual", "auto", "full", "bogus"};
-    const bool need[4][3] = {{true, true, true}, {false, false, true}, {false, false, false}, {true, true, true}};
+    // RISK_NONE, READ, WRITE, EXEC
+    const bool need[4][4] = {{false, true, true, true}, {false, false, false, true}, {false, false, false, false},
+                             {false, true, true, true}};
     for (int m = 0; m < 4; m++)
-        for (int k = 0; k < 3; k++) CHECK(tool_needs_ok(modes[m], (tool_risk)k) == need[m][k]);
+        for (int k = 0; k < 4; k++) CHECK(tool_needs_ok(modes[m], (tool_risk)k) == need[m][k]);
+}
+
+// ---------------------------------------------------------------------------------------------------- the plan
+
+static char *plan_of(const char *args, char *err) {
+    jval *a = json_parse(args, strlen(args), NULL, 0);
+    char *p = plan_json(a, err, 96);
+    json_free(a);
+    return p;
+}
+
+static void test_plan(void) {
+    puts("plan");
+    char err[96];
+    char *p = plan_of("{\"steps\":[{\"step\":\"read\",\"status\":\"completed\"},{\"step\":\"write\",\"status\":\"in_progress\"},"
+                      "{\"step\":\"test\",\"status\":\"pending\"}]}", err);
+    CHECK(p && !strcmp(p, "[{\"step\":\"read\",\"status\":\"completed\"},{\"step\":\"write\",\"status\":\"in_progress\"},"
+                          "{\"step\":\"test\",\"status\":\"pending\"}]"));
+    free(p);
+    p = plan_of("{\"steps\":\"[{\\\"step\\\":\\\"a\\\",\\\"status\\\":\\\"pending\\\"}]\"}", err);   // the list as a string
+    CHECK(p && !strcmp(p, "[{\"step\":\"a\",\"status\":\"pending\"}]"));
+    free(p);
+    p = plan_of("{\"steps\":[\"a\",\"b\"]}", err);   // plain strings are pending steps
+    CHECK(p && !strcmp(p, "[{\"step\":\"a\",\"status\":\"pending\"},{\"step\":\"b\",\"status\":\"pending\"}]"));
+    free(p);
+    CHECK(!plan_of("{\"steps\":[]}", err));
+    CHECK(!plan_of("{}", err));
+    CHECK(!plan_of("{\"steps\":[{\"step\":\"a\",\"status\":\"done\"}]}", err));
+    HAS(err, "status");
+    CHECK(!plan_of("{\"steps\":[{\"step\":\"a\",\"status\":\"in_progress\"},{\"step\":\"b\",\"status\":\"in_progress\"}]}", err));
+    HAS(err, "one step");
+    CHECK(!plan_of("{\"steps\":[{\"step\":\"\",\"status\":\"pending\"}]}", err));
+
+    bool ok;
+    char *r = tool_run("plan", "{\"steps\":[{\"step\":\"read\",\"status\":\"completed\"},{\"step\":\"write\",\"status\":\"pending\"},"
+                               "{\"step\":\"test\",\"status\":\"in_progress\"}]}", &g_ctx, &ok);
+    CHECK(ok);
+    HAS(r, "1 of 3 steps done. Now: test");   // the step in progress, before the first pending one
+    free(r);
+    r = tool_run("plan", "{\"steps\":[{\"step\":\"read\",\"status\":\"completed\"}]}", &g_ctx, &ok);
+    CHECK(ok);
+    HAS(r, "all 1 steps are done");
+    free(r);
+    r = tool_run("plan", "{\"steps\":3}", &g_ctx, &ok);
+    CHECK(!ok);
+    HAS(r, "error:");
+    free(r);
+
+    jval *a = json_parse("{\"steps\":[{\"step\":\"a\",\"status\":\"completed\"},{\"step\":\"b\",\"status\":\"pending\"}]}", 85, NULL, 0);
+    r = tool_summary("plan", a);
+    CHECK(!strcmp(r, "plan: 1/2 · b"));
+    free(r);
+    json_free(a);
+
+    // the plan of a turn is the last one saved from its first message on
+    const char *msgs = "[{\"role\":\"tool\",\"name\":\"plan\",\"plan\":[{\"step\":\"old\",\"status\":\"pending\"}]},"
+                       "{\"role\":\"user\",\"content\":\"go\"},"
+                       "{\"role\":\"tool\",\"name\":\"plan\",\"plan\":[{\"step\":\"a\",\"status\":\"pending\"},{\"step\":\"b\",\"status\":\"pending\"}]},"
+                       "{\"role\":\"tool\",\"name\":\"read_file\",\"content\":\"x\"},"
+                       "{\"role\":\"tool\",\"name\":\"plan\",\"plan\":[{\"step\":\"a\",\"status\":\"completed\"},{\"step\":\"b\",\"status\":\"in_progress\"}]}]";
+    jval *m = json_parse(msgs, strlen(msgs), NULL, 0);
+    int at;
+    const jval *plan = plan_latest(m, 1, &at);
+    CHECK(plan && at == 4 && plan_left(plan, NULL) == 1);
+    char *note = plan_note(plan);
+    HAS(note, "Steps left: 2. b.");
+    free(note);
+    CHECK(!plan_latest(m, 5, &at) && at == -1);
+    json_free(m);
+    m = json_parse("[{\"step\":\"a\",\"status\":\"completed\"}]", 37, NULL, 0);
+    CHECK(!plan_note(m));
+    json_free(m);
 }
 
 // ---------------------------------------------------------------------------------------------------- prompt
@@ -674,6 +749,7 @@ int main(void) {
     test_run();
     test_tools();
     test_permissions();
+    test_plan();
     test_prompt();
     test_store();
     test_asters();

@@ -213,7 +213,9 @@ static void send_text(const char *text) {
     for (int i = 0; i < nf; i++) files[i] = g_pending[i];
     snprintf(g_mirror, sizeof(g_mirror), "%s", s.id);
     pthread_mutex_unlock(&g_mu);
-    if (!run_send(s.id, text, files, nf, err, sizeof(err))) say("%s", err);
+    bool queued;
+    if (!run_send(s.id, text, files, nf, &queued, err, sizeof(err))) say("%s", err);
+    else if (queued) say("Got it: the model reads it at its next step.");
     pthread_mutex_lock(&g_mu);
     g_npending = 0;
     pthread_mutex_unlock(&g_mu);

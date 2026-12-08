@@ -19,7 +19,7 @@
 #include "text/buf.h"
 
 typedef enum { V_CHAT, V_ASTERS, V_SETTINGS, V_MONITOR } view_id;
-typedef enum { M_NONE, M_PROJECT, M_ASTER, M_FILES } modal_id;
+typedef enum { M_NONE, M_PROJECT, M_ASTER } modal_id;
 
 // regions of the page to draw again, in S.dirty
 enum {
@@ -36,11 +36,12 @@ enum {
     R_TOASTS = 1 << 10,
     R_CARD = 1 << 11,     // the model card in the sidebar
     R_MERR = 1 << 12,     // the error line of the open dialog
-    R_ALL = (1 << 13) - 1,
+    R_PLAN = 1 << 13,     // the plan above the message box
+    R_ALL = (1 << 14) - 1,
 };
 
 // data to load again, in S.refetch
-enum { F_STATE = 1, F_SESSIONS = 2, F_ASTERS = 4, F_FILES = 8 };
+enum { F_STATE = 1, F_SESSIONS = 2, F_ASTERS = 4 };
 
 // timers
 enum { T_REFETCH = 1, T_STREAM, T_TICK };
@@ -98,7 +99,7 @@ typedef struct {
     idset folded, unfolded;   // projects closed in the sidebar; projects showing all their sessions
     // the open session; cur = "" means a draft: a session that will be made at the first message or file
     char cur[32], draft_project[32], draft_mode[8], draft_effort[8];
-    jval *sess, *msgs, *files;   // its record, its messages (array) and its files (array)
+    jval *sess, *msgs;     // its record and its messages (array)
     int nmsgs;
     char workdir[1024], files_dir[1024];
     bool loading;
@@ -112,6 +113,7 @@ typedef struct {
     char approval[24], approval_risk[8], approval_tool[64];
     int approval_i;
     buf approval_summary;
+    jval *queued;          // the user's messages waiting for the turn's next step (array), or NULL
     char err[400];         // the last error of the open session
     // the next message
     pick picks[MAX_PICKS];
@@ -173,7 +175,6 @@ void session_stop(void);
 void session_approve(bool allow);
 void session_set(const char *key, const char *value);   // mode or effort
 void session_delete(const char *id);
-void load_files(void);
 void app_pick(int slot, const char *name, double size);
 void pick_drop(const char *name);
 const char *cur_project(void);

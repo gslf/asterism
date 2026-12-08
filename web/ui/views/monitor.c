@@ -37,8 +37,8 @@ static void cards(buf *b, const jval *d) {
          buf_f(&s, "%d / %d experts resident · lifetime %.1f%%", (int)num(c, "resident"), (int)num(c, "slots"),
                num(c, "hit_rate") * 100));
     CARD("SSD reads", S.h_ssd, "#d9822b", buf_f(&v, "%.1f MB/s", ssd);
-         buf_f(&s, "peak %.1f GB/s · avg latency %.1f µs · stalled %.1f s", num(g, "peak_ssd_gbs"),
-               num(c, "read_lat_avg_us"), num(c, "stall_s")));
+         buf_f(&s, "peak %.1f GB/s · avg latency %.1f µs · stalled ", num(g, "peak_ssd_gbs"), num(c, "read_lat_avg_us"));
+         fmt_secs(&s, num(c, "stall_s"), true));
     CARD("Memory", NULL, NULL, buf_f(&v, "%.1f GB RSS", num(m, "rss_gb"));
          buf_f(&s, "cache %.1f GB · dense %.1f GB · KV %.2f GB · free %.1f GB", num(m, "cache_gb"), num(m, "dense_gb"),
                num(m, "kv_gb"), num(m, "available_gb")));
@@ -47,14 +47,14 @@ static void cards(buf *b, const jval *d) {
          if (steps) buf_f(&v, "%.2f tok/step", num(g, "tokens_accepted") / steps + 1); else buf_s(&v, "off");
          buf_f(&s, "drafted %d · accepted %d", (int)num(g, "tokens_drafted"), (int)num(g, "tokens_accepted")));
     CARD("Router lookahead", NULL, NULL, buf_f(&v, "%.1f%% precise", num(g, "lookahead.precision") * 100);
-         buf_f(&s, "recall %.1f%% of selected experts were prefetched", num(g, "lookahead.recall") * 100));
+         buf_f(&s, "recall %.1f%%", num(g, "lookahead.recall") * 100));
     CARD("Recurrent state", NULL, NULL, buf_f(&v, "%.2f GB", num(m, "recurrent_state_gb"));
          buf_f(&s, "DeltaNet states · checkpoint at token %d", (int)num(d, "checkpoint")));
     CARD("Recipe", NULL, NULL, buf_s(&v, "Engine");
          buf_esc(&s, json_str(json_get(d, "recipe"), ""));
          buf_s(&s, json_bool(json_path(d, "head.two_stage"), false) ? " · two-stage head" : " · exact head"));
     CARD("RAM bandwidth", NULL, NULL, buf_f(&v, "%.1f GB/s", num(g, "peak_ram_gbs"));
-         buf_f(&s, "measured at startup · %d threads · ", (int)num(d, "threads"));
+         buf_f(&s, "%d threads · ", (int)num(d, "threads"));
          buf_esc(&s, json_str(json_get(d, "isa"), "")));
     buf_free(&v);
     buf_free(&s);
@@ -66,10 +66,10 @@ static void phases(buf *b, const jval *g) {
     for (int p = 0; p < 4; p++) {
         const jval *ph = json_get(json_get(g, "phases"), NAMES[p]);
         if (!ph) continue;
-        buf_f(b, "<div class=\"sec\">%s: where the time goes (%d tokens, %.1f s; roofline = achieved GB/s ÷ measured "
-                 "peak %.1f GB/s)</div><div class=\"wide\"><table class=\"st\"><tr><th>Stage</th><th>Share</th><th></th><th>ms/token</th>"
-                 "<th>Calls</th><th>RAM GB</th><th>SSD GB</th><th>GB/s</th><th>Roofline</th><th>GFLOP/s</th></tr>",
-              TITLES[p], (int)num(ph, "tokens"), num(ph, "seconds"), num(g, "peak_ram_gbs"));
+        buf_f(b, "<div class=\"sec\">%s · %d tokens · ", TITLES[p], (int)num(ph, "tokens"));
+        fmt_secs(b, num(ph, "seconds"), true);
+        buf_s(b, "</div><div class=\"wide\"><table class=\"st\"><tr><th>Stage</th><th>Share</th><th></th><th>ms/token</th>"
+                 "<th>Calls</th><th>RAM GB</th><th>SSD GB</th><th>GB/s</th><th>Roofline</th><th>GFLOP/s</th></tr>");
         for (const jval *s = json_get(ph, "stages") ? json_get(ph, "stages")->child : NULL; s; s = s->next) {
             const double share = num(s, "share");
             buf_s(b, "<tr><td>");
@@ -108,10 +108,7 @@ static void layers(buf *b, const jval *g) {
 void view_monitor(buf *b) {
     buf_s(b, "<div class=\"mon\">");
     if (!json_bool(json_get(S.st, "engine"), false) || S.diag_down) {
-        buf_s(b, "<div class=\"none\">No engine is loaded in this server: the model answers at <code>");
-        buf_esc(b, json_str(json_get(S.st, "model_url"), ""));
-        buf_s(b, "</code>. Start <code>asterism serve</code> without <code>--model-url</code> to see the engine "
-                 "here.</div></div>");
+        buf_s(b, "<div class=\"none\">No engine in this server</div></div>");
         return;
     }
     if (!S.diag) { buf_s(b, "<div class=\"none\">Loading…</div></div>"); return; }
@@ -121,8 +118,8 @@ void view_monitor(buf *b) {
     const jval *g = json_get(S.diag, "diag");
     phases(b, g);
     layers(b, g);
-    buf_s(b, "<div class=\"sec\">Tools</div><div class=\"abtn\"><button class=\"btn\" data-a=\"trace\">Record a Perfetto "
-             "trace of the next 16 tokens</button><a class=\"btn\" href=\"/v1/diag/trace\" download=\"asterism-trace.json\">"
+    buf_s(b, "<div class=\"sec\">Tools</div><div class=\"abtn\"><button class=\"btn\" data-a=\"trace\">Record a trace "
+             "(16 tokens)</button><a class=\"btn\" href=\"/v1/diag/trace\" download=\"asterism-trace.json\">"
              "Download the last trace</a><a class=\"btn\" href=\"/metrics\" target=\"_blank\">Prometheus metrics</a>"
              "<a class=\"btn\" href=\"/v1/diag\" target=\"_blank\">Raw JSON</a></div></div>");
 }

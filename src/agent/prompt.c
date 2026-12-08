@@ -25,7 +25,9 @@ char *prompt_system(void) {
         "relative paths start, and the session's files folder (attachments, and files you make for the user).\n"
         "Work carefully: read before you change something, check what your commands did, and say plainly what you "
         "did and what is left. If the user does not allow a tool call, do not try to reach the same result another "
-        "way; ask instead.",
+        "way; ask instead.\nFor a task that takes several steps, first make a plan with the plan tool, then do every "
+        "step in order and mark each one as you go. A question or a small task needs no plan.\nThe user may write "
+        "while you work: their new message comes after the results of your calls. Follow it.",
         os_name());
 }
 

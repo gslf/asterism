@@ -59,6 +59,20 @@ void fmt_size(buf *b, double v) {
     else buf_f(b, "%.1f GB", v / (1024.0 * 1024 * 1024));
 }
 
+void fmt_secs(buf *b, double s, bool tenths) {
+    if (s < 0) s = 0;
+    if (tenths && s < 59.95) buf_f(b, "%.1f s", s);
+    else if (s < 60) buf_f(b, "%d s", (int)s);
+    else if (s < 3600) {
+        const int t = (int)(s + 0.5);
+        if (t % 60) buf_f(b, "%d min %d s", t / 60, t % 60);
+        else buf_f(b, "%d min", t / 60);
+    } else {
+        const int m = (int)(s / 60 + 0.5);
+        buf_f(b, "%d h %d min", m / 60, m % 60);
+    }
+}
+
 void fmt_count(buf *b, long long v) {
     if (v < 0) { buf_s(b, "-"); v = -v; }
     if (v >= 1000) { fmt_count(b, v / 1000); buf_f(b, ",%03lld", v % 1000); }

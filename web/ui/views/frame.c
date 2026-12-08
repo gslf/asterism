@@ -29,38 +29,40 @@ const char *mode_label(const char *mode) {
 void select_effort(buf *b, const char *attrs, const char *cur) { select_of(b, attrs, EFFORTS, EFFORT_LABELS, 4, cur); }
 
 static void head_chat(buf *b) {
-    const jval *p = project_get(cur_project());
     const char *title = S.cur[0] ? cur_value("title") : "";
-    const char *folder = json_str(json_get(p, "folder"), "");
     buf_s(b, "<div class=\"htext\"><div class=\"title\">");
     buf_esc(b, *title ? title : "New session");
     buf_s(b, "</div><div class=\"sub\">");
-    buf_esc(b, json_str(json_get(p, "name"), "Chat"));
-    buf_s(b, " · <span class=\"path\" title=\"The work folder: tools run here\">");
-    if (S.workdir[0]) buf_esc(b, S.workdir);
-    else if (*folder) buf_esc(b, folder);
-    else buf_s(b, "files stay with the session");
-    buf_s(b, "</span></div></div>");
-    if (S.cur[0]) {
-        int n = S.files ? (int)S.files->len : 0;
-        buf_f(b, "<div class=\"hact\"><button class=\"btn\" data-a=\"files\" title=\"The session's files\">📎 Files%s",
-              n ? " · " : "");
-        if (n) buf_f(b, "%d", n);
-        buf_s(b, "</button></div>");
-    }
+    buf_esc(b, json_str(json_get(project_get(cur_project()), "name"), "Chat"));
+    buf_s(b, "</div></div>");
+}
+
+static void folder(buf *b, const char *icon, const char *path) {
+    buf_s(b, "<button class=\"dir\" data-a=\"copy\" data-v=\"");
+    buf_esc(b, path);
+    buf_f(b, "\" title=\"Copy\">%s <span>", icon);
+    buf_esc(b, path);
+    buf_s(b, "</span></button>");
+}
+
+// The folders of the open session: where its tools work, and its files folder when that is another one.
+void view_foot(buf *b) {
+    if (S.view != V_CHAT) return;
+    const char *work = S.workdir[0] ? S.workdir : json_str(json_get(project_get(cur_project()), "folder"), "");
+    if (*work) folder(b, "📁", work);
+    if (S.files_dir[0] && strcmp(work, S.files_dir)) folder(b, "📎", S.files_dir);
 }
 
 void view_head(buf *b) {
     switch (S.view) {
     case V_CHAT: head_chat(b); break;
     case V_ASTERS:
-        buf_s(b, "<div class=\"htext\"><div class=\"title\">Asters</div><div class=\"sub\">Agents that wake on a "
-                 "schedule</div></div><div class=\"hact\"><button class=\"btn primary\" data-a=\"aster-new\">+ New "
-                 "aster</button></div>");
+        buf_s(b, "<div class=\"htext\"><div class=\"title\">Asters</div></div><div class=\"hact\"><button class=\"btn "
+                 "primary\" data-a=\"aster-new\">+ New aster</button></div>");
         break;
     case V_SETTINGS: buf_s(b, "<div class=\"htext\"><div class=\"title\">Settings</div></div>"); break;
     case V_MONITOR:
-        buf_s(b, "<div class=\"htext\"><div class=\"title\">Monitor</div><div class=\"sub\">The engine, live</div></div>");
+        buf_s(b, "<div class=\"htext\"><div class=\"title\">Monitor</div></div>");
         if (S.diag && strcmp(json_str(json_get(S.diag, "state"), "idle"), "idle"))
             buf_f(b, "<div class=\"live\">%.2f tok/s</div>", json_num(json_path(S.diag, "diag.decode_tps_8"), 0));
         break;

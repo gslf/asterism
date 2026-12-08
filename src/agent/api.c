@@ -237,8 +237,6 @@ static void session_full(http_conn *c, const session_info *s) {
     jw_kstr(&w, "files_dir", files);
     jw_key(&w, "messages");
     jw_raw(&w, msgs);
-    jw_key(&w, "files");
-    files_json(&w, s->id);
     jw_key(&w, "live");
     jw_raw(&w, live ? live : "null");
     jw_obj_end(&w);
@@ -296,9 +294,10 @@ static void session_send(http_req *r, http_conn *c, const session_info *s) {
     for (const jval *f = fl && fl->type == JARR ? fl->child : NULL; f && nf < 32; f = f->next)
         if (f->type == JSTR && name_ok(f->str)) files[nf++] = f->str;
     char err[256];
-    const bool good = run_send(s->id, json_str(json_get(b, "text"), ""), files, nf, err, sizeof(err));
+    bool queued;
+    const bool good = run_send(s->id, json_str(json_get(b, "text"), ""), files, nf, &queued, err, sizeof(err));
     json_free(b);
-    if (good) ok(c);
+    if (good) http_send_json(c, 200, queued ? "{\"ok\":true,\"queued\":true}" : "{\"ok\":true,\"queued\":false}");
     else fail(c, 409, err);
 }
 
@@ -340,12 +339,7 @@ static void session_files(http_req *r, http_conn *c, const session_info *s, cons
     } else {   // POST: upload
         os_mkdirs(dir);
         if (!os_write_file(path, r->body, r->body_len)) fail(c, 500, "cannot save the file");
-        else {
-            char ev[160];
-            snprintf(ev, sizeof(ev), "{\"type\":\"files\",\"session\":\"%s\"}", s->id);
-            ev_emit(s->id, ev);
-            ok(c);
-        }
+        else ok(c);
     }
     free(dir);
 }

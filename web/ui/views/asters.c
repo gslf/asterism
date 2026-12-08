@@ -66,13 +66,9 @@ static void aster_card(buf *b, const jval *a, double now) {
 }
 
 void view_asters(buf *b) {
-    buf_s(b, "<div class=\"page\"><p class=\"lead\">An aster wakes on a schedule and does what its prompt says, in a "
-             "project. A check command can decide first whether the model needs to wake up. Each run is a session: "
-             "open it to see what happened. Runs tell you what matters with a notification, here and on "
-             "Telegram.</p>");
+    buf_s(b, "<div class=\"page\">");
     if (!S.asters || !S.asters->len) {
-        buf_s(b, "<div class=\"none\">No asters yet. <button class=\"btn primary\" data-a=\"aster-new\">Create the "
-                 "first one</button></div></div>");
+        buf_s(b, "<div class=\"none\">No asters</div></div>");
         return;
     }
     const double now = now_s();

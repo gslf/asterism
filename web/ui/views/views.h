@@ -10,6 +10,7 @@ void view_side(buf *b);       // projects, their sessions, navigation
 void view_card(buf *b);       // the model card at the bottom of the sidebar
 /* frame.c */
 void view_head(buf *b);
+void view_foot(buf *b);       // the folders of the open session
 void view_main(buf *b);       // the main area of the current view
 void view_toasts(buf *b);
 void select_mode(buf *b, const char *attrs, const char *cur);     // <select ATTRS> of the permission modes
@@ -21,9 +22,12 @@ void view_hist(buf *b);       // every message of the open session
 void view_block(buf *b, int k);   // message k with its wrapper (id "m<k>")
 void view_message(buf *b, int k); // message k, inside its wrapper
 void tool_card(buf *b, const char *key, const char *name, const char *args, const char *state, const jval *result);
+void view_user(buf *b, const jval *m);   // a message of the user: its text and files
 /* live.c */
 void view_live(buf *b);       // the reply being written, the approval asked, the last error
 void view_status(buf *b);     // the "working" line
+void view_plan(buf *b);       // the plan of the turn, above the message box
+void plan_steps(buf *b, const jval *plan);   // a plan's steps as a list
 /* composer.c */
 void view_composer(buf *b);
 void view_controls(buf *b);

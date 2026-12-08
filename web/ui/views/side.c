@@ -39,8 +39,10 @@ static void project_block(buf *b, const jval *p) {
         n += !strcmp(json_str(json_get(s, "project"), ""), pid);
     buf_s(b, "<div class=\"proj\"><div class=\"prow\" data-a=\"fold\" data-v=\"");
     buf_esc(b, pid);
-    buf_s(b, "\" title=\"");
-    buf_esc(b, *folder ? folder : !strcmp(pid, "chat") ? "Chats without a work folder" : "No work folder");
+    if (*folder) {
+        buf_s(b, "\" title=\"");
+        buf_esc(b, folder);
+    }
     buf_f(b, "\"><span class=\"caret\">%s</span><span class=\"pname\">", folded ? "▸" : "▾");
     buf_esc(b, name);
     buf_s(b, "</span><span class=\"pact\"><button data-a=\"new\" data-v=\"");

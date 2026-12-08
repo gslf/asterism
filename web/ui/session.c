@@ -59,8 +59,8 @@ void live_clear(void) {
 void close_session(void) {
     json_free(S.sess);
     json_free(S.msgs);
-    json_free(S.files);
-    S.sess = S.msgs = S.files = NULL;
+    json_free(S.queued);
+    S.sess = S.msgs = S.queued = NULL;
     S.nmsgs = 0;
     S.cur[0] = S.workdir[0] = S.files_dir[0] = S.err[0] = S.approval[0] = 0;
     S.busy = S.loading = S.creating = false;
@@ -69,6 +69,7 @@ void close_session(void) {
     free(S.send_text);
     S.send_text = NULL;
     live_clear();
+    js_op("forget", "");   // the details opened or closed belong to the session left
 }
 
 void open_draft(const char *project) {
@@ -85,10 +86,13 @@ void open_draft(const char *project) {
 
 // Take the turn in progress from a snapshot. A reply already saved (its text is in the messages) stays in the live
 // state until the next model call: it is not drawn twice.
-static void take_live(const jval *live) {
+static void take_live(jval *live) {
     live_clear();
     S.approval[0] = 0;
+    json_free(S.queued);
+    S.queued = NULL;
     if (!live || live->type != JOBJ) return;
+    S.queued = jtake(live, "queued");
     S.started = json_num(json_get(live, "started"), now_s());
     buf_s(&S.reasoning, json_str(json_get(live, "reasoning"), ""));
     buf_s(&S.content, json_str(json_get(live, "content"), ""));
@@ -116,10 +120,8 @@ static void take_live(const jval *live) {
 static void take_snapshot(jval *root) {
     json_free(S.sess);
     json_free(S.msgs);
-    json_free(S.files);
     S.sess = jtake(root, "session");
     S.msgs = jtake(root, "messages");
-    S.files = jtake(root, "files");
     S.nmsgs = S.msgs ? (int)S.msgs->len : 0;
     snprintf(S.cur, sizeof(S.cur), "%s", json_str(json_get(S.sess, "id"), ""));
     snprintf(S.workdir, sizeof(S.workdir), "%s", json_str(json_get(root, "workdir"), ""));
@@ -128,7 +130,7 @@ static void take_snapshot(jval *root) {
     S.busy = json_bool(json_get(root, "busy"), false);
     take_live(S.busy ? json_get(root, "live") : NULL);
     S.loading = false;
-    S.dirty |= R_SIDE | R_HEAD | R_VIEW | R_CONTROLS | R_ATTACH;
+    S.dirty |= R_SIDE | R_HEAD | R_VIEW | R_CONTROLS | R_ATTACH | R_PLAN;
     save_pref("last", S.cur);
     stream_open();   // from the snapshot's position: what happened since comes now
     js_op("bottom", "");
@@ -247,14 +249,16 @@ static void try_send(void) {
     S.dirty |= R_ATTACH;
 }
 
+// While a turn runs the message waits for its next step (the server says so with a "queued" event).
 void session_send(const char *text) {
-    if (S.busy || S.send_text) { toast_add("Wait for the answer, or press Stop.", NULL, false); return; }
+    if (S.send_text) { toast_add("The last message is still on its way.", NULL, false); return; }
     bool files = false;
     for (int i = 0; i < S.npicks; i++) files |= S.picks[i].state != P_FAILED;
     if (!*text && !files) return;
     S.send_text = strdup(text);
     S.err[0] = 0;
     S.dirty |= R_LIVE;
+    js_op("bottom", "");   // the user sees their message go
     js_op("clear", "#input");
     if (S.cur[0]) try_send();
     else create(THEN_SEND);
@@ -322,23 +326,7 @@ void session_delete(const char *id) {
     buf_free(&u);
 }
 
-/* ---------------- files ---------------- */
-
-static void on_files(int status, jval **body, intptr_t arg) {
-    if (status != 200 || !*body || (*body)->type != JARR) return;
-    json_free(S.files);
-    S.files = *body;
-    *body = NULL;
-    S.dirty |= R_HEAD | (S.modal == M_FILES ? R_MODAL : 0);
-}
-
-void load_files(void) {
-    if (!S.cur[0]) return;
-    buf u = {0};
-    url_of(&u, "files");
-    net_req("GET", buf_str(&u), NULL, on_files, 0);
-    buf_free(&u);
-}
+/* ---------------- attachments ---------------- */
 
 static pick *pick_by_slot(int slot) {
     for (int i = 0; i < S.npicks; i++) if (S.picks[i].slot == slot) return &S.picks[i];

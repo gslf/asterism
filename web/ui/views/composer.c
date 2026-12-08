@@ -23,11 +23,12 @@ void view_attach(buf *b) {
 
 void view_controls(buf *b) {
     buf_s(b, "<div class=\"opts\"><button class=\"icon\" data-a=\"attach\" title=\"Attach files\">📎</button>");
-    select_mode(b, "data-a=\"mode\" title=\"Permissions: what may run without asking you\"", cur_value("mode"));
-    select_effort(b, "data-a=\"effort\" title=\"How much the model thinks before answering\"", cur_value("effort"));
+    select_mode(b, "data-a=\"mode\"", cur_value("mode"));
+    select_effort(b, "data-a=\"effort\"", cur_value("effort"));
     buf_s(b, "</div>");
+    buf_s(b, "<div class=\"acts\">");
     if (S.busy) buf_s(b, "<button class=\"send stop\" data-a=\"stop\">Stop</button>");
-    else buf_s(b, "<button class=\"send\" data-a=\"send\">Send</button>");
+    buf_s(b, "<button class=\"send\" data-a=\"send\">Send</button></div>");   // while it works, the message steers it
 }
 
 void view_composer(buf *b) {

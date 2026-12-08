@@ -22,7 +22,7 @@ JS(js_timer) void js_timer(int id, int ms);
 JS(js_now) double js_now(void);   // milliseconds since 1970
 JS(js_tz) int js_tz(void);        // the local time's offset from UTC, in minutes
 // Small page operations: focus and clear (a selector), top and bottom (scroll the main area), pick (open the file
-// dialog), theme, save ("key=value").
+// dialog), theme, save ("key=value"), copy (text to the clipboard), forget (the details the user opened or closed).
 JS(js_do) void js_do(const char *op, int on, const char *arg, int an);
 // A value saved with js_do("save"), as a string from malloc, or NULL.
 JS(js_load) char *js_load(const char *key, int kn);

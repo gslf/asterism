@@ -287,7 +287,7 @@ static void *fire(void *arg) {
                              "use the notify tool to tell the user what they should know.)%s%s",
                      a.prompt, a.name, a.schedule, when_text, check_text ? "\n\n" : "", check_text ? check_text : "");
             char err[256];
-            if (run_send(s.id, msg, NULL, 0, err, sizeof(err))) {
+            if (run_send(s.id, msg, NULL, 0, NULL, err, sizeof(err))) {
                 snprintf(note, sizeof(note), "%s: started a run", when_text);
                 snprintf(a.last_session, sizeof(a.last_session), "%s", s.id);
             } else snprintf(note, sizeof(note), "%s: could not start: %.180s", when_text, err);

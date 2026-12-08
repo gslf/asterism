@@ -102,19 +102,9 @@ static void a_unfold(const char *v, const jval *f) {
     S.dirty |= R_SIDE;
 }
 
-static void a_files(const char *v, const jval *f) {
-    show_modal(M_FILES, NULL);
-    load_files();
-}
-
-static void a_file_del(const char *v, const jval *f) {
-    if (!confirm("Delete this file?")) return;
-    buf u = {0};
-    url_id(&u, "/api/sessions/", S.cur, "/files/");
-    buf_url(&u, v);
-    net_req("DELETE", buf_str(&u), NULL, on_done, 0);
-    buf_free(&u);
-    refetch(F_FILES);
+static void a_copy(const char *v, const jval *f) {
+    js_op("copy", v);
+    toast_add("Copied", NULL, false);
 }
 
 /* ---------------- asters ---------------- */
@@ -253,7 +243,7 @@ static const struct {
 } ACTIONS[] = {
     {"open", a_open}, {"new", a_new}, {"del-session", a_del_session}, {"fold", a_fold}, {"unfold", a_unfold},
     {"send", a_send}, {"stop", a_stop}, {"approve", a_approve}, {"mode", a_mode}, {"effort", a_effort},
-    {"attach", a_attach}, {"unattach", a_unattach}, {"files", a_files}, {"file-del", a_file_del},
+    {"attach", a_attach}, {"unattach", a_unattach}, {"copy", a_copy},
     {"project-new", a_project_new}, {"project-edit", a_project_edit}, {"project-save", a_project_save},
     {"project-del", a_project_del},
     {"aster-new", a_aster_new}, {"aster-edit", a_aster_edit}, {"aster-save", a_aster_save}, {"aster-del", a_aster_del},

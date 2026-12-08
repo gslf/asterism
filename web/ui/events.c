@@ -39,9 +39,10 @@ static void on_message(jval *ev) {
     } else if (!strcmp(role, "tool")) {
         int owner = message_owner(n);
         if (owner >= 0) redraw_message(owner);
+        if (json_get(m, "plan")) S.dirty |= R_PLAN;
     } else if (!strcmp(role, "user")) {
         S.err[0] = 0;
-        S.dirty |= R_LIVE;
+        S.dirty |= R_LIVE | R_PLAN;
     }
 }
 
@@ -82,12 +83,21 @@ static void session_event(const char *type, jval *ev) {
     } else if (!strcmp(type, "busy")) {
         S.busy = json_bool(json_get(ev, "busy"), false);
         if (S.busy) S.started = now_s();
-        else { live_clear(); S.approval[0] = 0; }
-        S.dirty |= R_LIVE | R_CONTROLS;
+        else {
+            live_clear();
+            S.approval[0] = 0;
+            json_free(S.queued);
+            S.queued = NULL;
+        }
+        S.dirty |= R_LIVE | R_CONTROLS | R_PLAN;
+    } else if (!strcmp(type, "queued")) {   // the messages waiting for the next step, all of them
+        json_free(S.queued);
+        S.queued = jtake(ev, "messages");
+        S.dirty |= R_LIVE;
     } else if (!strcmp(type, "error")) {
         snprintf(S.err, sizeof(S.err), "%s", json_str(json_get(ev, "text"), ""));
         S.dirty |= R_LIVE;
-    } else if (!strcmp(type, "files")) refetch(F_FILES);
+    }
 }
 
 static const char *title_of(const char *sid) {

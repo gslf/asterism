@@ -1,6 +1,6 @@
 // Turns: a user message goes to the model; the model's tool calls run (after the user's OK when the session's
 // permission mode asks for it) and their results go back, until the model answers without calling a tool.
-// Each turn runs in its own thread; one turn at a time per session.
+// Each turn runs in its own thread; one turn at a time per session. Messages sent during a turn steer it.
 #ifndef ASTERISM_AGENT_RUN_H
 #define ASTERISM_AGENT_RUN_H
 
@@ -14,8 +14,10 @@ const char *run_model_url(void);
 void run_shutdown(void);   // stops every turn and waits for them
 
 // Add a user message to a session and start a turn. files: names in the session's files folder to point the model
-// at (NULL = none). False with a reason when the session is missing or already busy.
-bool run_send(const char *sid, const char *text, const char *const *files, int nfiles, char *err, size_t errlen);
+// at (NULL = none). While a turn runs, the message waits for its next step instead and *queued (may be NULL) says
+// so. False with a reason when the session is missing, stopping, or has too many messages waiting.
+bool run_send(const char *sid, const char *text, const char *const *files, int nfiles, bool *queued, char *err,
+              size_t errlen);
 bool run_busy(const char *sid);
 bool run_stop(const char *sid);
 // Answer a pending approval. False when there is no such approval.

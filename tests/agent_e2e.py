@@ -5,6 +5,7 @@
 
 No engine is loaded (--model-url points at the fake model). Everything runs in a temporary folder on free ports.
 """
+import http.client
 import json
 import os
 import re
@@ -72,6 +73,19 @@ def last_user_text(msgs):   # without the session context the agent puts in fron
     return ""
 
 
+NOTE = "[Note from the harness"
+
+
+def turn_text(msgs):   # the user message that started the turn (notes from the harness do not)
+    for m in reversed(msgs):
+        if m["role"] == "user" and not m.get("content", "").startswith(NOTE):
+            return last_user_text([m])
+    return ""
+
+
+PLAN = [{"step": "first", "status": "in_progress"}, {"step": "second", "status": "pending"}]
+
+
 class ModelHandler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -104,6 +118,15 @@ class ModelHandler(BaseHTTPRequestHandler):
             if msgs[-1]["role"] == "tool":
                 finish = "stop"
                 self.chunk({"content": "Done: " + msgs[-1]["content"][:60]})
+            elif text.startswith(NOTE) and "make a plan" in turn_text(msgs):   # told to finish: it does
+                finish = self.call("plan", {"steps": [dict(s, status="completed") for s in PLAN]})
+            elif text.startswith(NOTE):   # the stubborn one does not
+                finish = "stop"
+                self.chunk({"content": "No."})
+            elif "make a plan" in text or "stubborn plan" in text:
+                finish = self.call("plan", {"steps": PLAN})
+            elif "run sleep" in text:
+                finish = self.call("run_command", {"command": "sleep 2; echo slept"})
             elif "write hello" in text:
                 finish = self.call("write_file", {"path": "hello.txt", "content": "hi there\n"})
             elif "run echo" in text:
@@ -206,6 +229,7 @@ class TelegramHandler(BaseHTTPRequestHandler):
 
 class Api:
     def __init__(self, port):
+        self.port = port
         self.base = f"http://127.0.0.1:{port}"
 
     def req(self, method, path, body=None, raw=None, headers=None, expect=200):
@@ -236,6 +260,21 @@ class Api:
 
     def approval(self, sid):
         return wait_for(lambda: ((self.session(sid).get("live") or {}).get("approval")), 15, "an approval")
+
+    def events(self, sid, after=0, secs=1.0):   # the session's events so far (the stream is read for secs)
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=secs)
+        c.request("GET", f"/api/events?session={sid}&after={after}")
+        r, out = c.getresponse(), b""
+        try:
+            while True:
+                b = r.read1(65536)
+                if not b:
+                    break
+                out += b
+        except TimeoutError:
+            pass
+        c.close()
+        return [json.loads(line[6:]) for line in out.decode().splitlines() if line.startswith("data: ")]
 
 
 # ------------------------------------------------------------------------------------------------ the tests
@@ -275,7 +314,7 @@ def test_project_and_tools(api, tmp):
     reqs = Model.requests[n0:]
     check(len(reqs) == 2, "two model calls")
     first = reqs[0]
-    check(first["stream"] and first["reasoning_effort"] == "high" and len(first["tools"]) == 11, "request shape")
+    check(first["stream"] and first["reasoning_effort"] == "high" and len(first["tools"]) == 12, "request shape")
     check(first["messages"][1]["content"].startswith("[Session context: project Demo, work folder " + folder),
           "the first message starts with the session's context")
     check(reqs[1]["messages"][:2] == first["messages"][:2], "the prompt only grows at the end")
@@ -290,7 +329,6 @@ def test_approvals(api, sid):
     api.post(f"/api/sessions/{sid}/send", {"text": "run echo"})
     a = api.approval(sid)
     check(a and "echo approved-run" in a["summary"], "the approval shows the command")
-    api.post(f"/api/sessions/{sid}/send", {"text": "again"}, expect=409)   # one turn at a time
     api.post(f"/api/sessions/{sid}/approve", {"id": "nope", "allow": True}, expect=404)
     api.post(f"/api/sessions/{sid}/approve", {"id": a["id"], "allow": True})
     s = api.idle(sid)
@@ -329,6 +367,73 @@ def test_stop(api, sid):
           "the partial reply is kept")
 
 
+def test_plan(api, sid):
+    print("plan")
+    seq = api.session(sid)["seq"]
+    api.post(f"/api/sessions/{sid}/send", {"text": "make a plan"})
+    s = api.idle(sid)
+    turn = s["messages"][[i for i, m in enumerate(s["messages"]) if m.get("content") == "make a plan"][-1]:]
+    roles = ["note" if m.get("note") else m["role"] for m in turn]
+    check(roles == ["user", "assistant", "tool", "assistant", "note", "assistant", "tool", "assistant"],
+          f"stopped with steps left, it is told to go on: {roles}")
+    check(turn[2]["plan"] == PLAN and turn[2]["content"] == "Plan saved: 0 of 2 steps done. Now: first", "the plan saved")
+    check(turn[4]["content"].startswith(NOTE) and "1. first; 2. second" in turn[4]["content"], "the note names the steps left")
+    check([x["status"] for x in turn[6]["plan"]] == ["completed", "completed"], "then every step is done")
+    check(not any(e["type"] == "error" for e in api.events(sid, seq)), "no error")
+
+    seq = api.session(sid)["seq"]
+    api.post(f"/api/sessions/{sid}/send", {"text": "stubborn plan"})
+    s = api.idle(sid)
+    turn = s["messages"][[i for i, m in enumerate(s["messages"]) if m.get("content") == "stubborn plan"][-1]:]
+    check(sum(1 for m in turn if m.get("note")) == 3 and turn[-1]["content"] == "No.", "three notes, then it gives up")
+    errors = [e["text"] for e in api.events(sid, seq) if e["type"] == "error"]
+    check(errors == ["the plan was left unfinished: 2 of 2 steps not done"], f"and says so: {errors}")
+
+
+def test_steer(api, sid):
+    print("steering")
+    # while the model writes: the reply is cut, the messages go in, in order
+    api.post(f"/api/sessions/{sid}/send", {"text": "be slow"})
+    wait_for(lambda: (api.session(sid).get("live") or {}).get("content"), 10, "streaming text")
+    t0 = time.time()
+    r = api.post(f"/api/sessions/{sid}/send", {"text": "change course"})
+    check(r == {"ok": True, "queued": True}, f"the message waits for the next step: {r}")
+    api.post(f"/api/sessions/{sid}/send", {"text": "and be brief"})
+    s = api.idle(sid, 10)
+    check(time.time() - t0 < 5, "the model reads it at once")
+    tail = s["messages"][-4:]
+    check(tail[0]["role"] == "assistant" and tail[0].get("interrupted") and tail[0]["content"].startswith("w0")
+          and "error" not in tail[0], "the cut reply is kept, marked")
+    check([(m["content"], m.get("steer")) for m in tail[1:3]] == [("change course", True), ("and be brief", True)],
+          "the messages, in order")
+    check(tail[3]["content"] == "Hello! You said: and be brief", "the model answers them")
+    check(not s["live"], "the turn is over")
+
+    # while a call waits for an OK: the call is not run, its result comes first
+    api.post(f"/api/sessions/{sid}", {"mode": "auto"})
+    api.post(f"/api/sessions/{sid}/send", {"text": "run echo"})
+    api.approval(sid)
+    api.post(f"/api/sessions/{sid}/send", {"text": "never mind"})
+    s = api.idle(sid)
+    tail = s["messages"][-4:]
+    check([m["role"] for m in tail] == ["assistant", "tool", "user", "assistant"], "call, result, message, answer")
+    check("not run" in tail[1]["content"] and not tail[1]["ok"], f"the call did not run: {tail[1]['content']}")
+    check(tail[3]["content"] == "Hello! You said: never mind", "the answer")
+
+    # while a command runs: it finishes, then the message goes in
+    api.post(f"/api/sessions/{sid}", {"mode": "full"})
+    api.post(f"/api/sessions/{sid}/send", {"text": "run sleep"})
+    wait_for(lambda: any(c["state"] == "running" for c in (api.session(sid).get("live") or {}).get("calls", [])), 10,
+             "the command running")
+    api.post(f"/api/sessions/{sid}/send", {"text": "after the sleep"})
+    check(api.session(sid)["live"]["queued"][0]["content"] == "after the sleep", "the snapshot has the waiting message")
+    s = api.idle(sid)
+    tail = s["messages"][-3:]
+    check(tail[0]["role"] == "tool" and tail[0]["ok"] and "slept" in tail[0]["content"], "the command finished")
+    check(tail[1]["content"] == "after the sleep" and tail[2]["content"] == "Hello! You said: after the sleep",
+          "then the message and its answer")
+
+
 def test_files(api, sid):
     print("attachments")
     api.post(f"/api/sessions/{sid}/files?name=notes.txt", raw=b"line one\nline two\n")
@@ -351,6 +456,11 @@ def test_cli(api, folder, port):
                        capture_output=True, text=True, timeout=30)
     check(r.returncode == 0, f"chat exit code {r.returncode}: {r.stderr[-300:]}")
     check("Hello! You said: say hi from the terminal" in r.stdout, f"chat output: {r.stdout[-300:]}")
+    r = subprocess.run([BIN, "chat", "--url", api.base, "make a plan"], cwd=folder, capture_output=True, text=True, timeout=30)
+    out = re.sub(r"\x1b\[[0-9;]*m", "", r.stdout)
+    check("▸ first" in out and "○ second" in out and "plan not finished" in out and "plan 2/2" in out,
+          f"the plan in the terminal: {out[-400:]}")
+    check('"steps"' not in out, "not its arguments")
     st = api.get("/api/state")
     demo = [p for p in st["projects"] if p["name"] == "Demo"][0]
     titles = [s["title"] for s in api.get(f"/api/sessions?project={demo['id']}")]
@@ -479,6 +589,8 @@ def main():
         project, sid = test_project_and_tools(api, tmp)
         test_approvals(api, sid)
         test_stop(api, sid)
+        test_plan(api, sid)
+        test_steer(api, sid)
         test_files(api, sid)
         test_cli(api, os.path.join(tmp, "proj"), port)
         test_telegram(api)

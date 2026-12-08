@@ -188,6 +188,16 @@ static void test_format(void) {
     fmt_when(&b, now + 5 * 3600, now);
     CHECK(!strcmp(buf_str(&b), "today 11:46"));
     fmt_tz = 0;
+    const struct { double s; bool tenths; const char *text; } secs[] = {
+        {8.42, true, "8.4 s"}, {8.42, false, "8 s"}, {59.97, true, "59 s"}, {60, false, "1 min"},
+        {73.4, true, "1 min 13 s"}, {3599.6, false, "60 min"}, {7512, false, "2 h 5 min"},
+    };
+    for (size_t i = 0; i < sizeof(secs) / sizeof(secs[0]); i++) {
+        buf_clear(&b);
+        fmt_secs(&b, secs[i].s, secs[i].tenths);
+        if (strcmp(buf_str(&b), secs[i].text)) printf("  fmt_secs(%g): %s\n", secs[i].s, buf_str(&b));
+        CHECK(!strcmp(buf_str(&b), secs[i].text));
+    }
     buf_free(&b);
 }
 
@@ -241,7 +251,8 @@ static void test_start_and_sidebar(void) {
     HAS(region("composer"), "<textarea id=\"input\" name=\"text\"");
     HAS(region("composer"), "data-a=\"send\"");
     HAS(region("composer"), "<option value=\"auto\" selected>");   // the Chat project's mode
-    HAS(region("view"), "What can I help with?");
+    HAS(region("view"), "<div class=\"empty\">⁂</div>");
+    CHECK(!*region("foot"));   // a draft in Chat has no folder yet
 }
 
 static void test_session(void) {
@@ -262,8 +273,10 @@ static void test_session(void) {
     HAS(v, "wrote 3 bytes &lt;ok&gt;");
     HAS(v, "40 tokens · 9.5 tok/s · prompt 1,200 (1,000 cached) · first token 1.2 s");
     HAS(v, "Done: <strong>built</strong>.");
-    HAS(region("head"), "/h/web");
-    HAS(region("head"), "Files · 1");
+    LACKS(region("head"), "/h/web");
+    LACKS(region("head"), "data-a=\"files\"");
+    HAS(region("foot"), "data-a=\"copy\" data-v=\"/h/web\"");   // the folders, below the message box
+    HAS(region("foot"), "/d/sessions/s1/files");
     HAS(region("controls"), "<option value=\"manual\" selected>");
 }
 
@@ -283,6 +296,7 @@ static void test_events(void) {
     event("{\"seq\":26,\"type\":\"call\",\"session\":\"s1\",\"i\":0,\"id\":\"\",\"name\":\"\",\"a\":\"and\\\":\\\"ls\\\"}\"}");
     HAS(region("live"), "<div class=\"tool writing\">");
     HAS(region("live"), "<span class=\"brief\">ls</span>");
+    HAS(region("live"), "Writing · ");
     // the reply is saved: it joins the history once, and leaves the live area
     const char *msg = "{\"seq\":27,\"type\":\"message\",\"session\":\"s1\",\"n\":4,\"message\":{\"role\":\"assistant\","
                       "\"content\":\"Hello <you>\",\"tool_calls\":[{\"id\":\"c9\",\"type\":\"function\",\"function\":"
@@ -413,7 +427,8 @@ static void test_views(void) {
     answer("POST", "/api/projects", 200, "{\"id\":\"p7\",\"name\":\"New\",\"folder\":\"/h/x\",\"mode\":\"full\"}");
     CHECK(S.modal == M_NONE && !strcmp(S.draft_project, "p7") && S.view == V_CHAT);
     action("view", "monitor", "{}");
-    HAS(region("view"), "No engine is loaded");
+    HAS(region("view"), "No engine in this server");
+    CHECK(!*region("foot") && !*region("plan"));
 }
 
 static void test_monitor(void) {
@@ -471,6 +486,66 @@ static void test_snapshot_mid_turn(void) {
     CHECK(!S.busy && !S.approval[0]);
 }
 
+// A turn with a plan, a message written while it runs, a note about an unfinished plan, and a cut reply.
+static void test_plan_and_steer(void) {
+    action("open", "s1", "{}");
+    answer("GET", "/api/sessions/s1", 200,
+           "{\"seq\":60,\"session\":{\"id\":\"s1\",\"project\":\"p1\",\"title\":\"T\",\"mode\":\"auto\",\"effort\":\"low\"},"
+           "\"busy\":false,\"workdir\":\"/h/web\",\"files_dir\":\"/d/f\",\"messages\":["
+           "{\"role\":\"user\",\"content\":\"old\"},"
+           "{\"role\":\"tool\",\"tool_call_id\":\"p0\",\"name\":\"plan\",\"ok\":true,\"plan\":[{\"step\":\"old step\",\"status\":\"pending\"}]},"
+           "{\"role\":\"user\",\"content\":\"go\"}],\"live\":null}");
+    CHECK(!*region("plan"));   // the old turn's plan belongs to the old turn
+    event("{\"seq\":61,\"type\":\"busy\",\"session\":\"s1\",\"busy\":true}");
+    HAS(region("controls"), "data-a=\"stop\"");
+    HAS(region("controls"), "data-a=\"send\"");   // a message steers the turn
+    event("{\"seq\":62,\"type\":\"message\",\"session\":\"s1\",\"n\":3,\"message\":{\"role\":\"assistant\",\"content\":\"\","
+          "\"tool_calls\":[{\"id\":\"p1\",\"type\":\"function\",\"function\":{\"name\":\"plan\",\"arguments\":\"{}\"}}]}}");
+    event("{\"seq\":63,\"type\":\"message\",\"session\":\"s1\",\"n\":4,\"message\":{\"role\":\"tool\",\"tool_call_id\":\"p1\","
+          "\"name\":\"plan\",\"ok\":true,\"content\":\"Plan saved\",\"plan\":[{\"step\":\"Read <it>\",\"status\":\"completed\"},"
+          "{\"step\":\"Write\",\"status\":\"in_progress\"},{\"step\":\"Test\",\"status\":\"pending\"}]}}");
+    const char *p = region("plan");
+    HAS(p, "<div class=\"plan busy\">");
+    HAS(p, "Plan <span>1/3</span>");
+    HAS(p, "<li class=\"done\"><span class=\"mark\"></span>Read &lt;it&gt;</li>");
+    HAS(p, "<li class=\"now\"><span class=\"mark\"></span>Write</li>");
+    HAS(p, "<li class=\"todo\"><span class=\"mark\"></span>Test</li>");
+    HAS(p, "data-to=\".now\"");
+    HAS(region("m3"), "<b>Plan</b> <span class=\"brief\">1/3 · Write</span>");   // the card in the history
+    // the user writes while it works: the message waits, then goes in
+    g_nfetch = 0;
+    action("send", "", "{\"text\":\"use tabs\"}");
+    int i = find_fetch("POST", "/api/sessions/s1/send");
+    CHECK(i >= 0 && strstr(g_fetch[i].body, "use tabs"));
+    answer("POST", "/api/sessions/s1/send", 200, "{\"ok\":true,\"queued\":true}");
+    event("{\"seq\":64,\"type\":\"queued\",\"session\":\"s1\",\"messages\":[{\"role\":\"user\",\"content\":\"use <tabs>\",\"steer\":true}]}");
+    HAS(region("live"), "<div class=\"msg user queued\"><div class=\"bubble\">use &lt;tabs&gt;</div><div class=\"qtag\">queued</div>");
+    event("{\"seq\":65,\"type\":\"message\",\"session\":\"s1\",\"n\":5,\"message\":{\"role\":\"assistant\",\"content\":\"Writ\","
+          "\"interrupted\":true}}");
+    HAS(region("hist"), "Interrupted by your message");
+    event("{\"seq\":66,\"type\":\"message\",\"session\":\"s1\",\"n\":6,\"message\":{\"role\":\"user\",\"content\":\"use <tabs>\",\"steer\":true}}");
+    event("{\"seq\":67,\"type\":\"queued\",\"session\":\"s1\",\"messages\":[]}");
+    LACKS(region("live"), "queued");
+    HAS(region("plan"), "Plan <span>1/3</span>");   // a message written during the turn keeps its plan
+    // the model stops with steps left: the harness says so, and the turn goes on
+    event("{\"seq\":68,\"type\":\"message\",\"session\":\"s1\",\"n\":7,\"message\":{\"role\":\"user\",\"content\":\"[Note]\",\"note\":true}}");
+    HAS(region("hist"), "<div id=\"m7\" class=\"msg note\"><div class=\"pnote\">");
+    LACKS(region("hist"), "[Note]");
+    // the working line counts minutes
+    S.started = now_s() - 73;
+    buf b = {0};
+    view_status(&b);
+    HAS(buf_str(&b), "1 min 13 s");
+    buf_free(&b);
+    // stopped with steps left: the plan stays in view; once every step is done it goes
+    event("{\"seq\":69,\"type\":\"busy\",\"session\":\"s1\",\"busy\":false}");
+    HAS(region("plan"), "<div class=\"plan\">");
+    LACKS(region("controls"), "data-a=\"stop\"");
+    event("{\"seq\":70,\"type\":\"message\",\"session\":\"s1\",\"n\":8,\"message\":{\"role\":\"tool\",\"tool_call_id\":\"p2\","
+          "\"name\":\"plan\",\"ok\":true,\"plan\":[{\"step\":\"Read\",\"status\":\"completed\"}]}}");
+    CHECK(!*region("plan"));
+}
+
 int main(void) {
     printf("web UI tests\n");
     test_escaping();
@@ -480,6 +555,7 @@ int main(void) {
     test_session();
     test_events();
     test_snapshot_mid_turn();
+    test_plan_and_steer();
     test_attach_and_send();
     test_draft();
     test_views();

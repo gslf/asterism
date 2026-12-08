@@ -26,6 +26,7 @@ The engine itself never runs code. The assistant talks to the model through the 
 | `notify` | a message in the UI and on Telegram | manual |
 | `asters` | list asters | manual |
 | `asters` | create or delete asters | manual, auto |
+| `plan` | the steps of a longer task | never |
 
 Each session has a mode, which you can change at any time:
 - **manual**: every call needs your OK;
@@ -33,6 +34,11 @@ Each session has a mode, which you can change at any time:
 - **full**: nothing needs your OK.
 
 New projects start with the mode set in Settings. If you deny a call, the assistant is told not to reach the same result another way.
+
+## Plans and new messages
+
+- **Plans.** For a task with several steps the assistant first makes a plan. It shows above the message box, with the step in progress. If the model stops with steps left, it is told to finish them. After three reminders with no progress, the turn ends with an error.
+- **Writing while it works.** Your message waits for the next step. The reply being written stops there, and calls not started yet are skipped. A command already running finishes first. Then the model reads your message. `/stop` and the Stop button still end the turn.
 
 ## The terminal
 
@@ -81,8 +87,8 @@ The web UI and `asterism chat` use the same JSON API.
 | `POST /api/settings` | `mode`, `effort`, `context`, `telegram_token`, `telegram_unpair` |
 | `POST /api/projects`, `POST /api/projects/ID`, `DELETE /api/projects/ID` | `name`, `folder`, `mode` |
 | `GET /api/sessions?project=ID`, `POST /api/sessions` | list, create (`project`, `title`) |
-| `GET`, `POST`, `DELETE /api/sessions/ID` | messages, files and the live turn; `title`, `mode`, `effort` |
-| `POST /api/sessions/ID/send`, `/stop`, `/approve` | `{text, files}`; `{id, allow}` |
+| `GET`, `POST`, `DELETE /api/sessions/ID` | messages and the live turn; `title`, `mode`, `effort` |
+| `POST /api/sessions/ID/send`, `/stop`, `/approve` | `{text, files}` (during a turn it waits: `queued`); `{id, allow}` |
 | `GET /api/sessions/ID/files[/NAME]`, `POST …/files?name=NAME`, `DELETE …/files/NAME` | attachments (raw body) |
 | `GET`, `POST /api/asters`, `POST`, `DELETE /api/asters/ID`, `POST /api/asters/ID/run` | asters |
 | `GET /api/events?after=SEQ&session=ID` | live events (server-sent events) |

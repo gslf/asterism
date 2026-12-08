@@ -34,9 +34,20 @@ function call(fn, ...args) {   // an export, with JS strings passed as C strings
 
 /* ---------------- drawing ----------------
  * HTML for a region is set at the next frame; a newer HTML for the same region replaces what was queued for it.
- * Open <details> keep open across a redraw (by their data-k), and the page sticks to the bottom if it was there. */
+ * A redraw keeps what the user did on the page:
+ * - <details> they opened or closed stay so (by their data-k), and open ones stay open;
+ * - boxes that scroll (data-s) keep their position; one at its end, or new with data-end, shows its end, so a text
+ *   being written stays in view until the user scrolls up to read; data-to names a part to show instead (a CSS
+ *   selector), e.g. the step of a plan in progress;
+ * - the page sticks to the bottom if it was there. */
 
 let queue = [], frame = 0, toBottom = false, toTop = false;
+const toggled = new Map();   // data-k -> open, for the <details> the user clicked
+
+document.addEventListener("click", (e) => {   // capture: before the browser flips the details
+  const d = e.target.closest("summary")?.parentElement;
+  if (d?.dataset.k) toggled.set(d.dataset.k, !d.open);
+}, true);
 
 function render(id, html, append) {
   if (!append) queue = queue.filter((o) => o.id !== id);
@@ -52,8 +63,22 @@ function flush() {
     if (!el) continue;
     if (o.append) { el.insertAdjacentHTML("beforeend", o.html); continue; }
     const open = new Set([...el.querySelectorAll("details[data-k][open]")].map((d) => d.dataset.k));
+    const scroll = new Map();   // data-s -> scrollTop, or -1 at the end
+    for (const b of el.querySelectorAll("[data-s]"))
+      scroll.set(b.dataset.s, b.scrollHeight - b.scrollTop - b.clientHeight < 4 ? -1 : b.scrollTop);
     el.innerHTML = o.html;
-    for (const d of el.querySelectorAll("details[data-k]")) if (open.has(d.dataset.k)) d.open = true;
+    for (const d of el.querySelectorAll("details[data-k]")) {
+      const k = d.dataset.k;
+      if (toggled.has(k)) d.open = toggled.get(k);
+      else if (open.has(k)) d.open = true;
+    }
+    for (const b of el.querySelectorAll("[data-s]")) {
+      const t = scroll.get(b.dataset.s);
+      const to = b.dataset.to && b.querySelector(b.dataset.to);
+      if (to) b.scrollTop = to.offsetTop - b.clientHeight / 3;
+      else if (t === undefined ? b.hasAttribute("data-end") : t < 0) b.scrollTop = b.scrollHeight;
+      else if (t) b.scrollTop = t;
+    }
   }
   queue = [];
   if (toTop) body.scrollTop = 0;
@@ -97,6 +122,8 @@ const env = {
       case "focus": { const el = document.querySelector(a); if (el) setTimeout(() => el.focus(), 0); break; }
       case "clear": { const el = document.querySelector(a); if (el) { el.value = ""; size(); } break; }
       case "bottom": toBottom = true; break;
+      case "forget": toggled.clear(); break;
+      case "copy": navigator.clipboard?.writeText(a); break;
       case "top": toTop = true; break;
       case "pick": $("picker").click(); break;
       case "theme": theme(a); break;

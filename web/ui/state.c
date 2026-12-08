@@ -249,6 +249,5 @@ void app_timer(int id) {
         if (f & F_STATE) load_state();
         if (f & F_SESSIONS) load_sessions();
         if (f & F_ASTERS) load_asters();
-        if (f & F_FILES) load_files();
     }
 }

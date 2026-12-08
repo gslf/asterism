@@ -48,13 +48,17 @@ void render_flush(void) {
     buf b = {0};
     if (d & R_SIDE) region(&b, "side", view_side);
     else if (d & R_CARD) region(&b, "card", view_card);
-    if (d & R_HEAD) region(&b, "head", view_head);
+    if (d & R_HEAD) {
+        region(&b, "head", view_head);
+        region(&b, "foot", view_foot);
+    }
     if (d & R_VIEW) region(&b, "view", view_main);   // the chat view draws its messages and live area in it
     else if (S.view == V_CHAT && !S.loading) {
         history(&b, d);
         if (d & R_LIVE) region(&b, "live", view_live);
         else if (d & R_STATUS) region(&b, "lstat", view_status);
     }
+    if (d & (R_PLAN | R_VIEW)) region(&b, "plan", view_plan);
     if (d & R_COMPOSER) region(&b, "composer", view_composer);
     else if (S.view == V_CHAT) {
         if (d & R_CONTROLS) region(&b, "controls", view_controls);

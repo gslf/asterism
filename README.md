@@ -107,6 +107,7 @@ Open <http://127.0.0.1:8080> once the server prints `serving on http://127.0.0.1
 - **Projects and sessions** are in the sidebar. A project can have a work folder; chats outside any project go to **Chat**.
 - **The mode** (manual, auto, full) decides which tool calls need your OK. [The assistant](docs/AGENT.md) explains the tools.
 - **Thinking** sets the reasoning effort. At *high* the model may think for minutes before it answers; *medium* or *low* suit quick questions, *none* answers directly.
+- **While it works** you can send another message: the model reads it at its next step. Longer tasks show their plan above the message box.
 - **Asters** are agents that run on a schedule, e.g. every hour check something and act on it.
 - **Settings** connects a Telegram bot, to use the assistant from your phone.
 - **Monitor** shows live speed, expert-cache hit rate, MTP acceptance and where each token's time goes.

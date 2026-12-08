@@ -49,7 +49,29 @@ static const char *state_text(const char *state) {
     return "";
 }
 
+// a saved plan: how far it is, and its steps below
+static void plan_card(buf *b, const char *key, const jval *plan) {
+    int done = 0;
+    const char *now = NULL;
+    for (const jval *s = plan->child; s; s = s->next) {
+        const char *st = json_str(json_get(s, "status"), "");
+        if (!strcmp(st, "completed")) done++;
+        else if (!now || !strcmp(st, "in_progress")) now = json_str(json_get(s, "step"), "");
+    }
+    buf_f(b, "<div class=\"tool done plan\"><details data-k=\"%s\"><summary><span class=\"ico\"></span><b>Plan</b> "
+             "<span class=\"brief\">%d/%d", key, done, (int)plan->len);
+    if (now) {
+        buf_s(b, " · ");
+        buf_esc(b, now);
+    }
+    buf_s(b, "</span></summary><div class=\"tdet\">");
+    plan_steps(b, plan);
+    buf_s(b, "</div></details></div>");
+}
+
 void tool_card(buf *b, const char *key, const char *name, const char *args, const char *state, const jval *result) {
+    const jval *plan = json_get(result, "plan");
+    if (plan && plan->type == JARR) { plan_card(b, key, plan); return; }
     char err[32];
     jval *a = *args ? json_parse(args, strlen(args), err, sizeof(err)) : NULL;
     buf_f(b, "<div class=\"tool %s\"><details data-k=\"%s\"><summary><span class=\"ico\"></span><b>", state, key);
@@ -70,7 +92,7 @@ void tool_card(buf *b, const char *key, const char *name, const char *args, cons
 
 /* ---------------- messages ---------------- */
 
-static void user_message(buf *b, const jval *m) {
+void view_user(buf *b, const jval *m) {
     const char *text = json_str(json_get(m, "content"), "");
     const jval *files = json_get(m, "files");
     size_t n = strlen(text);
@@ -113,7 +135,10 @@ static void stats(buf *b, const jval *st) {
         fmt_count(b, cached);
         buf_s(b, " cached)");
     }
-    if (ttft > 0) buf_f(b, " · first token %.1f s", ttft);
+    if (ttft > 0) {
+        buf_s(b, " · first token ");
+        fmt_secs(b, ttft, true);
+    }
     buf_s(b, "</div>");
 }
 
@@ -122,7 +147,8 @@ static void assistant_message(buf *b, int k, const jval *m, bool last) {
     const char *reasoning = json_str(json_get(m, "reasoning_content"), "");
     const char *content = json_str(json_get(m, "content"), "");
     if (*reasoning) {
-        buf_f(b, "<details class=\"think\" data-k=\"r%d\"><summary>Reasoning</summary><div class=\"tbody\">", k);
+        buf_f(b, "<details class=\"think\" data-k=\"r%d\"><summary>Reasoning</summary><div class=\"tbody\" data-s=\"r%d\">",
+              k, k);
         buf_esc(b, reasoning);
         buf_s(b, "</div></details>");
     }
@@ -150,7 +176,8 @@ static void assistant_message(buf *b, int k, const jval *m, bool last) {
         buf_esc(b, error);
         buf_s(b, "</div>");
     }
-    stats(b, json_get(m, "stats"));
+    if (json_bool(json_get(m, "interrupted"), false)) buf_s(b, "<div class=\"stats\">Interrupted by your message</div>");
+    else stats(b, json_get(m, "stats"));
 }
 
 static bool is_last_assistant(const jval *m) {
@@ -159,15 +186,20 @@ static bool is_last_assistant(const jval *m) {
     return true;
 }
 
+// the harness told the model that its plan is not finished
+static bool is_note(const jval *m) { return json_bool(json_get(m, "note"), false); }
+
 static void message(buf *b, int k, const jval *m) {
     const char *role = role_of(m);
-    if (!strcmp(role, "user")) user_message(b, m);
+    if (is_note(m)) buf_s(b, "<div class=\"pnote\">↻ Plan not finished: going on</div>");
+    else if (!strcmp(role, "user")) view_user(b, m);
     else if (!strcmp(role, "assistant")) assistant_message(b, k, m, is_last_assistant(m));
 }
 
 static void block(buf *b, int k, const jval *m) {
     const char *role = role_of(m);
-    buf_f(b, "<div id=\"m%d\" class=\"msg %s\">", k, !strcmp(role, "user") ? "user" : !strcmp(role, "assistant") ? "ai" : "tool");
+    buf_f(b, "<div id=\"m%d\" class=\"msg %s\">", k, is_note(m) ? "note" : !strcmp(role, "user") ? "user"
+                                                    : !strcmp(role, "assistant") ? "ai" : "tool");
     message(b, k, m);
     buf_s(b, "</div>");
 }
@@ -184,16 +216,7 @@ void view_block(buf *b, int k) {
 
 void view_hist(buf *b) {
     if (!S.nmsgs) {
-        if (S.loading) return;
-        const char *folder = json_str(json_get(project_get(cur_project()), "folder"), "");
-        buf_s(b, "<div class=\"empty\"><h2>What can I help with?</h2><div>");
-        if (*folder) {
-            buf_s(b, "Working in <code>");
-            buf_esc(b, folder);
-            buf_s(b, "</code>");
-        } else buf_s(b, "⁂ asterism, running on this machine.");
-        buf_s(b, "</div><div class=\"tips\">It can read and write files, run commands and fetch pages, as the "
-                 "permissions below allow. Drop files here to attach them.</div></div>");
+        if (!S.loading) buf_s(b, "<div class=\"empty\">⁂</div>");
         return;
     }
     int k = 0;
