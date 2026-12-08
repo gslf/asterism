@@ -91,9 +91,7 @@ void view_side(buf *b) {
     buf_s(b, "</div>");
 }
 
-void view_card(buf *b) {
-    if (S.offline) { buf_s(b, "<b>⁂ asterism</b><span class=\"dot bad\"></span>the server does not answer"); return; }
-    if (!S.st) { buf_s(b, "<b>⁂ asterism</b><span class=\"dot\"></span>connecting…"); return; }
+static void status(buf *b) {
     if (!json_bool(json_get(S.st, "engine"), false)) {
         buf_s(b, "<b>External model</b><span class=\"dot ok\"></span><span class=\"mu\">");
         buf_esc(b, json_str(json_get(S.st, "model_url"), ""));
@@ -109,4 +107,14 @@ void view_card(buf *b) {
         buf_esc(b, state);
         buf_f(b, " · %.2f tok/s", json_num(json_path(S.diag, "diag.decode_tps_8"), 0));
     }
+}
+
+// the model and the server's state, then the version of the server
+void view_card(buf *b) {
+    if (S.offline) { buf_s(b, "<b>⁂ asterism</b><span class=\"dot bad\"></span>the server does not answer"); return; }
+    if (!S.st) { buf_s(b, "<b>⁂ asterism</b><span class=\"dot\"></span>connecting…"); return; }
+    status(b);
+    buf_s(b, "<div class=\"ver\">⁂ asterism ");
+    buf_esc(b, json_str(json_get(S.st, "version"), ""));
+    buf_s(b, "</div>");
 }

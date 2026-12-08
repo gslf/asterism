@@ -1,0 +1,30 @@
+# A release: push an annotated tag vX.Y.Z whose message is the release notes. The checks run first, the tag must
+# match ASTERISM_VERSION (src/util.h), and the release holds the sources.
+name: release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    needs: checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: The tag matches the version in the code
+        run: |
+          v=$(sed -n 's/^#define ASTERISM_VERSION "\(.*\)"$/\1/p' src/util.h)
+          if [ "v$v" != "$GITHUB_REF_NAME" ]; then echo "the tag is $GITHUB_REF_NAME, the code says $v"; exit 1; fi
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git fetch --force --depth=1 origin "+refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+          gh release create "$GITHUB_REF_NAME" --verify-tag --notes-from-tag --title "⁂ asterism ${GITHUB_REF_NAME#v}"

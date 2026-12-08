@@ -17,7 +17,7 @@
 #define asterism_aligned_free free
 #endif
 
-#define ASTERISM_VERSION "0.1.0"
+#define ASTERISM_VERSION "2.0.0"
 
 #define ASTERISM_MIN(a, b) ((a) < (b) ? (a) : (b))
 #define ASTERISM_MAX(a, b) ((a) > (b) ? (a) : (b))

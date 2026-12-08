@@ -248,6 +248,7 @@ static void test_start_and_sidebar(void) {
     HAS(side, "data-a=\"open\" data-v=\"s1\"");
     HAS(side, "class=\"conv active draft\"");          // the draft in Chat
     HAS(side, "data-a=\"view\" data-v=\"asters\"");
+    HAS(side, "<div class=\"ver\">⁂ asterism 0.9</div>");   // the server's version, below its state
     HAS(region("composer"), "<textarea id=\"input\" name=\"text\"");
     HAS(region("composer"), "data-a=\"send\"");
     HAS(region("composer"), "<option value=\"auto\" selected>");   // the Chat project's mode
@@ -459,6 +460,7 @@ static void test_monitor(void) {
     HAS(v, "data-a=\"trace\"");
     HAS(region("card"), "Qwen3.8-Flash-Next");
     HAS(region("card"), "decoding · 9.87 tok/s");
+    HAS(region("card"), "<div class=\"ver\">⁂ asterism ");
     HAS(region("head"), "9.87 tok/s");
 }
 
