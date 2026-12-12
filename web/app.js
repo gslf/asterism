@@ -41,7 +41,7 @@ function call(fn, ...args) {   // an export, with JS strings passed as C strings
  *   selector), e.g. the step of a plan in progress;
  * - the page sticks to the bottom if it was there. */
 
-let queue = [], frame = 0, toBottom = false, toTop = false;
+let queue = [], frame = 0, toBottom = false, toTop = false, reveal = "";
 const toggled = new Map();   // data-k -> open, for the <details> the user clicked
 
 document.addEventListener("click", (e) => {   // capture: before the browser flips the details
@@ -81,8 +81,14 @@ function flush() {
     }
   }
   queue = [];
-  if (toTop) body.scrollTop = 0;
+  const shown = reveal && $(reveal);   // a message to show: in the middle, marked for a moment
+  if (shown) {
+    shown.scrollIntoView({ block: "center" });
+    shown.classList.add("found");
+    setTimeout(() => shown.classList.remove("found"), 2500);
+  } else if (toTop) body.scrollTop = 0;
   else if (stick) body.scrollTop = body.scrollHeight;
+  if (shown || !reveal) reveal = "";
   toBottom = toTop = false;
   const f = document.querySelector("[data-focus]");
   if (f) { f.removeAttribute("data-focus"); f.focus(); }
@@ -91,7 +97,20 @@ function flush() {
 
 /* ---------------- what C can ask for (wasm imports) ---------------- */
 
-function deliver(req, status, body) { call("ui_fetched", req, status, body); }
+let unlocking = false;   // another computer: the agent asks for its remote key
+function unlock() {
+  if (unlocking) return;
+  unlocking = true;
+  const key = prompt("Key");
+  if (key === null) { unlocking = false; return; }
+  fetch("/api/login", { method: "POST", body: JSON.stringify({ key }), headers: { "Content-Type": "application/json" } })
+    .then(() => location.reload());
+}
+
+function deliver(req, status, body) {
+  if (status === 401) unlock();
+  call("ui_fetched", req, status, body);
+}
 
 const env = {
   js_render: (ip, il, hp, hl, append) => render(text(ip, il), text(hp, hl), append),
@@ -121,7 +140,9 @@ const env = {
     switch (text(op, ol)) {
       case "focus": { const el = document.querySelector(a); if (el) setTimeout(() => el.focus(), 0); break; }
       case "clear": { const el = document.querySelector(a); if (el) { el.value = ""; size(); } break; }
+      case "fill": { const el = $("input"); if (el) { el.value = a; size(); setTimeout(() => el.focus(), 0); } break; }
       case "bottom": toBottom = true; break;
+      case "reveal": reveal = a; break;
       case "forget": toggled.clear(); break;
       case "copy": navigator.clipboard?.writeText(a); break;
       case "top": toTop = true; break;
@@ -158,6 +179,7 @@ document.addEventListener("click", (e) => {
 document.addEventListener("change", (e) => {
   const el = e.target;
   if (el.matches("select[data-a]")) act(el, el.value);
+  else if (el.matches("input[type=checkbox][data-a]")) act(el, el.checked ? "1" : "0");
   else if (el.id === "picker") { pick(el.files); el.value = ""; }
 });
 
@@ -180,11 +202,36 @@ function size() {   // the message box grows with its text
   t.style.height = "auto";
   t.style.height = Math.min(t.scrollHeight, 240) + "px";
 }
-document.addEventListener("input", (e) => { if (e.target.id === "input") size(); });
+let finding = 0;   // the search waits for a pause in the typing
+let drafting = 0;  // so does reading the message ahead
+function draft(ms) {
+  clearTimeout(drafting);
+  drafting = setTimeout(() => { const t = $("input"); if (t) call("ui_action", "draft", t.value, "{}"); }, ms);
+}
+document.addEventListener("input", (e) => {
+  if (e.target.id === "input") { size(); draft(900); }
+  if (e.target.id === "find") {
+    clearTimeout(finding);
+    const q = e.target.value;
+    finding = setTimeout(() => call("ui_action", "search", q, "{}"), 250);
+  }
+});
 
 function pick(list) {
   for (const f of list) { files.push(f); call("ui_pick", files.length - 1, f.name, f.size); }
+  draft(2000);   // once they are up
 }
+
+// a long paste goes with the message as a file instead of filling the box
+const PASTE_MAX = 10000;   // characters
+let pasted = 0;
+document.addEventListener("paste", (e) => {
+  if (e.target.id !== "input") return;
+  const t = e.clipboardData?.getData("text/plain") || "";
+  if (t.length <= PASTE_MAX) return;
+  e.preventDefault();
+  pick([new File([t], `pasted-${++pasted}.txt`, { type: "text/plain" })]);
+});
 
 let drag = 0;
 document.addEventListener("dragenter", (e) => { if (e.dataTransfer.types.includes("Files")) { drag++; document.body.classList.add("drop"); } });

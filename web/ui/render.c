@@ -58,6 +58,7 @@ void render_flush(void) {
         if (d & R_LIVE) region(&b, "live", view_live);
         else if (d & R_STATUS) region(&b, "lstat", view_status);
     }
+    if (S.view == V_SEARCH && (d & R_FOUND) && !(d & R_VIEW)) region(&b, "found", view_found);
     if (d & (R_PLAN | R_VIEW)) region(&b, "plan", view_plan);
     if (d & R_COMPOSER) region(&b, "composer", view_composer);
     else if (S.view == V_CHAT) {

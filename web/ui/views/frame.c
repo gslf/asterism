@@ -61,6 +61,7 @@ void view_head(buf *b) {
                  "primary\" data-a=\"aster-new\">+ New aster</button></div>");
         break;
     case V_SETTINGS: buf_s(b, "<div class=\"htext\"><div class=\"title\">Settings</div></div>"); break;
+    case V_SEARCH: buf_s(b, "<div class=\"htext\"><div class=\"title\">Search</div></div>"); break;
     case V_MONITOR:
         buf_s(b, "<div class=\"htext\"><div class=\"title\">Monitor</div></div>");
         if (S.diag && strcmp(json_str(json_get(S.diag, "state"), "idle"), "idle"))
@@ -83,6 +84,7 @@ void view_main(buf *b) {
     case V_ASTERS: view_asters(b); break;
     case V_SETTINGS: view_settings(b); break;
     case V_MONITOR: view_monitor(b); break;
+    case V_SEARCH: view_search(b); break;
     }
 }
 

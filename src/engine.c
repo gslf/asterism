@@ -5,6 +5,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <math.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -691,6 +692,12 @@ static int last_message_start(const int32_t *prompt, int n_prompt) {
     return -1;
 }
 
+static int last_im_start(const int32_t *prompt, int n_prompt) {
+    for (int i = n_prompt - 1; i >= 0; i--)
+        if (prompt[i] == Q_IM_START) return i;
+    return -1;
+}
+
 static void mark_save(asterism_engine *e) {
     rec_copy(&e->cm, &e->st);
     memcpy(e->cm_x, e->x_last, sizeof(float) * Q_HCW);
@@ -768,6 +775,13 @@ static void dsnap_init(asterism_engine *e) {
     for (struct dirent *de; (de = readdir(d)) && e->n_dsnap < Q_DSNAP_MAX;) {
         unsigned long long h;
         int n, used = 0;
+        const size_t len = strlen(de->d_name);
+        if (len > 5 && !strcmp(de->d_name + len - 5, ".mark")) {   // resume points of an earlier run
+            char old[1200];
+            snprintf(old, sizeof(old), "%s/%s", e->state_dir, de->d_name);
+            unlink(old);
+            continue;
+        }
         if (sscanf(de->d_name, "%16llx-%d.snap%n", &h, &n, &used) != 2 || de->d_name[used] || n <= 0) continue;
         q_dsnap *s = &e->dsnap[e->n_dsnap];
         s->hash = h; s->n = n;
@@ -942,6 +956,110 @@ static q_psnap *dsnap_find(asterism_engine *e, const int32_t *prompt, int n_prom
 }
 
 /* ------------------------------------------------------------------ */
+/* Resume points inside a conversation                                 */
+/* ------------------------------------------------------------------ */
+
+// At the start of every user message the recurrent state is also kept in a file of its own (its size does not grow
+// with the conversation). The attention entries before that point stay in the live cache, which is positional; so
+// editing an earlier message, or opening a branch before it, resumes there instead of reading the conversation
+// again, while the cache still holds that conversation. The files are deleted when the engine starts and stops.
+#define RMARK_MAGIC 0x314b52414d545341ull  // "ASTMARK1"
+
+typedef struct {
+    uint64_t magic, model_size, s_floats, conv_floats, ple_floats;
+    uint32_t n, hcw;
+    int32_t mtp_valid;
+} rmark_head;
+
+static void rmark_path(const asterism_engine *e, const q_rmark *m, char *out, size_t cap) {
+    snprintf(out, cap, "%s/%016llx-%d.mark", e->state_dir, (unsigned long long)m->hash, m->n);
+}
+
+// a user message opens at p[at], not tool results (sent as a user message too)
+static bool user_turn(const asterism_engine *e, const int32_t *p, int n, int at) {
+    if (at < 0 || at + 2 >= n || p[at] != Q_IM_START || p[at + 1] != e->tok_user) return false;
+    for (int i = at + 2; i < n && i < at + 5; i++)
+        if (p[i] == e->tok_tool_response) return false;
+    return true;
+}
+
+// the state the engine holds now, the first n_past tokens of prompt
+static void rmark_save(asterism_engine *e, const int32_t *prompt) {
+    const int n = e->n_past;
+    if (!e->state_dir[0] || n < Q_PSNAP_MIN || (use_mtp(e) && e->mtp_valid != n - 1)) return;
+    const q_rmark m = {.hash = tok_hash(TOK_HASH0, prompt, 0, n), .n = n};
+    for (int i = 0; i < e->n_rmark; i++)
+        if (e->rmark[i].hash == m.hash && e->rmark[i].n == n) return;
+    char path[1024];
+    if (e->n_rmark == Q_RMARK_MAX) {
+        rmark_path(e, &e->rmark[0], path, sizeof(path));
+        unlink(path);
+        memmove(e->rmark, e->rmark + 1, sizeof(q_rmark) * (Q_RMARK_MAX - 1));
+        e->n_rmark--;
+    }
+    rmark_path(e, &m, path, sizeof(path));
+    const int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | ASTERISM_BINARY, 0644);
+    if (fd < 0) return;
+    const rmark_head h = {RMARK_MAGIC, e->g->size, S_FLOATS, CONV_FLOATS, PLE_FLOATS, (uint32_t)n, Q_HCW, e->mtp_valid};
+    const bool ok = write_all(fd, &h, sizeof(h)) && write_all(fd, prompt, sizeof(int32_t) * (size_t)n) &&
+                    write_all(fd, e->x_last, sizeof(float) * Q_HCW) && write_all(fd, e->st.S, S_FLOATS * 4) &&
+                    write_all(fd, e->st.conv, CONV_FLOATS * 4) && write_all(fd, e->st.ple_conv, PLE_FLOATS * 4);
+    close(fd);
+    if (!ok) { unlink(path); return; }
+    e->rmark[e->n_rmark++] = m;
+    e->rmark_saved++;
+}
+
+// The furthest resume point inside the first `keep` tokens of the prompt (those the attention cache holds for it),
+// beyond `beyond`.
+static const q_rmark *rmark_find(const asterism_engine *e, const int32_t *prompt, int keep, int beyond) {
+    const q_rmark *best = NULL;
+    for (int i = 0; i < e->n_rmark; i++) {
+        const q_rmark *m = &e->rmark[i];
+        if (m->n <= beyond || m->n >= keep || (best && m->n <= best->n)) continue;
+        if (use_mtp(e) && e->mtp_valid < m->n - 1) continue;  // the MTP cache does not reach it
+        if (tok_hash(TOK_HASH0, prompt, 0, m->n) == m->hash) best = m;
+    }
+    return best;
+}
+
+static bool rmark_restore(asterism_engine *e, const int32_t *prompt, const q_rmark *m) {
+    const double t0 = asterism_now();
+    char path[1024];
+    rmark_path(e, m, path, sizeof(path));
+    const int fd = open(path, O_RDONLY | ASTERISM_BINARY);
+    if (fd < 0) return false;
+    rmark_head h = {0};
+    const rmark_head want = {RMARK_MAGIC, e->g->size, S_FLOATS, CONV_FLOATS, PLE_FLOATS, (uint32_t)m->n, Q_HCW, 0};
+    int32_t *tok = asterism_malloc(sizeof(int32_t) * (size_t)m->n);
+    // the live state is overwritten only once the tokens matched; a later failure leaves it to be replaced
+    bool ok = read_all(fd, &h, sizeof(h)) && !memcmp(&h, &want, offsetof(rmark_head, mtp_valid)) &&
+              read_all(fd, tok, sizeof(int32_t) * (size_t)m->n) && !memcmp(tok, prompt, sizeof(int32_t) * (size_t)m->n);
+    ok = ok && read_all(fd, e->x_last, sizeof(float) * Q_HCW) && read_all(fd, e->st.S, S_FLOATS * 4) &&
+         read_all(fd, e->st.conv, CONV_FLOATS * 4) && read_all(fd, e->st.ple_conv, PLE_FLOATS * 4);
+    close(fd);
+    free(tok);
+    if (!ok) return false;
+    e->n_past = m->n;
+    if (e->mtp_valid > m->n - 1) e->mtp_valid = m->n - 1;
+    if (e->ck_pos > m->n) e->ck_pos = -1;   // they belong to the part about to be replaced
+    if (e->cm_pos > m->n) e->cm_pos = -1;
+    e->rmark_loaded++;
+    e->rmark_tokens += (uint64_t)m->n;
+    LOGI("resumed at a user message: %d tokens, %.2f s", m->n, asterism_now() - t0);
+    return true;
+}
+
+static void rmark_clear(asterism_engine *e) {
+    char path[1024];
+    for (int i = 0; i < e->n_rmark; i++) {
+        rmark_path(e, &e->rmark[i], path, sizeof(path));
+        unlink(path);
+    }
+    e->n_rmark = 0;
+}
+
+/* ------------------------------------------------------------------ */
 /* Open / close                                                        */
 /* ------------------------------------------------------------------ */
 
@@ -1005,8 +1123,24 @@ asterism_engine *engine_open(const asterism_opts *o, char *err, size_t errlen) {
     }
     // state pages are touched lazily; budget the full context so the cache never starves long chats
     setup_experts(e, e->state_bytes + (2ull << 30) + (e->imx_path ? (uint64_t)Q_N_LAYER * Q_N_EXPERT * (Q_H + Q_FF) * 8 : 0));
+    int32_t ids[8];
+    const int nid = tok_encode(e->tok, "<|im_start|>user\n", 17, true, ids, 8);
+    e->tok_user = nid >= 2 ? ids[1] : -1;
+    e->tok_tool_response = tok_find(e->tok, "<tool_response>");
     dsnap_init(e);
     e->tail_at = e->ahead_from = -1;
+    // the vision encoder: its own file, beside the model
+    pthread_mutex_init(&e->img_mu, NULL);
+    char vpath[4096];
+    const char *slash = strrchr(o->model_path, '/'), *back = strrchr(o->model_path, '\\');
+    if (back > slash) slash = back;
+    snprintf(vpath, sizeof(vpath), "%.*s" Q_ARCH "-vision.asterism.gguf", slash ? (int)(slash - o->model_path + 1) : 0, o->model_path);
+    struct stat vst;
+    if (stat(vpath, &vst) == 0) {
+        char verr[512];
+        if (q_vision_open(e, vpath, verr, sizeof(verr))) LOGI("vision encoder: %s", vpath);
+        else LOGI("no vision: %s", verr);
+    }
     e->t_loaded = asterism_now();
     e->state = "idle";
     return e;
@@ -1016,11 +1150,14 @@ void engine_close(asterism_engine *e) {
     if (!e) return;
     if (e->imx_path) q_imx_write(e);
     dsnap_save_mark(e);  // the conversation in progress survives a restart
+    rmark_clear(e);
     if (e->ec && e->opt.hotlist && ec_save_scores(e->ec, e->opt.hotlist)) LOGI("expert scores saved to %s", e->opt.hotlist);
     ec_close(e->ec);
     gpu_experts_close(e->gpu_experts);
     free(e->expert_jobs);
     q_gpu_close(e);
+    q_vision_close(e);
+    pthread_mutex_destroy(&e->img_mu);
     q_scratch_free(e);
     state_free(e);
     asterism_munmap(e->dense_mem, e->dense_bytes);
@@ -1090,6 +1227,7 @@ static void prefill(asterism_engine *e, const int32_t *toks, int from, int to) {
         g_diag.tokens_prefilled += (uint64_t)n;
         g_diag.phase_tokens[PH_PREFILL] += (uint64_t)n;
         i += n;
+        if (e->pf_opts && e->pf_opts->on_prefill) e->pf_opts->on_prefill(e->pf_ud, e->n_past - e->pf_from, e->pf_total);
     }
 }
 
@@ -1147,11 +1285,15 @@ int engine_generate(asterism_engine *e, const int32_t *prompt, int n_prompt, con
     q_psnap *ps = psnap_find(e, prompt, n_prompt);
     // leaving a conversation for another one: keep where it stood, then look on disk for the new one's state
     if (e->cm_pos > 0 && keep < e->cm_pos) dsnap_save_mark(e);
-    q_psnap *ds = cont && e->n_past > 0 ? NULL : dsnap_find(e, prompt, n_prompt, ps && ps->n > resume ? ps->n : resume);
+    // an earlier message edited, or a branch: the start of a user message the cache still holds
+    const q_rmark *rm = cont ? NULL : rmark_find(e, prompt, keep, ps && ps->n > resume ? ps->n : resume);
+    const int beyond = rm ? rm->n : ps && ps->n > resume ? ps->n : resume;
+    q_psnap *ds = cont && e->n_past > 0 ? NULL : dsnap_find(e, prompt, n_prompt, beyond);
     if (ds) {
         psnap_restore(e, ds, keep);
         psnap_free(ds);
         free(ds);
+    } else if (rm && rmark_restore(e, prompt, rm)) {
     } else if (ps && ps->n > resume) psnap_restore(e, ps, keep);
     else if (!cont) {
         if (resume > 0 && resume == e->cm_pos && cm_ok) mark_restore(e);
@@ -1162,6 +1304,10 @@ int engine_generate(asterism_engine *e, const int32_t *prompt, int n_prompt, con
     res->cached_tokens = e->n_past;
     const double t0 = asterism_now();
     e->state = "prefill";
+    e->pf_opts = g;
+    e->pf_ud = ud;
+    e->pf_from = e->n_past;
+    e->pf_total = n_prompt - e->n_past;
     diag_set_phase(PH_PREFILL);
     const int K = g->spec && use_mtp(e) ? (e->opt.spec_k < 1 ? 1 : e->opt.spec_k > Q_SPEC_MAX ? Q_SPEC_MAX : e->opt.spec_k) : 0;
     float *logits = asterism_malloc(sizeof(float) * (size_t)(Q_SPEC_MAX + 1) * Q_VOCAB);
@@ -1172,10 +1318,12 @@ int engine_generate(asterism_engine *e, const int32_t *prompt, int n_prompt, con
         prefill(e, prompt, e->n_past, opening);
         psnap_save(e, prompt);
     }
-    const int last_msg = last_message_start(prompt, n_prompt);
-    if (last_msg > e->n_past && last_msg < n_prompt) {
+    // a prompt read ahead ends with the message being typed, with no reply opened after it
+    const int last_msg = g->read_only ? last_im_start(prompt, n_prompt) : last_message_start(prompt, n_prompt);
+    if (last_msg > 0 && last_msg >= e->n_past && last_msg < n_prompt) {
         prefill(e, prompt, e->n_past, last_msg);
         mark_save(e);
+        if (user_turn(e, prompt, n_prompt, last_msg)) rmark_save(e, prompt);
     }
     // remember the last message, to see what the next request does with it
     e->tail_at = -1;
@@ -1191,7 +1339,18 @@ int engine_generate(asterism_engine *e, const int32_t *prompt, int n_prompt, con
         }
     }
     prefill(e, prompt, e->n_past, n_prompt - 1);
+    e->pf_opts = NULL;
     checkpoint_save(e);
+    if (g->read_only) {
+        res->t_prefill = asterism_now() - t0;
+        res->finish_reason = "stop";
+        free(logits);
+        free(qlog);
+        free(pd);
+        free(qd);
+        e->state = "idle";
+        return 0;
+    }
     int rows[Q_SPEC_MAX + 1] = {0, 1, 2, 3};
     forward_tracked(e, prompt + n_prompt - 1, 1, rows, 1, logits);
     g_diag.tokens_prefilled++;
@@ -1391,6 +1550,11 @@ float *engine_eval_snapshots(asterism_engine *e, const int32_t *tokens, int n, i
 
 float *engine_eval_logits(asterism_engine *e, const int32_t *tokens, int n) { return engine_eval_logits_ex(e, tokens, n, 0, false); }
 
+void engine_save_state(asterism_engine *e) {
+    if (use_mtp(e) && e->mtp_valid != e->n_past - 1) return;   // a restore would turn MTP off
+    dsnap_write(e, e->hist, e->n_past, &e->st, e->x_last, e->mtp_valid, NULL);
+}
+
 void engine_realign(asterism_engine *e, uint64_t seq, const int32_t *reply, int n_reply) {
     if (!e->opt.read_ahead || seq != e->seq || !e->tail_known || e->tail_at <= 0 || e->tail_at != e->cm_pos || n_reply <= 0) return;
     if (use_mtp(e) && e->mtp_valid < e->cm_pos - 1) return;      // a restore would turn MTP off
@@ -1401,8 +1565,11 @@ void engine_realign(asterism_engine *e, uint64_t seq, const int32_t *reply, int 
     memcpy(seqv + at + keep_tail, reply, sizeof(int32_t) * (size_t)n_reply);
     // The state may hold that already: the client keeps the last message and the reply reads back as it was
     // generated. Then only the rest (the end of the message) is read, from where the state stands.
+    // up to the token that opens the next message, not that token: the next request marks the start of its
+    // message there
+    const int to = at + n - 1;
     int from = e->n_past;
-    bool on_path = from <= at + n && (!use_mtp(e) || e->mtp_valid == from - 1);
+    bool on_path = from <= to && (!use_mtp(e) || e->mtp_valid == from - 1);
     for (int i = at; on_path && i < from; i++) on_path = e->hist[i] == seqv[i];
     if (!on_path) {
         mark_restore(e);
@@ -1412,12 +1579,12 @@ void engine_realign(asterism_engine *e, uint64_t seq, const int32_t *reply, int 
     const double t0 = asterism_now();
     e->state = "prefill";
     diag_set_phase(PH_PREFILL);
-    prefill(e, seqv, from, at + n);
+    prefill(e, seqv, from, to);
     e->state = "idle";
     free(seqv);
-    e->ahead_from = from; e->ahead_to = at + n;
-    e->ahead_runs++; e->ahead_tokens += (uint64_t)(at + n - from);
-    LOGI("read ahead while idle: %d tokens in %.1f s%s", at + n - from, asterism_now() - t0,
+    e->ahead_from = from; e->ahead_to = to;
+    e->ahead_runs++; e->ahead_tokens += (uint64_t)(to - from);
+    LOGI("read ahead while idle: %d tokens in %.1f s%s", to - from, asterism_now() - t0,
          on_path ? " (the reply was in the state already)" : "");
 }
 
@@ -1469,6 +1636,13 @@ void engine_diag_json(asterism_engine *e, jw *w) {
     jw_kint(w, "saved", (int64_t)e->dsnap_saved);
     jw_kint(w, "restored", (int64_t)e->dsnap_loaded);
     jw_kint(w, "tokens_skipped", (int64_t)e->dsnap_tokens);
+    jw_obj_end(w);
+    jw_key(w, "message_states");
+    jw_obj(w);
+    jw_kint(w, "files", e->n_rmark);
+    jw_kint(w, "saved", (int64_t)e->rmark_saved);
+    jw_kint(w, "restored", (int64_t)e->rmark_loaded);
+    jw_kint(w, "tokens_skipped", (int64_t)e->rmark_tokens);
     jw_obj_end(w);
     jw_key(w, "diag");
     diag_write_json(w);

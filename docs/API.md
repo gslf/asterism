@@ -4,11 +4,11 @@
 
 `asterism serve` listens on `http://127.0.0.1:8080` by default (`--host`, `--port`). It serves:
 - the web UI at `/`;
-- an OpenAI-compatible API under `/v1`;
+- an OpenAI-compatible API under `/v1`, and an Anthropic-style `/v1/messages`;
 - diagnostics;
 - the assistant's API under `/api` ([AGENT.md](AGENT.md)).
 
-`--api-key KEY` requires `Authorization: Bearer KEY` on the generation endpoints.
+`--api-key KEY` requires `Authorization: Bearer KEY` (or `x-api-key: KEY`) on the generation endpoints.
 
 ## `POST /v1/chat/completions`
 
@@ -16,7 +16,7 @@ The request is standard OpenAI chat. Supported fields:
 
 | Field | Notes |
 |---|---|
-| `messages` | `system`, `developer`, `user`, `assistant` (with `reasoning_content` / `tool_calls`), `tool` |
+| `messages` | `system`, `developer`, `user`, `assistant` (with `reasoning_content` / `tool_calls`), `tool`. `user` and `tool` content can hold pictures ([below](#pictures)) |
 | `tools` | OpenAI function tools, rendered into the model's tool prompt |
 | `reasoning_effort` | `high` (default; the template's `xhigh`), `medium`, `low`, or `none` to disable thinking. Also `reasoning.effort`. `asterism serve --effort E` changes the default for requests that set none |
 | `temperature`, `top_p`, `top_k`, `min_p` | defaults 1.0 / 0.95 / 20 / off, from the model's `generation_config.json` |
@@ -65,6 +65,28 @@ A request that cannot continue from RAM takes the longest saved state that is a 
 
 After a reply the engine knows most of the next prompt: the same conversation, with the reply as an assistant message. While the client runs its tools or the user reads, the engine reads that message, so the next request starts further on. When the state already holds the reply as the client will send it back, only the few tokens after it are read. The engine learns from earlier requests whether the client resends its last message or replaces it (a status message), and whether it sends the reasoning back; it does nothing until it has seen one. A wrong guess costs the idle time and a second read of the last message. `--no-read-ahead` turns it off; `/v1/diag` reports `read_ahead` (runs, how many were used, tokens).
 
+### Pictures
+
+With the vision file beside the model (`asterism convert --vision`, see the [README](../README.md#get-the-model-and-convert-it)), a message's content can be a list of parts with pictures among them:
+
+```json
+{"role": "user", "content": [{"type": "text", "text": "What is this?"},
+                             {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0..."}}]}
+```
+
+- PNG and JPEG only, and only as `data:` URLs: the engine fetches nothing.
+- A picture is scaled to at most 1024×640 pixels (keeping its shape) and costs one token per 32×32 pixels, up to 640.
+- Reading one takes about 10 s on the reference laptop: 7 s for the encoder, the rest for its tokens. The same picture in a later request is not read again.
+- Without the vision file, a request with a picture fails with a 400.
+
+## `POST /v1/messages`
+
+The Anthropic Messages format, translated to a chat request: `system`, `messages` with `text`, `image` (base64), `tool_use` and `tool_result` blocks, `tools`, `max_tokens`, `stop_sequences`, `temperature`, `top_p`, `top_k`, `stream`. `thinking: {"type": "disabled"}` is effort `none`; a `budget_tokens` below 4096 picks `low`, below 16384 `medium`, else `high`. Replies have `thinking`, `text` and `tool_use` blocks, streamed as Anthropic events.
+
+## `POST /v1/read_ahead`
+
+The message being typed, as the chat request that will send it. The engine reads the conversation now, without the last few tokens of the message, so the reply starts at once; nothing is generated. A busy engine answers 409. `"save": true` also keeps the state on disk. The assistant calls it while the user types.
+
 ## Tools
 
 The engine parses tool calls but never runs them: executing code, reading files or calling services is the job of the harness that uses the API. A harness sends its tools in `tools`, receives `tool_calls`, runs them, and sends the results back as `tool` messages.
@@ -77,7 +99,7 @@ Raw text completion: `prompt` is tokenized as-is, with special tokens recognized
 
 ## `GET /v1/models`
 
-Returns the single model id (`qwen3.8-flash-next`).
+Returns the single model id (`qwen3.8-flash-next`) and `"vision": true` when it reads pictures.
 
 ## Diagnostics
 

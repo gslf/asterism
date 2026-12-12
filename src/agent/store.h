@@ -4,6 +4,7 @@
 //   sessions/<id>/session.json     a session: its project, title, permission mode, reasoning effort
 //   sessions/<id>/messages.jsonl   the conversation, one chat message per line
 //   sessions/<id>/files/           files attached to the session and files made for the user
+//   sessions/<id>/context.txt      the session context the model sees, kept until the next compaction (run.c)
 //   asters/<id>.json               scheduled agents (asters.c)
 // The project "chat" always exists: it has no work folder and holds the sessions made outside any project.
 #ifndef ASTERISM_AGENT_STORE_H
@@ -31,6 +32,8 @@ typedef struct {
     char mode[8];        // permission mode: manual, auto or full
     char effort[8];      // reasoning effort: none, low, medium, high
     char aster[32];      // the aster that started it, "" for the user's own sessions
+    char files_of[32];   // a branch works in the files folder of the session it came from; "" = its own
+    int copied;          // a branch: its messages before this one came from that session, with what they changed
     double created, updated;
 } session_info;
 
@@ -42,6 +45,11 @@ typedef struct {
     char tg_api[256];     // Telegram API address (tests use a local fake)
     char tg_session[32];  // the session Telegram messages go to
     int context;          // model context in tokens, for trimming long sessions
+    bool sandbox_net;     // commands in the sandbox may use the network
+    char search_url[512];         // a SearXNG server for web searches, "" = Wikipedia only
+    char whisper[1024];           // the whisper-cli program, for voice notes; "" = none
+    char whisper_model[1024];     // its model file
+    char remote_key[160];         // the key other computers use the agent with, "" = this computer only
 } settings;
 
 bool store_open(const char *dir, char *err, size_t errlen);   // makes the folders and the Chat project
@@ -61,12 +69,17 @@ bool store_session_get(const char *id, session_info *s);
 bool store_session_put(session_info *s);                      // also sets s->updated
 bool store_session_new(const char *project, const char *title, session_info *s);
 bool store_session_delete(const char *id);
-char *store_files_dir(const char *id);                        // malloc'ed
+char *store_files_dir(const char *id);                        // malloc'ed; a branch's is its origin's
+char *store_context_file(const char *id);                     // malloc'ed
+char *store_undo_dir(const char *id);                         // the files as they were before each turn (undo.c)
 char *store_workdir(const session_info *s);                   // the project's folder, or the session's files folder
 
 jval *store_messages(const char *id);                         // JSON array, never NULL; json_free it
 char *store_messages_text(const char *id);                    // the same array as JSON text (malloc'ed)
 int store_append(const char *id, const char *message_json);   // one message object; its index, -1 on error
+bool store_truncate(const char *id, int n);                    // keep the first n messages
+// A new session with the first n messages of id (same project, mode, effort, context), working in its files folder.
+bool store_branch(const char *id, int n, session_info *out);
 
 void settings_get(settings *s);
 bool settings_put(const settings *s);

@@ -170,6 +170,8 @@ void session_json(jw *w, const session_info *s) {
     jw_kstr(w, "mode", s->mode);
     jw_kstr(w, "effort", s->effort);
     jw_kstr(w, "aster", s->aster);
+    if (s->files_of[0]) jw_kstr(w, "files_of", s->files_of);
+    if (s->copied) jw_kint(w, "copied", s->copied);
     jw_kint(w, "created", (int64_t)(s->created));
     jw_kint(w, "updated", (int64_t)(s->updated));
     jw_obj_end(w);
@@ -185,6 +187,8 @@ static bool session_load(const char *path, session_info *s) {
     copy(s->mode, sizeof(s->mode), v, "mode", "auto");
     copy(s->effort, sizeof(s->effort), v, "effort", "medium");
     copy(s->aster, sizeof(s->aster), v, "aster", "");
+    copy(s->files_of, sizeof(s->files_of), v, "files_of", "");
+    s->copied = (int)json_num(json_get(v, "copied"), 0);
     s->created = json_num(json_get(v, "created"), 0);
     s->updated = json_num(json_get(v, "updated"), 0);
     json_free(v);
@@ -256,19 +260,61 @@ int store_sessions(const char *project_id, session_info **out) {
     return k;
 }
 
+// another session than `except` works in the files folder of `owner`
+static bool files_used(const char *owner, const char *except) {
+    session_info *all;
+    const int n = store_sessions(NULL, &all);
+    bool used = false;
+    for (int i = 0; i < n && !used; i++) used = strcmp(all[i].id, except) && !strcmp(all[i].files_of, owner);
+    free(all);
+    return used;
+}
+
+// A session's folder goes, but its files folder stays while a branch works in it; the files folder of a session
+// deleted earlier goes with the last branch that used it.
 bool store_session_delete(const char *id) {
-    if (!id_ok(id)) return false;
-    char dir[4096];
+    session_info s;
+    if (!id_ok(id) || !store_session_get(id, &s)) return false;
+    const bool keep_files = files_used(id, id);
+    const bool drop_origin = s.files_of[0] && id_ok(s.files_of) && !files_used(s.files_of, id);
+    char dir[4096], origin[4096], gone[4200];
     path_of(dir, sizeof(dir), "sessions", id, NULL);
+    path_of(origin, sizeof(origin), "sessions", s.files_of[0] ? s.files_of : id, NULL);
+    snprintf(gone, sizeof(gone), "%s/session.json", origin);
     pthread_mutex_lock(&g_mu);
-    bool ok = os_is_dir(dir) && os_rmtree(dir);
+    bool ok = os_is_dir(dir);
+    if (ok && keep_files) {
+        int n;
+        char **names = os_list(dir, &n);
+        for (int i = 0; i < n; i++) {
+            if (!strcmp(names[i], "files")) continue;
+            char child[4400];
+            snprintf(child, sizeof(child), "%s/%s", dir, names[i]);
+            ok &= os_rmtree(child);
+        }
+        os_free_list(names, n);
+    } else if (ok) ok = os_rmtree(dir);
+    if (drop_origin && !os_exists(gone)) os_rmtree(origin);
     pthread_mutex_unlock(&g_mu);
     return ok;
 }
 
 char *store_files_dir(const char *id) {
+    session_info s;
     char path[4096];
-    path_of(path, sizeof(path), "sessions", id, "files");
+    path_of(path, sizeof(path), "sessions", store_session_get(id, &s) && s.files_of[0] ? s.files_of : id, "files");
+    return strdup(path);
+}
+
+char *store_context_file(const char *id) {
+    char path[4096];
+    path_of(path, sizeof(path), "sessions", id, "context.txt");
+    return strdup(path);
+}
+
+char *store_undo_dir(const char *id) {
+    char path[4096];
+    path_of(path, sizeof(path), "sessions", id, "undo");
     return strdup(path);
 }
 
@@ -337,6 +383,55 @@ int store_append(const char *id, const char *message_json) {
     return index;
 }
 
+bool store_truncate(const char *id, int n) {
+    if (!id_ok(id) || n < 0) return false;
+    char path[4096];
+    path_of(path, sizeof(path), "sessions", id, "messages.jsonl");
+    pthread_mutex_lock(&g_mu);
+    size_t len = 0;
+    char *text = os_read_file(path, &len);
+    size_t cut = 0;
+    for (int k = 0; text && cut < len && k < n; k++) {
+        const char *nl = memchr(text + cut, '\n', len - cut);
+        cut = nl ? (size_t)(nl - text) + 1 : len;
+    }
+    const bool ok = text && os_write_file(path, text, cut);
+    pthread_mutex_unlock(&g_mu);
+    free(text);
+    return ok;
+}
+
+bool store_branch(const char *id, int n, session_info *out) {
+    session_info s;
+    if (!store_session_get(id, &s)) return false;
+    *out = s;
+    store_new_id('s', out->id);
+    snprintf(out->title, sizeof(out->title), "%.140s (branch)", s.title);
+    out->aster[0] = 0;
+    if (!s.files_of[0]) snprintf(out->files_of, sizeof(out->files_of), "%s", s.id);
+    out->copied = n;
+    if (!store_session_put(out)) return false;
+    char from[4096], to[4096];
+    path_of(from, sizeof(from), "sessions", id, "messages.jsonl");
+    path_of(to, sizeof(to), "sessions", out->id, "messages.jsonl");
+    pthread_mutex_lock(&g_mu);
+    size_t len = 0;
+    char *text = os_read_file(from, &len);
+    size_t cut = 0;
+    for (int k = 0; text && cut < len && k < n; k++) {
+        const char *nl = memchr(text + cut, '\n', len - cut);
+        cut = nl ? (size_t)(nl - text) + 1 : len;
+    }
+    bool ok = os_write_file(to, text ? text : "", cut);
+    free(text);
+    // the same context: the prompt starts as the origin's did, so the engine resumes where they part
+    path_of(from, sizeof(from), "sessions", id, "context.txt");
+    path_of(to, sizeof(to), "sessions", out->id, "context.txt");
+    if (os_exists(from)) ok &= os_copy(from, to);
+    pthread_mutex_unlock(&g_mu);
+    return ok;
+}
+
 /* ---------------- settings ---------------- */
 
 void settings_get(settings *s) {
@@ -353,6 +448,11 @@ void settings_get(settings *s) {
     copy(s->tg_session, sizeof(s->tg_session), v, "telegram_session", "");
     s->tg_owner = (long long)json_num(json_get(v, "telegram_owner"), 0);
     s->context = (int)json_num(json_get(v, "context"), 32768);
+    s->sandbox_net = json_bool(json_get(v, "sandbox_net"), false);
+    copy(s->search_url, sizeof(s->search_url), v, "search_url", "");
+    copy(s->whisper, sizeof(s->whisper), v, "whisper", "");
+    copy(s->whisper_model, sizeof(s->whisper_model), v, "whisper_model", "");
+    copy(s->remote_key, sizeof(s->remote_key), v, "remote_key", "");
     if (!mode_valid(s->mode)) snprintf(s->mode, sizeof(s->mode), "auto");
     if (!effort_valid(s->effort)) snprintf(s->effort, sizeof(s->effort), "medium");
     json_free(v);
@@ -371,6 +471,11 @@ bool settings_put(const settings *s) {
     jw_kstr(&w, "telegram_api", s->tg_api);
     jw_kstr(&w, "telegram_session", s->tg_session);
     jw_kint(&w, "context", s->context);
+    jw_kbool(&w, "sandbox_net", s->sandbox_net);
+    jw_kstr(&w, "search_url", s->search_url);
+    jw_kstr(&w, "whisper", s->whisper);
+    jw_kstr(&w, "whisper_model", s->whisper_model);
+    jw_kstr(&w, "remote_key", s->remote_key);
     jw_obj_end(&w);
     pthread_mutex_lock(&g_mu);
     bool ok = os_write_file(path, w.buf, w.len);

@@ -57,6 +57,23 @@ int os_run(char *const argv[], const char *cwd, const char *in, size_t in_len, d
     fail(r, "running programs is not available on Windows yet");
     return -1;
 }
+
+int os_run_logged(char *const argv[], const char *cwd, const char *log, double timeout_s, volatile int *cancel,
+                  int *status, bool *timed_out) {
+    *status = -1;
+    *timed_out = false;
+    return -1;
+}
+
+int os_start(char *const argv[], const char *cwd, char *const env_more[], const char *errlog, int *to, int *from) {
+    return -1;
+}
+
+int os_run_quiet(char *const argv[], const char *cwd, double timeout_s, size_t max_out, volatile int *cancel, os_result *r) {
+    return os_run(argv, cwd, NULL, 0, timeout_s, max_out, cancel, r);
+}
+
+void os_stop(int pid) {}
 #else
 static void kill_group(pid_t pid) {
     kill(-pid, SIGTERM);
@@ -74,21 +91,11 @@ static double mono(void) {
     return (double)ts.tv_sec + ts.tv_nsec * 1e-9;
 }
 
-int os_run(char *const argv[], const char *cwd, const char *in, size_t in_len, double timeout_s, size_t max_out,
-           volatile int *cancel, os_result *r) {
-    memset(r, 0, sizeof(*r));
-    size_t cap = 0;
-    int outp[2], inp[2] = {-1, -1};
-    if (pipe2(outp, O_CLOEXEC) < 0) { fail(r, "pipe"); return -1; }
-    if (in && pipe2(inp, O_CLOEXEC) < 0) { close(outp[0]); close(outp[1]); fail(r, "pipe"); return -1; }
-    posix_spawn_file_actions_t fa;
-    posix_spawn_file_actions_init(&fa);
-    if (in) posix_spawn_file_actions_adddup2(&fa, inp[0], 0);
-    else posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
-    posix_spawn_file_actions_adddup2(&fa, outp[1], 1);
-    posix_spawn_file_actions_adddup2(&fa, outp[1], 2);
-    if (cwd) posix_spawn_file_actions_addchdir_np(&fa, cwd);
-    posix_spawn_file_actions_addclosefrom_np(&fa, 3);   // the server's sockets stay with the server
+// Start argv in its own process group (a timeout kills what it started too), with the file actions given; fa is
+// destroyed. Returns posix_spawn's result.
+static int spawn_env(char *const argv[], const char *cwd, posix_spawn_file_actions_t *fa, pid_t *pid, char *const env[]) {
+    if (cwd) posix_spawn_file_actions_addchdir_np(fa, cwd);
+    posix_spawn_file_actions_addclosefrom_np(fa, 3);   // the server's sockets stay with the server
     posix_spawnattr_t at;
     posix_spawnattr_init(&at);
     sigset_t none, defs;
@@ -99,13 +106,91 @@ int os_run(char *const argv[], const char *cwd, const char *in, size_t in_len, d
     sigaddset(&defs, SIGTERM);
     posix_spawnattr_setsigmask(&at, &none);
     posix_spawnattr_setsigdefault(&at, &defs);
-    posix_spawnattr_setpgroup(&at, 0);   // its own group, so a timeout kills what it started too
-    short flags = POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF;
-    posix_spawnattr_setflags(&at, flags);
-    pid_t pid;
-    int rc = posix_spawnp(&pid, argv[0], &fa, &at, argv, environ);
-    posix_spawn_file_actions_destroy(&fa);
+    posix_spawnattr_setpgroup(&at, 0);
+    posix_spawnattr_setflags(&at, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF);
+    const int rc = posix_spawnp(pid, argv[0], fa, &at, argv, env ? env : environ);
+    posix_spawn_file_actions_destroy(fa);
     posix_spawnattr_destroy(&at);
+    return rc;
+}
+
+static int spawn(char *const argv[], const char *cwd, posix_spawn_file_actions_t *fa, pid_t *pid) {
+    return spawn_env(argv, cwd, fa, pid, NULL);
+}
+
+int os_start(char *const argv[], const char *cwd, char *const env_more[], const char *errlog, int *to, int *from) {
+    int inp[2], outp[2];
+    if (pipe2(inp, O_CLOEXEC) < 0) return -1;
+    if (pipe2(outp, O_CLOEXEC) < 0) { close(inp[0]); close(inp[1]); return -1; }
+    int n = 0, m = 0;
+    while (environ[n]) n++;
+    while (env_more && env_more[m]) m++;
+    char **env = malloc(sizeof(char *) * (size_t)(n + m + 1));   // the new values first: the first one counts
+    for (int i = 0; i < m; i++) env[i] = env_more[i];
+    memcpy(env + m, environ, sizeof(char *) * (size_t)n);
+    env[n + m] = NULL;
+    posix_spawn_file_actions_t fa;
+    posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_adddup2(&fa, inp[0], 0);
+    posix_spawn_file_actions_adddup2(&fa, outp[1], 1);
+    posix_spawn_file_actions_addopen(&fa, 2, errlog ? errlog : "/dev/null", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    pid_t pid;
+    const int rc = spawn_env(argv, cwd, &fa, &pid, env);
+    free(env);
+    close(inp[0]);
+    close(outp[1]);
+    if (rc != 0) { close(inp[1]); close(outp[0]); return -1; }
+    *to = inp[1];
+    *from = outp[0];
+    return pid;
+}
+
+void os_stop(int pid) { kill_group(pid); }
+
+int os_run_logged(char *const argv[], const char *cwd, const char *log, double timeout_s, volatile int *cancel,
+                  int *status, bool *timed_out) {
+    *status = -1;
+    *timed_out = false;
+    posix_spawn_file_actions_t fa;
+    posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
+    posix_spawn_file_actions_addopen(&fa, 1, log, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    posix_spawn_file_actions_adddup2(&fa, 1, 2);
+    pid_t pid;
+    if (spawn(argv, cwd, &fa, &pid) != 0) return -1;
+    const double t0 = mono();
+    int st = 0;
+    for (;;) {
+        const pid_t w = waitpid(pid, &st, WNOHANG);
+        if (w == pid) break;
+        if (w < 0 && errno != EINTR) return -1;
+        if ((cancel && *cancel) || (timeout_s > 0 && mono() - t0 > timeout_s)) {
+            *timed_out = !(cancel && *cancel);
+            kill_group(pid);
+            return 0;
+        }
+        usleep(200000);
+    }
+    *status = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+    return 0;
+}
+
+static int run(char *const argv[], const char *cwd, const char *in, size_t in_len, double timeout_s, size_t max_out,
+               volatile int *cancel, os_result *r, bool quiet) {
+    memset(r, 0, sizeof(*r));
+    size_t cap = 0;
+    int outp[2], inp[2] = {-1, -1};
+    if (pipe2(outp, O_CLOEXEC) < 0) { fail(r, "pipe"); return -1; }
+    if (in && pipe2(inp, O_CLOEXEC) < 0) { close(outp[0]); close(outp[1]); fail(r, "pipe"); return -1; }
+    posix_spawn_file_actions_t fa;
+    posix_spawn_file_actions_init(&fa);
+    if (in) posix_spawn_file_actions_adddup2(&fa, inp[0], 0);
+    else posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
+    posix_spawn_file_actions_adddup2(&fa, outp[1], 1);
+    if (quiet) posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
+    else posix_spawn_file_actions_adddup2(&fa, outp[1], 2);
+    pid_t pid;
+    int rc = spawn(argv, cwd, &fa, &pid);
     close(outp[1]);
     if (in) close(inp[0]);
     if (rc != 0) {
@@ -153,6 +238,15 @@ int os_run(char *const argv[], const char *cwd, const char *in, size_t in_len, d
     else r->status = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
     if (!r->out) r->out = calloc(1, 1);
     return 0;
+}
+
+int os_run(char *const argv[], const char *cwd, const char *in, size_t in_len, double timeout_s, size_t max_out,
+           volatile int *cancel, os_result *r) {
+    return run(argv, cwd, in, in_len, timeout_s, max_out, cancel, r, false);
+}
+
+int os_run_quiet(char *const argv[], const char *cwd, double timeout_s, size_t max_out, volatile int *cancel, os_result *r) {
+    return run(argv, cwd, NULL, 0, timeout_s, max_out, cancel, r, true);
 }
 #endif
 
@@ -210,6 +304,59 @@ bool os_rmtree(const char *path) {
     }
     os_free_list(names, n);
     return rmdir(path) == 0 && ok;
+}
+
+long long os_du(const char *path) {
+    struct stat st;
+    if (lstat(path, &st) != 0) return 0;
+    if (!S_ISDIR(st.st_mode)) return (long long)st.st_size;
+    int n;
+    char **names = os_list(path, &n);
+    long long total = 0;
+    for (int i = 0; i < n; i++) {
+        char child[4096];
+        snprintf(child, sizeof(child), "%s/%s", path, names[i]);
+        total += os_du(child);
+    }
+    os_free_list(names, n);
+    return total;
+}
+
+bool os_copy(const char *from, const char *to) {
+    struct stat st;
+    if (lstat(from, &st) != 0) return false;
+#ifndef _WIN32
+    if (S_ISLNK(st.st_mode)) {
+        char target[4096];
+        ssize_t k = readlink(from, target, sizeof(target) - 1);
+        if (k < 0) return false;
+        target[k] = 0;
+        return symlink(target, to) == 0;
+    }
+#endif
+    if (S_ISDIR(st.st_mode)) {
+        if (!os_mkdirs(to)) return false;
+        int n;
+        char **names = os_list(from, &n);
+        bool ok = true;
+        for (int i = 0; i < n; i++) {
+            char a[4096], b[4096];
+            snprintf(a, sizeof(a), "%s/%s", from, names[i]);
+            snprintf(b, sizeof(b), "%s/%s", to, names[i]);
+            ok &= os_copy(a, b);
+        }
+        os_free_list(names, n);
+        return ok;
+    }
+    size_t len;
+    char *data = os_read_file(from, &len);
+    if (!data) return false;
+    bool ok = os_write_file(to, data, len);
+    free(data);
+#ifndef _WIN32
+    if (ok) chmod(to, st.st_mode & 07777);
+#endif
+    return ok;
 }
 
 char *os_read_file(const char *path, size_t *len) {

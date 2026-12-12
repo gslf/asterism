@@ -14,12 +14,12 @@ On the reference laptop (Core Ultra 7 265U, 62 GB of RAM) it decodes 9.8 tokens/
 
 ## First run
 
-On Linux it takes five steps. You need an x86-64 CPU with AVX2, about 64 GB of RAM and about 300 GB of free disk.
+On Linux it takes four steps. You need an x86-64 CPU with AVX2, about 64 GB of RAM and about 130 GB of free disk.
 
 1. **Install the tools.** On Arch Linux (other distributions have packages with the same names):
 
    ```sh
-   sudo pacman -S --needed gcc make clang lld liburing curl python
+   sudo pacman -S --needed gcc make clang lld liburing libpng libjpeg-turbo curl python
    ```
 
 2. **Build** the engine and its web page, in this folder:
@@ -28,24 +28,20 @@ On Linux it takes five steps. You need an x86-64 CPU with AVX2, about 64 GB of R
    make
    ```
 
-3. **Download the model** (172 GB). If the download stops, run the same command again: it goes on from where it was.
+3. **Download the model**, ready to use (124 GB, and 0.9 GB for the part that sees pictures). If the download stops, run the same commands again: they go on from where they were.
 
    ```sh
    mkdir -p models
-   python3 -I tools/hfget.py Qwen/Qwen3.8-Flash-Next-FP8 models/Qwen3.8-Flash-Next-FP8 --skip-vision
+   for f in qwen3.8-flash-next-q4q8.asterism.gguf qwen3.8-flash-next-vision.asterism.gguf; do
+     curl -L -C - -o models/$f https://huggingface.co/gioeleslfierro/qwen3.8-flash-next-asterism/resolve/main/$f
+   done
    ```
 
    On a btrfs disk, run `chattr +C models` right after `mkdir`.
 
-4. **Convert it** into the file the engine reads (124 GB):
+   To build these files yourself from the official weights, see [Get the model and convert it](#get-the-model-and-convert-it).
 
-   ```sh
-   ./asterism convert --src models/Qwen3.8-Flash-Next-FP8 --out models/qwen3.8-flash-next-q4q8.asterism.gguf --experts Q4L --dense Q8G --hc Q8G --shared Q8G --ple Q8G --router F16 --head F16 --screen Q4L --embed F16
-   ```
-
-   The [importance step](#get-the-model-and-convert-it) makes the model a little more precise. You can add it later.
-
-5. **Start it:**
+4. **Start it:**
 
    ```sh
    ./asterism serve
@@ -62,7 +58,7 @@ Use an x86-64 CPU with AVX2, FMA and F16C. AVX-VNNI accelerates supported kernel
 
 ### Windows 10 and 11
 
-Use a 64-bit LLVM-MinGW toolchain with Clang 21, OpenMP and winpthreads, CMake 3.21 or later, and MinGW Make. Put the toolchain's `bin` directory on `PATH` for both the build and the runtime DLLs. The web UI also needs `wasm-ld` (LLVM's lld) on `PATH`. The assistant's tools that run programs are not available on Windows yet. To build CUDA support, install the NVIDIA CUDA Toolkit and its supported Visual Studio x64 C++ build tools before configuring. CMake detects `nvcc` and the host compiler.
+Use a 64-bit LLVM-MinGW toolchain with Clang 21, OpenMP and winpthreads, libpng and libjpeg-turbo 3, CMake 3.21 or later, and MinGW Make. Put the toolchain's `bin` directory on `PATH` for both the build and the runtime DLLs. The web UI also needs `wasm-ld` (LLVM's lld) on `PATH`. The assistant's tools that run programs are not available on Windows yet. To build CUDA support, install the NVIDIA CUDA Toolkit and its supported Visual Studio x64 C++ build tools before configuring. CMake detects `nvcc` and the host compiler.
 
 ```powershell
 cmake -S . -B build -G "MinGW Makefiles" -DCMAKE_C_COMPILER=clang
@@ -75,7 +71,7 @@ Windows uses overlapped SSD reads with I/O completion ports for expert streaming
 
 ### Linux
 
-Install GCC 15 or later (or Clang 19 with `make CC=clang-19`), liburing and OpenMP. The web UI is C compiled to WebAssembly: it needs `clang` and `lld` (`wasm-ld`). The assistant uses `bash` and `curl`. The default build detects `nvcc` on `PATH`.
+Install GCC 15 or later (or Clang 19 with `make CC=clang-19`), liburing, libpng, libjpeg-turbo 3 and OpenMP. The web UI is C compiled to WebAssembly: it needs `clang` and `lld` (`wasm-ld`). The assistant uses `bash` and `curl`. The default build detects `nvcc` on `PATH`.
 
 ```sh
 make
@@ -108,6 +104,9 @@ Open <http://127.0.0.1:8080> once the server prints `serving on http://127.0.0.1
 - **The mode** (manual, auto, full) decides which tool calls need your OK. [The assistant](docs/AGENT.md) explains the tools.
 - **Thinking** sets the reasoning effort. At *high* the model may think for minutes before it answers; *medium* or *low* suit quick questions, *none* answers directly.
 - **While it works** you can send another message: the model reads it at its next step. Longer tasks show their plan above the message box.
+- **Undo changes** under a reply puts back the files that turn changed.
+- **Pictures** (PNG, JPEG) you attach are shown to the model, and so are the screenshots the assistant takes. Each costs up to 640 tokens and about 10 seconds to read.
+- **Long sessions** are compacted when they fill the context: a summary replaces the oldest messages for the model, and the whole session stays saved.
 - **Asters** are agents that run on a schedule, e.g. every hour check something and act on it.
 - **Settings** connects a Telegram bot, to use the assistant from your phone.
 - **Monitor** shows live speed, expert-cache hit rate, MTP acceptance and where each token's time goes.
@@ -122,7 +121,7 @@ It works in the project whose folder holds the current folder, else in Chat. Add
 
 ### Other programs
 
-The same server is an OpenAI-compatible API at `http://127.0.0.1:8080/v1` (any API key works unless `--api-key` is set). It supports tool calls, so an agent harness can give the model its own tools (running code, reading files, etc.).
+The same server is an OpenAI-compatible API at `http://127.0.0.1:8080/v1` (any API key works unless `--api-key` is set), and an Anthropic-style one at `/v1/messages`. It supports tool calls, so an agent harness can give the model its own tools (running code, reading files, etc.), and pictures as `data:` URLs.
 
 ```sh
 curl http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/json' \
@@ -154,11 +153,13 @@ The engine sizes its expert cache automatically and leaves max(10 GB, 30% of RAM
 
 ## Get the model and convert it
 
+The converted files are on [Hugging Face](https://huggingface.co/gioeleslfierro/qwen3.8-flash-next-asterism). To convert them yourself you need about 300 GB of free disk.
+
 `tools/hfget.py` downloads the official FP8 checkpoint in priority order: dense weights first, then the n-gram table, then the experts layer by layer. It resumes after interruptions. The converter can start while the download is still running.
 
 ```sh
 mkdir -p models && chattr +C models          # btrfs: no CoW/compression, so O_DIRECT works
-python3 -I tools/hfget.py Qwen/Qwen3.8-Flash-Next-FP8 models/Qwen3.8-Flash-Next-FP8 --skip-vision
+python3 -I tools/hfget.py Qwen/Qwen3.8-Flash-Next-FP8 models/Qwen3.8-Flash-Next-FP8   # --skip-vision: no pictures
 
 # 1. the exact recipe (also the reference for the others)
 ./asterism convert --src models/Qwen3.8-Flash-Next-FP8 --out models/qwen3.8-flash-next-q8.asterism.gguf --head F16 --embed F16
@@ -168,6 +169,9 @@ ASTERISM_IMATRIX=qwen38.imx ./asterism dump -m models/qwen3.8-flash-next-q8.aste
 
 # 3. the recommended recipe
 ./asterism convert --src models/Qwen3.8-Flash-Next-FP8 --out models/qwen3.8-flash-next-q4q8.asterism.gguf --imatrix qwen38.imx --experts Q4L --dense Q8G --hc Q8G --shared Q8G --ple Q8G --router F16 --head F16 --screen Q4L --embed F16
+
+# 4. the vision encoder (F16: smaller formats change what it sees)
+./asterism convert --src models/Qwen3.8-Flash-Next-FP8 --out models/qwen3.8-flash-next-vision.asterism.gguf --vision
 ```
 
 

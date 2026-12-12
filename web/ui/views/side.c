@@ -22,7 +22,7 @@ static void session_row(buf *b, const jval *s) {
     buf_s(b, "\"><span class=\"t\">");
     buf_esc(b, *title ? title : "New session");   // an aster's runs are titled "⁂ name · date"
     buf_s(b, "</span>");
-    if (idset_has(&S.waiting, id)) buf_s(b, "<span class=\"need\" title=\"Waiting for your approval\">!</span>");
+    if (idset_has(&S.waiting, id)) buf_s(b, "<span class=\"need\" title=\"Waiting for you\">!</span>");
     else if (idset_has(&S.running, id)) buf_s(b, "<span class=\"dot busy\" title=\"Working\"></span>");
     buf_s(b, "<button class=\"del\" data-a=\"del-session\" data-v=\"");
     buf_esc(b, id);
@@ -83,6 +83,7 @@ void view_side(buf *b) {
         project_block(b, p);
     buf_s(b, "<button class=\"addproj\" data-a=\"project-new\">+ New project</button></div><div class=\"navs\">");
     nav(b, "chat", V_CHAT, "💬", "Chat");
+    nav(b, "search", V_SEARCH, "🔍", "Search");
     nav(b, "asters", V_ASTERS, "⁂", "Asters");
     nav(b, "monitor", V_MONITOR, "📈", "Monitor");
     nav(b, "settings", V_SETTINGS, "⚙", "Settings");

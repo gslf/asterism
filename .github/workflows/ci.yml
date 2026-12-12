@@ -21,7 +21,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Install the tools
-        run: pacman -Syu --noconfirm --needed gcc make clang lld liburing curl python git bubblewrap nodejs
+        run: pacman -Syu --noconfirm --needed gcc make clang lld liburing libpng libjpeg-turbo curl python git bubblewrap nodejs
       - uses: actions/checkout@v7
       - name: Build
         run: make -j4
@@ -46,6 +46,8 @@ jobs:
             mingw-w64-clang-x86_64-llvm-openmp
             mingw-w64-clang-x86_64-cmake
             mingw-w64-clang-x86_64-ninja
+            mingw-w64-clang-x86_64-libpng
+            mingw-w64-clang-x86_64-libjpeg-turbo
       - name: Build
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_C_COMPILER=clang

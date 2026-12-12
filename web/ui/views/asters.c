@@ -37,6 +37,12 @@ static void aster_card(buf *b, const jval *a, double now) {
         buf_esc(b, check);
         buf_f(b, "</code>, wakes the model %s</div>", when_text(json_str(json_get(a, "when"), "")));
     }
+    const char *until = json_str(json_get(a, "until"), "");
+    if (*until) {
+        buf_s(b, "<div class=\"ameta\">Until <code>");
+        buf_esc(b, until);
+        buf_s(b, "</code></div>");
+    }
     size_t n = strlen(prompt);
     buf_s(b, "<div class=\"aprompt\">");
     buf_escn(b, prompt, n > 280 ? 280 : n);

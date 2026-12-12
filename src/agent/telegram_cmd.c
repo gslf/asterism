@@ -37,9 +37,12 @@ static const char *HELP =
     "/project NAME – work in a project\n"
     "/mode [manual|auto|full] – what needs your OK in this session\n"
     "/stop – stop the current answer\n"
+    "/undo – undo the file changes of the latest turn that made some\n"
+    "/skill [NAME] – keep what this session did as a skill\n"
+    "/goal TEXT – a long goal, done step by step; /goal pause, resume or drop\n"
     "/status – what is running\n"
     "/asters – scheduled agents; /run ID runs one now\n\n"
-    "Files and photos you send go with your next message.";
+    "Files and photos you send go with your next message; voice notes are written out and sent.";
 
 static void say(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void say(const char *fmt, ...) {
@@ -203,6 +206,18 @@ static void cmd_asters(void) {
     asters_free(all, n);
 }
 
+// "/goal ...": the session's long goal (goal.h); you are told when it is reached or pauses
+static void cmd_goal(const char *text, const char *arg) {
+    session_info s;
+    if (!current(&s)) { say("Cannot open a session."); return; }
+    char err[256];
+    if (!run_send(s.id, text, NULL, 0, NULL, err, sizeof(err))) say("%s", err);
+    else if (!strcmp(arg, "pause")) say("Goal paused.");
+    else if (!strcmp(arg, "resume")) say("Goal resumed.");
+    else if (!strcmp(arg, "drop")) say("Goal dropped.");
+    else say("Goal set: it runs step by step.");
+}
+
 static void send_text(const char *text) {
     session_info s;
     if (!current(&s)) { say("Cannot open a session."); return; }
@@ -247,7 +262,54 @@ static void save_file(const jval *msg) {
     ev_emit(s.id, ev);
 }
 
+// A voice note, transcribed on this computer (ffmpeg, then whisper-cli): the text, or NULL after saying why not.
+static char *transcribe(const jval *msg) {
+    const jval *v = json_get(msg, "voice") ? json_get(msg, "voice") : json_get(msg, "audio");
+    const char *fid = json_str(json_get(v, "file_id"), NULL);
+    settings st;
+    settings_get(&st);
+    if (!fid) return NULL;
+    if (!st.whisper[0] || !st.whisper_model[0]) { say("Voice notes need a transcriber: set it in Settings."); return NULL; }
+    char dir[] = "/tmp/asterism-voice-XXXXXX";
+    if (!mkdtemp(dir)) return NULL;
+    char *in = tool_printf("%s/note", dir), *wav = tool_printf("%s/note.wav", dir), *text = NULL;
+    os_result r = {0};
+    char *ff[] = {"ffmpeg", "-nostdin", "-loglevel", "error", "-i", in, "-ar", "16000", "-ac", "1", "-y", wav, NULL};
+    char *wh[] = {st.whisper, "-m", st.whisper_model, "-f", wav, "-l", "auto", "-nt", "-np", NULL};
+    if (!tg_download(fid, in)) say("Could not download the voice note.");
+    else if (os_run_quiet(ff, NULL, 120, 1 << 16, NULL, &r) != 0 || r.status) say("Could not convert the voice note: is ffmpeg installed?");
+    else {
+        os_result_free(&r);
+        if (os_run_quiet(wh, NULL, 600, 1 << 20, NULL, &r) != 0 || r.status) say("The transcriber failed.");
+        else {   // its lines, joined
+            text = calloc(1, r.out_len + 1);
+            size_t k = 0;
+            for (const char *p = r.out; *p; p++) {
+                const char ch = *p == '\n' || *p == '\r' ? ' ' : *p;
+                if (ch == ' ' && (!k || text[k - 1] == ' ')) continue;
+                text[k++] = ch;
+            }
+            while (k && text[k - 1] == ' ') text[--k] = 0;
+            if (!k) { say("The voice note is silent."); free(text); text = NULL; }
+        }
+    }
+    os_result_free(&r);
+    os_rmtree(dir);
+    free(in);
+    free(wav);
+    return text;
+}
+
 void tgc_message(const jval *msg) {
+    if (json_get(msg, "voice") || json_get(msg, "audio")) {   // said, not typed: the same as a message
+        char *said = transcribe(msg);
+        if (said) {
+            say("🎤 %s", said);
+            send_text(said);
+        }
+        free(said);
+        return;
+    }
     const char *text = json_str(json_get(msg, "text"), json_str(json_get(msg, "caption"), ""));
     const bool file = json_get(msg, "document") || json_get(msg, "photo");
     if (file) save_file(msg);
@@ -270,6 +332,13 @@ void tgc_message(const jval *msg) {
     else if (!strcmp(cmd, "/project")) cmd_project(arg);
     else if (!strcmp(cmd, "/mode")) cmd_mode(arg);
     else if (!strcmp(cmd, "/stop")) say(current(&s) && run_stop(s.id) ? "Stopping." : "Nothing is running.");
+    else if (!strcmp(cmd, "/undo")) {
+        char err[200] = "there is no session";
+        if (current(&s) && run_undo(s.id, err, sizeof(err))) say("Changes undone.");
+        else say("Cannot undo: %s.", err);
+    }
+    else if (!strcmp(cmd, "/skill")) send_text(text);   // run_send turns it into the request
+    else if (!strcmp(cmd, "/goal")) cmd_goal(text, arg);
     else if (!strcmp(cmd, "/status")) cmd_status();
     else if (!strcmp(cmd, "/asters")) cmd_asters();
     else if (!strcmp(cmd, "/run")) {
@@ -280,12 +349,22 @@ void tgc_message(const jval *msg) {
 }
 
 void tgc_callback(const jval *cb) {
-    const char *data = json_str(json_get(cb, "data"), "");   // "y:<session>:<approval>" or "n:..."
+    // "y:<session>:<approval>", "a:..." (always) or "n:..."; "q:<session>:<question>:<option>"
+    const char *data = json_str(json_get(cb, "data"), "");
     char sid[32] = "", aid[32] = "";
     bool done = false;
-    if ((data[0] == 'y' || data[0] == 'n') && data[1] == ':' && sscanf(data + 2, "%31[^:]:%31s", sid, aid) == 2)
-        done = run_approve(sid, aid, data[0] == 'y');
-    tg_answer(json_str(json_get(cb, "id"), ""), done ? (data[0] == 'y' ? "Allowed" : "Denied") : "Already answered");
+    int option = -1;
+    if (!strncmp(data, "q:", 2) && sscanf(data + 2, "%31[^:]:%31[^:]:%d", sid, aid, &option) == 3) {
+        char *text = run_question_option(sid, aid, option);
+        done = text && run_answer(sid, aid, text);
+        free(text);
+        tg_answer(json_str(json_get(cb, "id"), ""), done ? "Answered" : "Already answered");
+        return;
+    }
+    if (data[0] && strchr("yan", data[0]) && data[1] == ':' && sscanf(data + 2, "%31[^:]:%31s", sid, aid) == 2)
+        done = run_approve(sid, aid, data[0] != 'n', data[0] == 'a');
+    tg_answer(json_str(json_get(cb, "id"), ""),
+              !done ? "Already answered" : data[0] == 'n' ? "Denied" : data[0] == 'a' ? "Always allowed" : "Allowed");
 }
 
 /* ---------------- the mirror ---------------- */
@@ -299,11 +378,15 @@ typedef struct {
     char lines[5][200];        // the last tool calls, for the status message
     int nlines;
     char shown[1600];          // what the status message says now
+    int reading;               // percent of the prompt the engine has read, -1 when it is not reading
 } mirror;
 
 static void status_text(mirror *m, char *out, size_t n, bool done) {
     int s = (int)(os_time() - m->started);
-    int k = snprintf(out, n, "%s · %dm %02ds", done ? "✓ Done" : "⏳ Working", s / 60, s % 60);
+    char doing[48] = "⏳ Working";
+    if (done) snprintf(doing, sizeof(doing), "✓ Done");
+    else if (m->reading >= 0) snprintf(doing, sizeof(doing), "⏳ Reading the prompt %d%%", m->reading);
+    int k = snprintf(out, n, "%s · %dm %02ds", doing, s / 60, s % 60);
     for (int i = 0; i < m->nlines && k < (int)n; i++) k += snprintf(out + k, n - (size_t)k, "\n⚙ %s", m->lines[i]);
 }
 
@@ -323,7 +406,53 @@ static void on_event(mirror *m, const char *json) {
     pthread_mutex_lock(&g_mu);
     const bool mirrored = *sid && !strcmp(sid, g_mirror);
     pthread_mutex_unlock(&g_mu);
-    if (!strcmp(type, "approval")) {
+    if (!strcmp(type, "question")) {
+        const char *qid = json_str(json_get(e, "id"), "");
+        session_info s;
+        const bool away = store_session_get(sid, &s) && s.aster[0];
+        if (json_bool(json_get(e, "pending"), false) && (mirrored || away)) {
+            for (int i = 0; i < MAX_ASKS; i++) {
+                if (m->asks[i].msg) continue;
+                ask_msg *a = &m->asks[i];
+                snprintf(a->id, sizeof(a->id), "%s", qid);
+                snprintf(a->sid, sizeof(a->sid), "%s", sid);
+                snprintf(a->summary, sizeof(a->summary), "%s", json_str(json_get(e, "text"), ""));
+                jw kb;   // one button per option, one per row
+                jw_init(&kb);
+                jw_obj(&kb);
+                jw_key(&kb, "inline_keyboard");
+                jw_arr(&kb);
+                int k = 0;
+                for (const jval *o = json_get(e, "options") ? json_get(e, "options")->child : NULL; o; o = o->next, k++) {
+                    char data[64];
+                    snprintf(data, sizeof(data), "q:%s:%s:%d", sid, qid, k);
+                    jw_arr(&kb);
+                    jw_obj(&kb);
+                    jw_kstr(&kb, "text", json_str(o, ""));
+                    jw_kstr(&kb, "callback_data", data);
+                    jw_obj_end(&kb);
+                    jw_arr_end(&kb);
+                }
+                jw_arr_end(&kb);
+                jw_obj_end(&kb);
+                char *text = tool_printf("❓ %s\n%s", s.title, a->summary);
+                a->msg = tg_send(text, k ? kb.buf : NULL);
+                free(text);
+                jw_free(&kb);
+                break;
+            }
+        } else if (!json_bool(json_get(e, "pending"), true)) {
+            for (int i = 0; i < MAX_ASKS; i++) {
+                ask_msg *a = &m->asks[i];
+                if (!a->msg || strcmp(a->id, qid) || strcmp(a->sid, sid)) continue;
+                const char *answer = json_str(json_get(e, "answer"), NULL);
+                char *text = tool_printf("❓ %s\n→ %s", a->summary, answer ? answer : "answered with a message");
+                tg_edit(a->msg, text, NULL);
+                free(text);
+                a->msg = 0;
+            }
+        }
+    } else if (!strcmp(type, "approval")) {
         const char *aid = json_str(json_get(e, "id"), "");
         session_info s;
         const bool away = store_session_get(sid, &s) && s.aster[0];   // an aster's run: nobody may be at the screen
@@ -336,7 +465,9 @@ static void on_event(mirror *m, const char *json) {
                 snprintf(a->summary, sizeof(a->summary), "%s", json_str(json_get(e, "summary"), ""));
                 char *text = tool_printf("⚠ %s wants to run:\n%s", s.title, a->summary);
                 char *kb = tool_printf("{\"inline_keyboard\":[[{\"text\":\"Allow\",\"callback_data\":\"y:%s:%s\"},"
-                                       "{\"text\":\"Deny\",\"callback_data\":\"n:%s:%s\"}]]}", sid, aid, sid, aid);
+                                       "{\"text\":\"Always\",\"callback_data\":\"a:%s:%s\"},"
+                                       "{\"text\":\"Deny\",\"callback_data\":\"n:%s:%s\"}]]}", sid, aid, sid, aid,
+                                       sid, aid);
                 a->msg = tg_send(text, kb);
                 free(text);
                 free(kb);
@@ -356,6 +487,7 @@ static void on_event(mirror *m, const char *json) {
         if (json_bool(json_get(e, "busy"), false)) {
             m->started = m->edited = os_time();
             m->nlines = 0;
+            m->reading = -1;
             m->shown[0] = 0;
             char text[64];
             status_text(m, text, sizeof(text), false);
@@ -364,10 +496,16 @@ static void on_event(mirror *m, const char *json) {
         } else {
             status_update(m, true);
             m->status = 0;
+            const bool again = run_busy(sid);   // a new message from the phone already started the next turn
             pthread_mutex_lock(&g_mu);
-            g_mirror[0] = 0;
+            if (!again) g_mirror[0] = 0;
             pthread_mutex_unlock(&g_mu);
         }
+    } else if (mirrored && !strcmp(type, "progress")) {
+        const double total = json_num(json_get(e, "total"), 0);
+        m->reading = total > 0 ? (int)(100 * json_num(json_get(e, "done"), 0) / total) : -1;
+    } else if (mirrored && (!strcmp(type, "delta") || !strcmp(type, "call"))) {
+        m->reading = -1;
     } else if (mirrored && !strcmp(type, "message")) {
         const jval *msg = json_get(e, "message");
         const jval *calls = json_get(msg, "tool_calls");

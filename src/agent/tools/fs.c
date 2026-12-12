@@ -9,6 +9,7 @@
 #include "tools.h"
 
 #define LINE_MAX_SHOWN 2000   // longer lines (minified code) are cut when shown
+#define READ_BYTES 4096       // a read without limit stops here: data files cost up to a token per 1.4 bytes
 
 static char *missing(const char *what) { return tool_printf("error: %s is missing", what); }
 
@@ -40,16 +41,16 @@ static void put(buf *b, const char *s, size_t n) {
     b->p[b->n] = 0;
 }
 
-// Lines [from, from+count) of text, numbered like "    12| text". Stops early when the output gets long;
+// Lines [from, from+count) of text, numbered like "    12| text". Stops early when the output passes max bytes;
 // *next is then the first line not shown (0 when all were shown).
-static void numbered(buf *out, const char *text, long from, long count, long *next) {
+static void numbered(buf *out, const char *text, long from, long count, size_t max, long *next) {
     long line = 1;
     *next = 0;
     for (const char *p = text; *p && line < from + count; line++) {
         const char *nl = strchr(p, '\n');
         size_t n = nl ? (size_t)(nl - p) : strlen(p);
         if (line >= from) {
-            if (out->n > TOOL_OUT_MAX) { *next = line; return; }
+            if (out->n > max) { *next = line; return; }
             char num[24];
             int k = snprintf(num, sizeof(num), "%6ld| ", line);
             put(out, num, (size_t)k);
@@ -68,27 +69,37 @@ static long count_lines(const char *t, size_t n) {
     return k;
 }
 
+static const char *DOC_NAMES[] = {"", "PDF document", "text document", "spreadsheet", "presentation"};
+
 char *tool_read_file(const tool_ctx *c, const jval *a, bool *ok) {
     const char *path = arg_str(a, "path", NULL);
     if (!path) return missing("path");
     char *abs = tool_path(c, path);
-    char *res;
-    size_t n;
-    char *text = os_is_dir(abs) ? NULL : os_read_file(abs, &n);
+    char *res = NULL, *err = NULL;
+    size_t n = 0;
+    const doc_kind doc = os_is_dir(abs) || !os_exists(abs) ? DOC_NONE : doc_kind_of(abs);
+    char *text = os_is_dir(abs) ? NULL : doc ? doc_text(c, abs, &err) : os_read_file(abs, &n);
+    if (text && doc) n = strlen(text);
     if (os_is_dir(abs)) res = tool_printf("error: %s is a folder; use list_files", abs);
+    else if (err) res = err;
     else if (!text) res = tool_printf("error: cannot read %s: %s", abs, strerror(errno));
-    else if (memchr(text, 0, n < 8192 ? n : 8192)) {
+    else if (tool_picture_kind(abs)) {
+        res = tool_printf("%s is a %s picture of %zu bytes", abs, tool_picture_kind(abs), n);
+        tool_set_picture(c, abs);
+        *ok = true;
+    } else if (memchr(text, 0, n < 8192 ? n : 8192)) {
         res = tool_printf("%s is a binary file of %zu bytes", abs, n);
         *ok = true;
     } else {
-        long from = arg_int(a, "offset", 1), count = arg_int(a, "limit", 400), total = count_lines(text, n), next;
+        long from = arg_int(a, "offset", 1), count = arg_int(a, "limit", 200), total = count_lines(text, n), next;
         if (from < 1) from = 1;
         if (count < 1) count = 1;
         buf out = {0};
-        char *head = tool_printf("%s (%ld line%s)\n", abs, total, total == 1 ? "" : "s");
+        char *head = doc ? tool_printf("%s (the text of a %s, %ld line%s)\n", abs, DOC_NAMES[doc], total, total == 1 ? "" : "s")
+                         : tool_printf("%s (%ld line%s)\n", abs, total, total == 1 ? "" : "s");
         put(&out, head, strlen(head));
         free(head);
-        numbered(&out, text, from, count, &next);
+        numbered(&out, text, from, count, json_get(a, "limit") ? TOOL_OUT_MAX : READ_BYTES, &next);
         if (!next && from + count <= total) next = from + count;
         if (next) {
             char tail[96];
@@ -126,9 +137,15 @@ char *tool_write_file(const tool_ctx *c, const jval *a, bool *ok) {
     char *abs = tool_path(c, path);
     bool existed = os_exists(abs);
     size_t n = strlen(content);
-    char *res;
+    char *res, *err = NULL;
+    const doc_kind doc = doc_kind_of(abs);
     if (os_is_dir(abs)) res = tool_printf("error: %s is a folder", abs);
-    else if (!write_text(abs, content, n)) res = tool_printf("error: cannot write %s: %s", abs, strerror(errno));
+    else if (doc && !doc_make(c, abs, content, &err)) res = err;
+    else if (doc) {
+        res = tool_printf("%s %s: a %s of %lld bytes, made from %s", existed ? "replaced" : "created", abs, DOC_NAMES[doc],
+                          os_size(abs), doc == DOC_SHEET ? "CSV" : "HTML");
+        *ok = true;
+    } else if (!write_text(abs, content, n)) res = tool_printf("error: cannot write %s: %s", abs, strerror(errno));
     else {
         const long lines = count_lines(content, n);
         res = tool_printf("%s %s: %zu bytes, %ld line%s", existed ? "replaced" : "created", abs, n, lines, lines == 1 ? "" : "s");
@@ -150,6 +167,11 @@ char *tool_edit_file(const tool_ctx *c, const jval *a, bool *ok) {
     if (!old || !*old) return missing("old_text");
     if (!new) return missing("new_text");
     char *abs = tool_path(c, path);
+    if (doc_kind_of(abs)) {
+        char *e = tool_printf("error: %s is a document: write it again with write_file", abs);
+        free(abs);
+        return e;
+    }
     size_t n;
     char *text = os_read_file(abs, &n), *res;
     size_t k = text ? occurrences(text, old) : 0;
@@ -183,7 +205,7 @@ char *tool_edit_file(const tool_ctx *c, const jval *a, bool *ok) {
             put(&show, head, strlen(head));
             free(head);
             long next, from = first_line > 3 ? first_line - 3 : 1;
-            numbered(&show, out.p, from, count_lines(new, nw) + 6, &next);
+            numbered(&show, out.p, from, count_lines(new, nw) + 6, TOOL_OUT_MAX, &next);
             res = show.p;
             *ok = true;
         }

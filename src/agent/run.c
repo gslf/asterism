@@ -5,6 +5,8 @@
 //   marked interrupted), calls not started yet are not run, and the message goes in at the next step.
 // - When the model made a plan (tools/plan.c) and stops with steps left, the harness tells it so and the turn goes
 //   on; after MAX_NOTES such notes with no progress the turn ends with an error.
+// - A call that gives the same result as the same call before is a sign of going in circles: the third time the
+//   model is told so, the LOOP_STOP-th time the turn ends with an error.
 // The request itself is built in prompt.c.
 // The live state of a turn and the event that reports each change are updated together under g_mu, and so are the
 // saved messages: run_snapshot then gives a state that matches the event stream exactly up to its number.
@@ -18,17 +20,26 @@
 #include <time.h>
 
 #include "../json.h"
+#include "allow.h"
+#include "changes.h"
+#include "diary.h"
 #include "events.h"
+#include "goal.h"
+#include "hclient.h"
 #include "model.h"
 #include "os.h"
 #include "prompt.h"
 #include "store.h"
 #include "tools/tools.h"
+#include "undo.h"
 
 #define MAX_STEPS 200          // model calls in one turn
 #define MAX_CALLS 16           // tool calls shown live per model call
 #define MAX_QUEUED 8           // messages waiting for the next step
 #define MAX_NOTES 3            // notes in a row about an unfinished plan that did not move
+#define LOOP_WARN 3            // the same call with the same result: the model is told
+#define LOOP_STOP 5            // ... and the turn ends
+#define MAX_SEEN 128           // calls remembered in a turn
 
 typedef struct { char *p; size_t n, cap; } buf;
 
@@ -54,8 +65,13 @@ typedef struct run {
     volatile int interrupt;          // the model call must end now: stopped, or the user wrote
     char *queued[MAX_QUEUED];        // the user's messages waiting for the next step (JSON objects)
     int nqueued;
+    char *events[MAX_QUEUED];        // the harness's messages about what happened meanwhile (run_tell), the same way
+    int nevents;
     int from;                        // the message that started the turn
     bool ended;                      // a new message starts a new turn now
+    uint64_t seen[MAX_SEEN];         // the calls of this turn with their results (hashes), and how often each came
+    int seen_n[MAX_SEEN], nseen;
+    bool looped;                     // a call came back LOOP_STOP times the same
     buf reasoning, content;          // the model call in progress
     live_call calls[MAX_CALLS];
     int ncalls;
@@ -65,7 +81,15 @@ typedef struct run {
     char approval_tool[64];
     const char *approval_risk;
     int approval_call;
-    int answer;                      // -1 waiting, 0 denied, 1 allowed
+    int answer;                      // -1 waiting, 0 denied, 1 allowed, 2 allowed always (in this project)
+    bool denied;                     // the user denied a call in this turn: what writes asks from now on
+    char question[16];               // pending question id (ask_user), "" when none
+    char *question_text, *question_options;   // its text, and its options as a JSON array
+    int question_call;
+    char *reply;                     // the user's answer to it, NULL while waiting
+    bool compacting;                 // the model is writing the summary of the session
+    int read_done, read_total;       // the reading of the prompt of the model call in progress (0 of 0: none told)
+    double read_secs;
     double started;
     struct run *next;
 } run;
@@ -73,17 +97,36 @@ typedef struct run {
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_cv = PTHREAD_COND_INITIALIZER;
 static run *g_runs;
+static double g_activity;   // when a turn last started or ended, or the user last typed (g_mu)
+static bool g_down;   // the server is stopping: no turn starts
 static char g_url[1024], g_key[256];
-static char *g_tools;
 
 void run_init(const char *model_url, const char *api_key) {
     snprintf(g_url, sizeof(g_url), "%s", model_url);
     while (*g_url && g_url[strlen(g_url) - 1] == '/') g_url[strlen(g_url) - 1] = 0;
     snprintf(g_key, sizeof(g_key), "%s", api_key ? api_key : "");
-    if (!g_tools) g_tools = tools_json();
+    g_activity = os_time();   // idle time counts from the start
 }
 
 const char *run_model_url(void) { return g_url; }
+const char *run_model_key(void) { return g_key; }
+
+static int g_vision = -1;   // unknown until the model's server answers
+
+bool run_vision(void) {
+    if (g_vision >= 0) return g_vision;
+    char url[1100], auth[300] = "";
+    snprintf(url, sizeof(url), "%s/models", g_url);
+    if (*g_key) snprintf(auth, sizeof(auth), "Authorization: Bearer %s\r\n", g_key);
+    hc_result res;
+    char *body = hc_fetch("GET", url, *auth ? auth : NULL, NULL, &res);
+    char err[64];
+    jval *v = body && res.status == 200 ? json_parse(body, strlen(body), err, sizeof(err)) : NULL;
+    if (v) g_vision = json_bool(json_get(json_at(json_get(v, "data"), 0), "vision"), false);
+    json_free(v);
+    free(body);
+    return g_vision > 0;
+}
 
 static run *find(const char *sid) {
     for (run *r = g_runs; r; r = r->next) if (!strcmp(r->sid, sid)) return r;
@@ -104,6 +147,32 @@ static void emit_busy(const char *sid, bool busy) {
     jw_kbool(&w, "busy", busy);
     jw_obj_end(&w);
     emit(sid, &w);
+}
+
+// the latest turn the user can undo (-1: none)
+static void emit_undo(const char *sid) {
+    jw w;
+    jw_init(&w);
+    jw_obj(&w);
+    jw_kstr(&w, "type", "undo");
+    jw_kstr(&w, "session", sid);
+    jw_kint(&w, "turn", undo_latest(sid));
+    jw_obj_end(&w);
+    emit(sid, &w);
+}
+
+// the files a turn changed, as they are now (changes.h); computed before g_mu is taken, emitted under it
+static char *changes_event(const char *sid, int turn) {
+    jw w;
+    jw_init(&w);
+    jw_obj(&w);
+    jw_kstr(&w, "type", "changes");
+    jw_kstr(&w, "session", sid);
+    jw_kint(&w, "turn", turn);
+    jw_key(&w, "files");
+    changes_turn_json(&w, sid, turn);
+    jw_obj_end(&w);
+    return w.buf;
 }
 
 static void emit_error(const char *sid, const char *text) {
@@ -156,9 +225,29 @@ static void emit_queued(run *r) {   // g_mu held: the messages waiting, all of t
     emit(r->sid, &w);
 }
 
-// The messages the user wrote meanwhile go in now, after the results of the calls before them. True when any did.
+static void emit_compacting(run *r, bool on) {
+    jw w;
+    jw_init(&w);
+    jw_obj(&w);
+    jw_kstr(&w, "type", "compacting");
+    jw_kstr(&w, "session", r->sid);
+    jw_kbool(&w, "on", on);
+    jw_obj_end(&w);
+    pthread_mutex_lock(&g_mu);
+    r->compacting = on;
+    emit(r->sid, &w);
+    pthread_mutex_unlock(&g_mu);
+}
+
+// The messages the user wrote meanwhile go in now, after the results of the calls before them (and what the harness
+// was told meanwhile, before them). True when any did.
 static bool take_queued(run *r) {
     pthread_mutex_lock(&g_mu);
+    for (int i = 0; i < r->nevents; i++) {
+        save_locked(r->sid, r->events[i], NULL);
+        free(r->events[i]);
+    }
+    r->nevents = 0;
     const bool any = r->nqueued > 0;
     for (int i = 0; i < r->nqueued; i++) {
         save_locked(r->sid, r->queued[i], NULL);
@@ -178,6 +267,13 @@ static bool waiting(run *r) {   // a message of the user waits for the next step
     return w;
 }
 
+static bool told(run *r) {   // a message of the harness (run_tell) waits for the next step
+    pthread_mutex_lock(&g_mu);
+    const bool w = r->nevents > 0;
+    pthread_mutex_unlock(&g_mu);
+    return w;
+}
+
 /* ---------------- live state and model callbacks ---------------- */
 
 static void on_text(void *ud, const char *r, size_t nr, const char *c, size_t nc) {
@@ -193,6 +289,25 @@ static void on_text(void *ud, const char *r, size_t nr, const char *c, size_t nc
     pthread_mutex_lock(&g_mu);
     if (nr) put(&x->reasoning, r, nr);
     if (nc) put(&x->content, c, nc);
+    emit(x->sid, &w);
+    pthread_mutex_unlock(&g_mu);
+}
+
+static void on_progress(void *ud, int done, int total, double secs) {
+    run *x = ud;
+    jw w;
+    jw_init(&w);
+    jw_obj(&w);
+    jw_kstr(&w, "type", "progress");
+    jw_kstr(&w, "session", x->sid);
+    jw_kint(&w, "done", done);
+    jw_kint(&w, "total", total);
+    jw_knum(&w, "secs", secs);
+    jw_obj_end(&w);
+    pthread_mutex_lock(&g_mu);
+    x->read_done = done;
+    x->read_total = total;
+    x->read_secs = secs;
     emit(x->sid, &w);
     pthread_mutex_unlock(&g_mu);
 }
@@ -233,6 +348,7 @@ static void reset_live(run *r) {
     }
     r->ncalls = 0;
     r->saved = false;
+    r->read_done = r->read_total = 0;
     pthread_mutex_unlock(&g_mu);
 }
 
@@ -258,7 +374,8 @@ static void call_state(run *r, int i, const char *state) {
 
 /* ---------------- tool calls ---------------- */
 
-// Ask the user about a call and wait for the answer. 1 allowed, 0 denied, -1 stopped or the user wrote instead.
+// Ask the user about a call and wait for the answer. 1 allowed, 2 allowed always, 0 denied, -1 stopped or the user
+// wrote instead.
 static int ask(run *r, int i, const char *name, const jval *args, tool_risk risk) {
     char *summary = tool_summary(name, args), id[16];
     const char *risk_name = risk == RISK_EXEC ? "exec" : risk == RISK_WRITE ? "write" : "read";
@@ -292,7 +409,7 @@ static int ask(run *r, int i, const char *name, const jval *args, tool_risk risk
         pthread_cond_timedwait(&g_cv, &g_mu, &dl);
     }
     const int answer = r->cancel ? -1 : r->answer;
-    const bool allowed = answer == 1;
+    const bool allowed = answer >= 1;
     r->approval[0] = 0;
     jw_init(&w);
     jw_obj(&w);
@@ -307,9 +424,70 @@ static int ask(run *r, int i, const char *name, const jval *args, tool_risk risk
     return answer;
 }
 
+#define MAX_OPTIONS 6
+
+// ask_user: show the question and wait for the answer, which is the call's result. A message the user writes
+// instead answers it too: it goes in at the next step.
+static char *question(run *r, int i, const jval *a) {
+    const char *text = json_str(json_get(a, "question"), "");
+    if (!*text) return tool_printf("error: the question is empty");
+    jw o;
+    jw_init(&o);
+    jw_arr(&o);
+    int n = 0;
+    const jval *opts = json_get(a, "options");
+    for (const jval *x = opts && opts->type == JARR ? opts->child : NULL; x && n < MAX_OPTIONS; x = x->next)
+        if (x->type == JSTR && x->len) { jw_strn(&o, x->str, x->len < 200 ? x->len : 200); n++; }
+    jw_arr_end(&o);
+    char id[16];
+    snprintf(id, sizeof(id), "q%llx", (unsigned long long)(os_time() * 1000) & 0xffffffffull);
+    jw w;
+    jw_init(&w);
+    jw_obj(&w);
+    jw_kstr(&w, "type", "question");
+    jw_kstr(&w, "session", r->sid);
+    jw_kstr(&w, "id", id);
+    jw_kint(&w, "i", i);
+    jw_kstr(&w, "text", text);
+    jw_key(&w, "options");
+    jw_raw(&w, o.buf);
+    jw_kbool(&w, "pending", true);
+    jw_obj_end(&w);
+    pthread_mutex_lock(&g_mu);
+    snprintf(r->question, sizeof(r->question), "%s", id);
+    r->question_text = strdup(text);
+    r->question_options = o.buf;
+    r->question_call = i;
+    r->reply = NULL;
+    set_state(r, i, "waiting");
+    emit(r->sid, &w);
+    while (!r->reply && !r->cancel && !r->nqueued) pthread_cond_wait(&g_cv, &g_mu);
+    char *reply = r->reply;
+    r->reply = NULL;
+    r->question[0] = 0;
+    free(r->question_text);
+    free(r->question_options);
+    r->question_text = r->question_options = NULL;
+    jw_init(&w);
+    jw_obj(&w);
+    jw_kstr(&w, "type", "question");
+    jw_kstr(&w, "session", r->sid);
+    jw_kstr(&w, "id", id);
+    jw_kbool(&w, "pending", false);
+    if (reply) jw_kstr(&w, "answer", reply);
+    jw_obj_end(&w);
+    emit(r->sid, &w);
+    pthread_mutex_unlock(&g_mu);
+    char *out = r->cancel ? tool_printf("error: stopped by the user")
+              : reply     ? tool_printf("The user answered: %s", reply)
+                          : tool_printf("The user answered with a message: it follows.");
+    free(reply);
+    return out;
+}
+
 // plan: the plan a plan call saved, or NULL
 static void tool_message(const char *sid, const char *call_id, const char *name, const char *result, bool ok,
-                         const char *plan) {
+                         const char *plan, const char *picture) {
     jw w;
     jw_init(&w);
     jw_obj(&w);
@@ -319,10 +497,41 @@ static void tool_message(const char *sid, const char *call_id, const char *name,
     jw_kstr(&w, "content", result);
     jw_kbool(&w, "ok", ok);
     if (plan) { jw_key(&w, "plan"); jw_raw(&w, plan); }
+    if (picture) { jw_key(&w, "pictures"); jw_arr(&w); jw_str(&w, picture); jw_arr_end(&w); }
     jw_kint(&w, "t", (int64_t)(os_time()));
     jw_obj_end(&w);
     save_message(sid, w.buf, NULL);
     jw_free(&w);
+}
+
+static uint64_t fnv(uint64_t h, const char *s) {
+    for (; *s; s++) h = (h ^ (unsigned char)*s) * 1099511628211ULL;
+    return (h ^ 0xff) * 1099511628211ULL;
+}
+
+// How many times this call has given this result in the turn, this one included.
+static int repeats(run *r, const char *name, const char *args, const char *result) {
+    const uint64_t h = fnv(fnv(fnv(14695981039346656037ULL, name), args), result);
+    for (int i = 0; i < r->nseen; i++)
+        if (r->seen[i] == h) return ++r->seen_n[i];
+    if (r->nseen == MAX_SEEN) return 1;
+    r->seen[r->nseen] = h;
+    r->seen_n[r->nseen++] = 1;
+    return 1;
+}
+
+// the paths a file tool is about to change, as they are, so the turn can be undone
+static void save_for_undo(run *r, const tool_ctx *ctx, const char *name, const jval *a) {
+    if (strcmp(name, "write_file") && strcmp(name, "edit_file") && strcmp(name, "move_path") && strcmp(name, "delete_path"))
+        return;
+    const char *const keys[] = {"path", "from", "to"};
+    for (int k = 0; k < 3; k++) {
+        const char *p = json_str(json_get(a, keys[k]), NULL);
+        if (!p || !*p) continue;
+        char *abs = tool_path(ctx, p);
+        if (!tool_secret(abs)) undo_save(r->sid, r->from, abs);
+        free(abs);
+    }
 }
 
 static void do_call(run *r, const tool_ctx *ctx, const jval *call, int i) {
@@ -331,29 +540,51 @@ static void do_call(run *r, const tool_ctx *ctx, const jval *call, int i) {
     char err[96];
     jval *a = json_parse(args, strlen(args), err, sizeof(err));
     const tool *t = tool_find(name);
-    char *result = NULL, *plan = NULL;
+    char *result = NULL, *plan = NULL, *picture = NULL;
     bool ok = false;
     if (!t) result = tool_printf("error: there is no tool called %s", name);
     else if (!a || a->type != JOBJ) result = tool_printf("error: the arguments are not a JSON object (%s)", err);
-    else {
+    else if (!strcmp(name, "ask_user")) {
+        result = question(r, i, a);
+        ok = !r->cancel;
+    } else {
         session_info s;
         if (!store_session_get(r->sid, &s)) snprintf(s.mode, sizeof(s.mode), "manual");   // the mode may change mid-turn
         const tool_risk risk = tool_risk_of(t, ctx, a);
-        const int answer = tool_needs_ok(s.mode, risk) ? ask(r, i, name, a, risk) : 1;
+        // after a denial, nothing that writes runs unasked in this turn: the model must not reach the same end another way
+        const bool needs = (tool_needs_ok(s.mode, risk) || (r->denied && risk >= RISK_WRITE && strcmp(s.mode, "full"))) &&
+                           !allow_has(s.project, name, a, risk);
+        const int answer = needs ? ask(r, i, name, a, risk) : 1;
+        if (answer == 2 && allow_add(s.project, name, a, risk)) ev_changed("projects");
+        if (!answer) r->denied = true;
         if (r->cancel) result = tool_printf("error: stopped by the user");
         else if (answer < 0) result = tool_printf("error: not run: the user wrote a message instead of answering");
         else if (!answer) result = tool_printf("error: the user did not allow this call");
         else {
             call_state(r, i, "running");
-            result = tool_run(name, args, ctx, &ok);
+            save_for_undo(r, ctx, name, a);
+            tool_ctx c = *ctx;
+            c.picture = &picture;
+            result = tool_run(name, args, &c, &ok);
             if (ok && !strcmp(name, "plan")) plan = plan_json(a, err, sizeof(err));
         }
     }
     json_free(a);
+    if (result && t) {
+        const int n = repeats(r, name, args, result);
+        if (n == LOOP_WARN) {
+            char *more = tool_printf("%s\n[Note from the harness: this call gave this same result %d times in this turn. "
+                                     "Do not repeat it: try another way, or stop and tell the user what blocks you.]",
+                                     result, n);
+            free(result);
+            result = more;
+        } else if (n >= LOOP_STOP) r->looped = true;
+    }
     call_state(r, i, "done");
-    tool_message(r->sid, id, name, result ? result : "", ok, plan);
+    tool_message(r->sid, id, name, result ? result : "", ok, plan, picture);
     free(result);
     free(plan);
+    free(picture);
 }
 
 /* ---------------- the turn ---------------- */
@@ -361,12 +592,21 @@ static void do_call(run *r, const tool_ctx *ctx, const jval *call, int i) {
 // The turn ends, unless the user wrote meanwhile (force: it ends anyway, and their messages are saved for the next
 // turn). From here a new message starts a new turn. False when the turn goes on.
 static bool end_turn(run *r, bool force) {
+    char *changed = r->ended ? NULL : changes_event(r->sid, r->from);
     pthread_mutex_lock(&g_mu);
-    if (r->ended || (!force && r->nqueued && !r->cancel)) {
+    if (r->ended || (!force && (r->nqueued || r->nevents) && !r->cancel)) {
         const bool ended = r->ended;
         pthread_mutex_unlock(&g_mu);
+        free(changed);
         return ended;
     }
+    ev_emit(r->sid, changed);
+    free(changed);
+    for (int i = 0; i < r->nevents; i++) {
+        save_locked(r->sid, r->events[i], NULL);
+        free(r->events[i]);
+    }
+    r->nevents = 0;
     for (int i = 0; i < r->nqueued; i++) {
         save_locked(r->sid, r->queued[i], NULL);
         free(r->queued[i]);
@@ -375,6 +615,8 @@ static bool end_turn(run *r, bool force) {
     for (run **p = &g_runs; *p; p = &(*p)->next)
         if (*p == r) { *p = r->next; break; }
     r->ended = true;
+    g_activity = os_time();
+    emit_undo(r->sid);
     emit_busy(r->sid, false);
     pthread_cond_broadcast(&g_cv);
     pthread_mutex_unlock(&g_mu);
@@ -390,6 +632,17 @@ static void finish(run *r) {
     free(r);
 }
 
+static void stats_json(jw *w, const model_reply *rep) {
+    jw_key(w, "stats");
+    jw_obj(w);
+    jw_kint(w, "prompt", rep->prompt_tokens);
+    jw_kint(w, "cached", rep->cached_tokens);
+    jw_kint(w, "generated", rep->gen_tokens);
+    jw_knum(w, "tps", rep->gen_tps);
+    jw_knum(w, "ttft", rep->ttft);
+    jw_obj_end(w);
+}
+
 // cut: the user wrote, so the reply stopped where it was
 static void save_reply(run *r, const model_reply *rep, bool with_calls, bool cut) {
     jw w;
@@ -400,14 +653,7 @@ static void save_reply(run *r, const model_reply *rep, bool with_calls, bool cut
     if (rep->reasoning[0]) jw_kstr(&w, "reasoning_content", rep->reasoning);
     if (with_calls) { jw_key(&w, "tool_calls"); jw_raw(&w, rep->tool_calls); }
     jw_kint(&w, "t", (int64_t)(os_time()));
-    jw_key(&w, "stats");
-    jw_obj(&w);
-    jw_kint(&w, "prompt", rep->prompt_tokens);
-    jw_kint(&w, "cached", rep->cached_tokens);
-    jw_kint(&w, "generated", rep->gen_tokens);
-    jw_knum(&w, "tps", rep->gen_tps);
-    jw_knum(&w, "ttft", rep->ttft);
-    jw_obj_end(&w);
+    stats_json(&w, rep);
     if (cut) jw_kbool(&w, "interrupted", true);
     else if (rep->err[0]) jw_kstr(&w, "error", rep->err);
     jw_obj_end(&w);
@@ -415,11 +661,128 @@ static void save_reply(run *r, const model_reply *rep, bool with_calls, bool cut
     jw_free(&w);
 }
 
+static void no_call(void *ud, int i, const char *id, const char *name, const char *args) {
+    (void)ud, (void)i, (void)id, (void)name, (void)args;
+}
+
+static bool blank(const char *s) {
+    while (*s == ' ' || *s == '\n') s++;
+    return !*s;
+}
+
+// The summary call came back as tool calls: after the request, its reply and a "no" to each call, as messages
+// (JSON array), so that asking again reads only these few tokens more.
+static jval *refused_calls(const char *ask, const model_reply *rep) {
+    char err[64];
+    jval *calls = json_parse(rep->tool_calls, strlen(rep->tool_calls), err, sizeof(err));
+    jw w;
+    jw_init(&w);
+    jw_arr(&w);
+    jw_obj(&w);
+    jw_kstr(&w, "role", "user");
+    jw_kstr(&w, "content", ask);
+    jw_obj_end(&w);
+    jw_obj(&w);
+    jw_kstr(&w, "role", "assistant");
+    jw_kstr(&w, "content", rep->content);
+    if (rep->reasoning[0]) jw_kstr(&w, "reasoning_content", rep->reasoning);
+    jw_key(&w, "tool_calls");
+    jw_raw(&w, rep->tool_calls);
+    jw_obj_end(&w);
+    for (const jval *c = calls ? calls->child : NULL; c; c = c->next) {
+        jw_obj(&w);
+        jw_kstr(&w, "role", "tool");
+        jw_kstr(&w, "tool_call_id", json_str(json_get(c, "id"), ""));
+        jw_kstr(&w, "content", "error: no tools now. Write the summary as text, under the headings, now.");
+        jw_obj_end(&w);
+    }
+    jw_arr_end(&w);
+    json_free(calls);
+    jval *v = json_parse(w.buf, strlen(w.buf), err, sizeof(err));
+    jw_free(&w);
+    return v;
+}
+
+// The session no longer fits the context. The model writes a summary at the end of the prompt the engine has
+// already read, so it reads almost nothing new; the summary, with what the harness knows exactly, and the newest
+// messages replace the rest. A message of the user does not stop it: it goes in after. A summary that comes as tool
+// calls is asked for again; when the model writes none, the summary of the compaction before stands in for it.
+static void compact(run *r, const char *system, const char *context, const char *tools, const jval *msgs,
+                    const char *effort, int ctx) {
+    char *ask = prompt_compact_ask(ctx);
+    char *req = prompt_request(system, context, msgs, effort, tools, ask, prompt_summary_tokens(ctx), run_vision());
+    reset_live(r);
+    emit_compacting(r, true);
+    const model_cb cb = {.on_text = on_text, .on_call = no_call, .on_progress = on_progress, .ud = r, .cancel = &r->cancel};
+    model_reply rep;
+    model_chat(g_url, g_key, req, &cb, &rep);
+    free(req);
+    if (!r->cancel && !rep.err[0] && blank(rep.content) && rep.tool_calls) {
+        jval *more = refused_calls(ask, &rep), *all = (jval *)msgs;   // put after the messages for this request only
+        jval **end = &all->child;
+        while (*end) end = &(*end)->next;
+        if (more) { *end = more->child; all->len += more->len; }
+        req = prompt_request(system, context, msgs, effort, tools, NULL, prompt_summary_tokens(ctx), run_vision());
+        if (more) { *end = NULL; all->len -= more->len; }
+        json_free(more);
+        model_reply_free(&rep);
+        reset_live(r);
+        model_chat(g_url, g_key, req, &cb, &rep);
+        free(req);
+    }
+    free(ask);
+    if (!r->cancel) {
+        const int kept = prompt_tail(msgs, ctx);
+        const char *summary = !rep.err[0] && !blank(rep.content) ? rep.content : prompt_last_summary(msgs);
+        char *ledger = prompt_ledger(r->sid, msgs, kept, summary, ctx);
+        jw w;
+        jw_init(&w);
+        jw_obj(&w);
+        jw_kstr(&w, "role", "user");
+        jw_kstr(&w, "content", ledger);
+        jw_kbool(&w, "compact", true);
+        jw_kint(&w, "kept", kept);
+        if (*summary) jw_kstr(&w, "summary", summary);
+        jw_kint(&w, "t", (int64_t)(os_time()));
+        stats_json(&w, &rep);
+        jw_obj_end(&w);
+        save_message(r->sid, w.buf, r);
+        jw_free(&w);
+        free(ledger);
+    }
+    emit_compacting(r, false);
+    model_reply_free(&rep);
+}
+
+// The session's context as the model saw it since the conversation's last compaction: it opens the prompt, so it
+// stays the same while the conversation grows (a new diary entry or memory note would make the engine read the
+// whole conversation again). It is made again after a compaction, which starts the prompt over anyway.
+char *run_context(const session_info *s, const project *p, const char *workdir, const char *files, const jval *msgs) {
+    int at = -1, k = 0;
+    for (const jval *m = msgs->child; m; m = m->next, k++)
+        if (json_bool(json_get(m, "compact"), false)) at = k;
+    char head[24];
+    snprintf(head, sizeof(head), "%d\n", at);
+    char *path = store_context_file(s->id);
+    char *saved = os_read_file(path, NULL), *c;
+    if (saved && !strncmp(saved, head, strlen(head))) c = strdup(saved + strlen(head));
+    else {
+        c = prompt_context(s, p, workdir, files);
+        char *all = tool_printf("%s%s", head, c);
+        os_write_file(path, all, strlen(all));
+        free(all);
+    }
+    free(saved);
+    free(path);
+    return c;
+}
+
 static void *turn(void *arg) {
     run *r = arg;
     session_info s;
     project p;
-    char *wd = NULL, *workdir = NULL, *files = NULL, *system = NULL, *context = NULL;
+    char *wd = NULL, *workdir = NULL, *files = NULL, *system = NULL, *context = NULL, *tools = tools_json();
+    bool stopped = true;   // the turn did not end well: stopped, failed, or cut short
     if (!store_session_get(r->sid, &s) || !store_project_get(s.project, &p)) { emit_error(r->sid, "the session or its project is gone"); goto out; }
     wd = store_workdir(&s);
     char *fd = store_files_dir(r->sid);
@@ -434,9 +797,12 @@ static void *turn(void *arg) {
         goto out;
     }
     system = prompt_system();
-    context = prompt_context(&s, &p, workdir, files);
+    jval *first = store_messages(r->sid);
+    context = run_context(&s, &p, workdir, files, first);
+    json_free(first);
     const tool_ctx ctx = {.workdir = workdir, .files_dir = files, .session = r->sid, .project = s.project, .cancel = &r->cancel};
-    const model_cb cb = {.on_text = on_text, .on_call = on_call, .ud = r, .cancel = &r->interrupt};
+    const model_cb cb = {.on_text = on_text, .on_call = on_call, .on_progress = on_progress, .ud = r, .cancel = &r->interrupt};
+    size_t fixed = strlen(system) + strlen(context) + strlen(tools);
     settings st;
     int step = 0, notes = 0, plan_at = -1;
     for (; step < MAX_STEPS && !r->cancel; step++) {
@@ -444,6 +810,15 @@ static void *turn(void *arg) {
         settings_get(&st);
         if (!store_session_get(r->sid, &s)) break;
         jval *msgs = store_messages(r->sid);
+        if (prompt_full(msgs, fixed, st.context)) {
+            compact(r, system, context, tools, msgs, s.effort, st.context);
+            json_free(msgs);
+            if (r->cancel) break;
+            msgs = store_messages(r->sid);
+            free(context);
+            context = run_context(&s, &p, workdir, files, msgs);
+            fixed = strlen(system) + strlen(context) + strlen(tools);
+        }
         int at;
         const jval *plan = plan_latest(msgs, r->from, &at);
         char *note = plan ? plan_note(plan) : NULL;   // what to say if the model stops now
@@ -453,7 +828,7 @@ static void *turn(void *arg) {
         }
         char *left = note ? tool_printf("the plan was left unfinished: %d of %d steps not done", plan_left(plan, NULL),
                                         (int)plan->len) : NULL;
-        char *req = prompt_request(system, context, msgs, s.effort, st.context, g_tools);
+        char *req = prompt_request(system, context, msgs, s.effort, tools, NULL, 0, run_vision());
         json_free(msgs);
         reset_live(r);
         model_reply rep;
@@ -474,13 +849,20 @@ static void *turn(void *arg) {
                 const char *skip = r->cancel ? "error: stopped by the user"
                                  : waiting(r) ? "error: not run: the user wrote a new message first" : NULL;
                 if (skip) tool_message(r->sid, json_str(json_get(c, "id"), ""), json_str(json_path(c, "function.name"), ""),
-                                       skip, false, NULL);
+                                       skip, false, NULL, NULL);
                 else do_call(r, &ctx, c, i);
             }
             json_free(arr);
         }
         model_reply_free(&rep);
-        bool go_on = calls || cut || (!failed && !r->cancel && waiting(r));
+        if (r->looped) {
+            char e[96];
+            snprintf(e, sizeof(e), "stopped: the same call gave the same result %d times", LOOP_STOP);
+            emit_error(r->sid, e);
+            end_turn(r, true);
+            break;
+        }
+        bool go_on = calls || cut || (!failed && !r->cancel && (waiting(r) || told(r)));
         if (!go_on && note && !failed && !r->cancel) {
             if (notes < MAX_NOTES) {
                 jw w;
@@ -499,12 +881,20 @@ static void *turn(void *arg) {
         }
         free(note);
         free(left);
-        if (!go_on && end_turn(r, failed || r->cancel)) break;
+        if (!go_on && end_turn(r, failed || r->cancel)) {
+            stopped = failed || r->cancel;
+            break;
+        }
     }
     if (step == MAX_STEPS) {
         char e[64];
         snprintf(e, sizeof(e), "stopped after %d model calls in one turn", MAX_STEPS);
         emit_error(r->sid, e);
+    }
+    if (strcmp(p.id, CHAT_PROJECT)) {   // the project's diary: what this turn did
+        jval *msgs = store_messages(r->sid);
+        diary_turn(p.id, s.title, msgs, r->from);
+        json_free(msgs);
     }
 out:
     free(wd);
@@ -512,7 +902,15 @@ out:
     free(files);
     free(system);
     free(context);
+    free(tools);
+    char sid[sizeof(r->sid)];
+    memcpy(sid, r->sid, sizeof(sid));
+    const int from = r->from;
     finish(r);
+    pthread_mutex_lock(&g_mu);
+    const bool down = g_down;
+    pthread_mutex_unlock(&g_mu);
+    if (!down) goal_turn_ended(sid, from, stopped);   // a long goal goes on with its next step
     return NULL;
 }
 
@@ -547,6 +945,19 @@ static char *user_message(const char *sid, const char *text, const char *const *
         jw_arr(&w);
         for (int i = 0; i < nfiles; i++) jw_str(&w, files[i]);
         jw_arr_end(&w);
+        char *dir = store_files_dir(sid);
+        bool any = false;
+        for (int i = 0; i < nfiles; i++) {   // the attached pictures, for the model to see
+            char *path = tool_printf("%s/%s", dir, files[i]);
+            if (tool_picture_kind(path)) {
+                if (!any) { jw_key(&w, "pictures"); jw_arr(&w); }
+                any = true;
+                jw_str(&w, path);
+            }
+            free(path);
+        }
+        if (any) jw_arr_end(&w);
+        free(dir);
     }
     if (steer) jw_kbool(&w, "steer", true);
     jw_obj_end(&w);
@@ -554,11 +965,72 @@ static char *user_message(const char *sid, const char *text, const char *const *
     return w.buf;
 }
 
+// "/skill NAME": the user asks to keep what was done in this session as a skill
+static const char *expand(const char *text, char *out, size_t n) {
+    if (strncmp(text, "/skill", 6) || (text[6] && text[6] != ' ')) return text;
+    const char *name = text + 6;
+    while (*name == ' ') name++;
+    snprintf(out, n,
+             "Make a skill from what was done in this session, so it can be done again: call the skill tool with action "
+             "create, the name %s, a one-line description of when to use it, and the steps as instructions, with the "
+             "commands and files that worked and the mistakes to avoid.",
+             *name ? name : "of your choice (short, lowercase words joined by -)");
+    return out;
+}
+
+// A turn for the session, starting with msg, which is saved now (g_mu held).
+static run *new_run(const char *sid, const char *msg) {
+    g_activity = os_time();
+    run *r = calloc(1, sizeof(run));
+    snprintf(r->sid, sizeof(r->sid), "%s", sid);
+    r->started = os_time();
+    r->next = g_runs;
+    g_runs = r;
+    r->from = save_locked(sid, msg, NULL);
+    return r;
+}
+
+static bool launch(run *r, char *err, size_t errlen) {
+    emit_busy(r->sid, true);
+    pthread_t t;
+    pthread_attr_t at;
+    pthread_attr_init(&at);
+    pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+    pthread_attr_setstacksize(&at, 4 << 20);
+    const bool ok = pthread_create(&t, &at, turn, r) == 0;
+    pthread_attr_destroy(&at);
+    if (!ok) {
+        finish(r);
+        snprintf(err, errlen, "cannot start a thread");
+    }
+    return ok;
+}
+
+// The session was given something to do: it goes first in the list, and a new one is named by the first words.
+static void touch_session(session_info *s, const char *text) {
+    if (!strcmp(s->title, "New session") && *text) {
+        size_t n = strcspn(text, "\n");
+        if (n > 60) n = 60;
+        while (n < strlen(text) && n > 0 && ((unsigned char)text[n] & 0xC0) == 0x80) n--;   // a whole character
+        snprintf(s->title, sizeof(s->title), "%.*s%s", (int)n, text, strlen(text) > n ? "…" : "");
+    }
+    store_session_put(s);
+    ev_changed("sessions");
+}
+
 bool run_send(const char *sid, const char *text, const char *const *files, int nfiles, bool *queued, char *err,
               size_t errlen) {
+    char expanded[600];
+    if (text) text = expand(text, expanded, sizeof(expanded));
     session_info s;
     if (queued) *queued = false;
     if (!store_session_get(sid, &s)) { snprintf(err, errlen, "there is no session %s", sid ? sid : ""); return false; }
+    if (text && !nfiles && !strncmp(text, "/goal", 5) && (!text[5] || text[5] == ' ' || text[5] == '\n')) {
+        const char *g = text + 5 + strspn(text + 5, " \n");
+        if (!goal_command(sid, g, err, errlen)) return false;
+        if (strcmp(g, "pause") && strcmp(g, "resume") && strcmp(g, "drop")) touch_session(&s, g);
+        return true;
+    }
     if (!text || (!*text && !nfiles)) { snprintf(err, errlen, "the message is empty"); return false; }
     pthread_mutex_lock(&g_mu);
     run *r = find(sid);
@@ -572,42 +1044,274 @@ bool run_send(const char *sid, const char *text, const char *const *files, int n
         }
         r->queued[r->nqueued++] = user_message(sid, text, files, nfiles, true);
         r->interrupt = 1;
+        g_activity = os_time();
         emit_queued(r);
         pthread_cond_broadcast(&g_cv);   // an approval waiting for the user ends
         pthread_mutex_unlock(&g_mu);
         if (queued) *queued = true;
         return true;
     }
-    r = calloc(1, sizeof(run));
-    snprintf(r->sid, sizeof(r->sid), "%s", sid);
-    r->started = os_time();
-    r->next = g_runs;
-    g_runs = r;
     char *msg = user_message(sid, text, files, nfiles, false);
-    r->from = save_locked(sid, msg, NULL);
+    r = new_run(sid, msg);
     pthread_mutex_unlock(&g_mu);
     free(msg);
-    if (!strcmp(s.title, "New session") && *text) {   // the first words name the session
-        size_t n = strcspn(text, "\n");
-        if (n > 60) n = 60;
-        snprintf(s.title, sizeof(s.title), "%.*s%s", (int)n, text, strlen(text) > n ? "…" : "");
+    touch_session(&s, text);
+    return launch(r, err, errlen);
+}
+
+/* ---------------- a message read while it is typed ---------------- */
+
+typedef struct {
+    char sid[64];
+    char *text;
+    char *files[32];
+    int nfiles;
+} draft;
+
+static bool g_drafting;   // one read at a time (g_mu)
+
+bool run_any(void) {
+    pthread_mutex_lock(&g_mu);
+    const bool any = g_runs || g_drafting;
+    pthread_mutex_unlock(&g_mu);
+    return any;
+}
+
+double run_last_activity(void) {
+    pthread_mutex_lock(&g_mu);
+    const double t = g_activity;
+    pthread_mutex_unlock(&g_mu);
+    return t;
+}
+
+static void *draft_read(void *arg) {
+    draft *d = arg;
+    session_info s;
+    project p;
+    if (store_session_get(d->sid, &s) && store_project_get(s.project, &p)) {
+        char *wd = store_workdir(&s), *fd = store_files_dir(d->sid);
+        char *workdir = os_abspath(wd, NULL), *files = os_abspath(fd, NULL);
+        jval *msgs = store_messages(d->sid);
+        char *system = prompt_system(), *context = run_context(&s, &p, workdir, files, msgs), *tools = tools_json();
+        settings st;
+        settings_get(&st);
+        // a conversation about to be compacted starts otherwise: nothing to read ahead
+        if (!prompt_full(msgs, strlen(system) + strlen(context) + strlen(tools), st.context)) {
+            char *msg = user_message(d->sid, d->text, (const char *const *)d->files, d->nfiles, false);
+            char perr[64];
+            jval *m = json_parse(msg, strlen(msg), perr, sizeof(perr));
+            free(msg);
+            jval **last = &msgs->child;
+            while (*last) last = &(*last)->next;
+            *last = m;
+            msgs->len++;
+            char *req = prompt_request(system, context, msgs, s.effort, tools, NULL, 0, run_vision());
+            char url[1100], auth[300] = "";
+            snprintf(url, sizeof(url), "%s/read_ahead", g_url);
+            if (*g_key) snprintf(auth, sizeof(auth), "Authorization: Bearer %s\r\n", g_key);
+            hc_result res;
+            free(hc_fetch("POST", url, auth, req, &res));   // only the local engine knows it; others say 404
+            free(req);
+        }
+        json_free(msgs);
+        free(system);
+        free(context);
+        free(tools);
+        free(workdir);
+        free(files);
+        free(wd);
+        free(fd);
     }
-    store_session_put(&s);
-    ev_changed("sessions");
-    emit_busy(sid, true);
+    free(d->text);
+    for (int i = 0; i < d->nfiles; i++) free(d->files[i]);
+    free(d);
+    pthread_mutex_lock(&g_mu);
+    g_drafting = false;
+    pthread_mutex_unlock(&g_mu);
+    return NULL;
+}
+
+bool run_draft(const char *sid, const char *text, const char *const *files, int nfiles) {
+    session_info s;
+    if (!store_session_get(sid, &s) || (!*text && !nfiles)) return false;
+    pthread_mutex_lock(&g_mu);
+    const bool go = !g_down && !g_runs && !g_drafting;   // a turn anywhere keeps the engine busy
+    if (go) g_drafting = true;
+    g_activity = os_time();
+    pthread_mutex_unlock(&g_mu);
+    if (!go) return false;
+    draft *d = calloc(1, sizeof(draft));
+    snprintf(d->sid, sizeof(d->sid), "%s", sid);
+    d->text = strdup(text);
+    for (int i = 0; i < nfiles && i < 32; i++) d->files[d->nfiles++] = strdup(files[i]);
     pthread_t t;
     pthread_attr_t at;
     pthread_attr_init(&at);
     pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
-    pthread_attr_setstacksize(&at, 4 << 20);
-    if (pthread_create(&t, &at, turn, r) != 0) {
-        finish(r);
-        snprintf(err, errlen, "cannot start a thread");
-        pthread_attr_destroy(&at);
+    const bool ok = pthread_create(&t, &at, draft_read, d) == 0;
+    pthread_attr_destroy(&at);
+    if (!ok) {
+        free(d->text);
+        for (int i = 0; i < d->nfiles; i++) free(d->files[i]);
+        free(d);
+        pthread_mutex_lock(&g_mu);
+        g_drafting = false;
+        pthread_mutex_unlock(&g_mu);
+    }
+    return ok;
+}
+
+// A message from the harness about something that happened (a background command ended): role user, "event": true,
+// its "title" for the screen.
+static char *event_message(const char *title, const char *text, bool steer) {
+    jw w;
+    jw_init(&w);
+    jw_obj(&w);
+    jw_kstr(&w, "role", "user");
+    jw_kstr(&w, "content", text);
+    jw_kbool(&w, "event", true);
+    jw_kstr(&w, "title", title);
+    jw_kint(&w, "t", (int64_t)(os_time()));
+    if (steer) jw_kbool(&w, "steer", true);
+    jw_obj_end(&w);
+    return w.buf;
+}
+
+bool run_start(const char *sid, char *(*make)(const char *sid, int at, void *ud), void *ud, char *err, size_t errlen) {
+    pthread_mutex_lock(&g_mu);
+    if (g_down || find(sid)) {
+        pthread_mutex_unlock(&g_mu);
+        snprintf(err, errlen, "%s", g_down ? "the server is stopping" : "the session is busy");
         return false;
     }
-    pthread_attr_destroy(&at);
-    return true;
+    jval *msgs = store_messages(sid);
+    char *msg = make(sid, (int)msgs->len, ud);
+    json_free(msgs);
+    run *r = new_run(sid, msg);
+    pthread_mutex_unlock(&g_mu);
+    free(msg);
+    return launch(r, err, errlen);
+}
+
+bool run_tell(const char *sid, const char *title, const char *text) {
+    session_info s;
+    if (!store_session_get(sid, &s)) return false;
+    pthread_mutex_lock(&g_mu);
+    run *r = find(sid);
+    if (r) {   // at the turn's next step; it does not cut the model's reply, nor answer what waits for the user
+        const bool room = r->nevents < MAX_QUEUED;
+        if (room) r->events[r->nevents++] = event_message(title, text, true);
+        pthread_mutex_unlock(&g_mu);
+        return room;
+    }
+    char *msg = event_message(title, text, false);
+    r = new_run(sid, msg);
+    pthread_mutex_unlock(&g_mu);
+    free(msg);
+    char err[64];
+    return launch(r, err, sizeof(err));
+}
+
+// message `at` of msgs is one the user wrote to start a turn
+static bool user_turn_at(const jval *msgs, int at) {
+    const jval *m = at >= 0 ? json_at(msgs, (size_t)at) : NULL;
+    return m && !strcmp(json_str(json_get(m, "role"), ""), "user") && !json_bool(json_get(m, "compact"), false) &&
+           !json_bool(json_get(m, "event"), false) && !json_bool(json_get(m, "steer"), false) &&
+           !json_bool(json_get(m, "note"), false) && !json_bool(json_get(m, "undo"), false);
+}
+
+static void emit_rewound(const char *sid, int at) {
+    jw w;
+    jw_init(&w);
+    jw_obj(&w);
+    jw_kstr(&w, "type", "rewound");
+    jw_kstr(&w, "session", sid);
+    jw_kint(&w, "at", at);
+    jw_obj_end(&w);
+    emit(sid, &w);
+}
+
+bool run_edit(const char *sid, int at, const char *text, const char *const *files, int nfiles, char *err, size_t errlen) {
+    session_info s;
+    if (!store_session_get(sid, &s)) { snprintf(err, errlen, "there is no session %s", sid); return false; }
+    if (!*text && !nfiles) { snprintf(err, errlen, "the message is empty"); return false; }
+    pthread_mutex_lock(&g_mu);
+    jval *msgs = store_messages(sid);
+    const char *no = g_down ? "the server is stopping" : find(sid) ? "the session is busy: stop it first"
+                   : !user_turn_at(msgs, at) ? "that is not a message of yours" : NULL;
+    json_free(msgs);
+    if (no) {
+        pthread_mutex_unlock(&g_mu);
+        snprintf(err, errlen, "%s", no);
+        return false;
+    }
+    store_truncate(sid, at);
+    undo_forget_from(sid, at);
+    emit_rewound(sid, at);
+    emit_undo(sid);
+    char *msg = user_message(sid, text, files, nfiles, false);
+    run *r = new_run(sid, msg);
+    pthread_mutex_unlock(&g_mu);
+    free(msg);
+    touch_session(&s, "");
+    return launch(r, err, errlen);
+}
+
+char *run_branch(const char *sid, int at, char *err, size_t errlen) {
+    jval *msgs = store_messages(sid);
+    const jval *m = user_turn_at(msgs, at) ? json_at(msgs, (size_t)at) : NULL;
+    char *out = NULL;
+    session_info b;
+    if (!m) snprintf(err, errlen, "that is not a message of yours");
+    else if (!store_branch(sid, at, &b)) snprintf(err, errlen, "cannot make the branch");
+    else {
+        jw w;
+        jw_init(&w);
+        jw_obj(&w);
+        const char *text = json_str(json_get(m, "content"), ""), *note = json_get(m, "files") ? strstr(text, "[Attached, in ") : NULL;
+        size_t n = note ? (size_t)(note - text) : strlen(text);
+        while (n && (text[n - 1] == '\n' || text[n - 1] == ' ')) n--;   // the files stay in the folder; the text alone
+        jw_kstr(&w, "id", b.id);
+        jw_key(&w, "text");
+        jw_strn(&w, text, n);
+        jw_obj_end(&w);
+        out = w.buf;
+        ev_changed("sessions");
+    }
+    json_free(msgs);
+    return out;
+}
+
+bool run_undo(const char *sid, char *err, size_t errlen) {
+    const int latest = undo_latest(sid);
+    pthread_mutex_lock(&g_mu);   // no turn starts meanwhile
+    bool ok = !find(sid);
+    if (!ok) snprintf(err, errlen, "the session is busy: stop it first");
+    int turn;
+    char *what = ok ? undo_last(sid, &turn, err, errlen) : NULL;
+    if (what) {
+        char *text = tool_printf("[The user undid the file changes of the turn that started at message %d: %s.]", turn, what);
+        jw w;
+        jw_init(&w);
+        jw_obj(&w);
+        jw_kstr(&w, "role", "user");
+        jw_kstr(&w, "content", text);
+        jw_kbool(&w, "undo", true);
+        jw_kint(&w, "t", (int64_t)(os_time()));
+        jw_obj_end(&w);
+        save_locked(sid, w.buf, NULL);
+        jw_free(&w);
+        free(text);
+        free(what);
+        emit_undo(sid);
+    } else ok = false;
+    pthread_mutex_unlock(&g_mu);
+    if (ok) {   // that turn's changes are gone
+        char *changed = changes_event(sid, latest);
+        ev_emit(sid, changed);
+        free(changed);
+    }
+    return ok;
 }
 
 bool run_busy(const char *sid) {
@@ -626,11 +1330,36 @@ bool run_stop(const char *sid) {
     return r != NULL;
 }
 
-bool run_approve(const char *sid, const char *id, bool allow) {
+bool run_answer(const char *sid, const char *id, const char *text) {
+    pthread_mutex_lock(&g_mu);
+    run *r = find(sid);
+    const bool ok = r && r->question[0] && !strcmp(r->question, id) && !r->reply && text && *text;
+    if (ok) r->reply = strdup(text);
+    pthread_cond_broadcast(&g_cv);
+    pthread_mutex_unlock(&g_mu);
+    return ok;
+}
+
+char *run_question_option(const char *sid, const char *id, int n) {
+    pthread_mutex_lock(&g_mu);
+    run *r = find(sid);
+    char *out = NULL;
+    if (r && r->question[0] && !strcmp(r->question, id)) {
+        char err[64];
+        jval *o = json_parse(r->question_options, strlen(r->question_options), err, sizeof(err));
+        const char *t = json_str(json_at(o, (size_t)(n < 0 ? 0 : n)), NULL);
+        if (t && n >= 0) out = strdup(t);
+        json_free(o);
+    }
+    pthread_mutex_unlock(&g_mu);
+    return out;
+}
+
+bool run_approve(const char *sid, const char *id, bool allow, bool always) {
     pthread_mutex_lock(&g_mu);
     run *r = find(sid);
     bool ok = r && r->approval[0] && !strcmp(r->approval, id) && r->answer < 0;
-    if (ok) r->answer = allow ? 1 : 0;
+    if (ok) r->answer = allow ? (always ? 2 : 1) : 0;
     pthread_cond_broadcast(&g_cv);
     pthread_mutex_unlock(&g_mu);
     return ok;
@@ -650,6 +1379,15 @@ char *run_snapshot(const char *sid, uint64_t *seq, char **messages) {
         jw_kstr(&w, "reasoning", r->reasoning.p ? r->reasoning.p : "");
         jw_kstr(&w, "content", r->content.p ? r->content.p : "");
         jw_kbool(&w, "saved", r->saved);
+        jw_kbool(&w, "compacting", r->compacting);
+        if (r->read_total) {
+            jw_key(&w, "progress");
+            jw_obj(&w);
+            jw_kint(&w, "done", r->read_done);
+            jw_kint(&w, "total", r->read_total);
+            jw_knum(&w, "secs", r->read_secs);
+            jw_obj_end(&w);
+        }
         jw_key(&w, "calls");
         jw_arr(&w);
         for (int i = 0; i < r->ncalls; i++) {
@@ -669,6 +1407,16 @@ char *run_snapshot(const char *sid, uint64_t *seq, char **messages) {
             jw_kstr(&w, "tool", r->approval_tool);
             jw_kstr(&w, "risk", r->approval_risk ? r->approval_risk : "");
             jw_kstr(&w, "summary", r->approval_summary ? r->approval_summary : "");
+            jw_obj_end(&w);
+        } else jw_null(&w);
+        jw_key(&w, "question");
+        if (r->question[0]) {
+            jw_obj(&w);
+            jw_kstr(&w, "id", r->question);
+            jw_kint(&w, "i", r->question_call);
+            jw_kstr(&w, "text", r->question_text);
+            jw_key(&w, "options");
+            jw_raw(&w, r->question_options);
             jw_obj_end(&w);
         } else jw_null(&w);
         jw_key(&w, "queued");
@@ -693,6 +1441,7 @@ char *run_active_json(void) {
 
 void run_shutdown(void) {
     pthread_mutex_lock(&g_mu);
+    g_down = true;
     for (run *r = g_runs; r; r = r->next) r->cancel = r->interrupt = 1;
     pthread_cond_broadcast(&g_cv);
     for (int i = 0; g_runs && i < 20; i++) {   // up to 10 s for commands to be killed and replies saved

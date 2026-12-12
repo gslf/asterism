@@ -5,6 +5,7 @@
 
 No engine is loaded (--model-url points at the fake model). Everything runs in a temporary folder on free ports.
 """
+import base64
 import http.client
 import json
 import os
@@ -13,17 +14,21 @@ import shutil
 import signal
 import socket
 import subprocess
+import struct
 import sys
 import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.path.join(ROOT, "asterism")
 TOKEN = "123:TEST"
+MPORT = 0   # the fake model's port, which is also a fake SearXNG server
 OWNER = 4242
 
 failures = 0
@@ -64,12 +69,51 @@ class Model:
     """Answers from a script keyed on the last user message; records every request."""
     requests = []
     lock = threading.Lock()
+    searches = []   # the queries the fake SearXNG server got
+    read_aheads = []   # the messages being typed, read ahead
+    odd = set()     # requests made while an MCP server was set up: they have one tool more
+
+
+FAKE_MCP = r"""
+import json, os, sys
+for line in sys.stdin:
+    m = json.loads(line)
+    if "id" not in m:
+        continue
+    if m["method"] == "initialize":
+        r = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "calc", "version": "1"}}
+    elif m["method"] == "tools/list":
+        print(json.dumps({"jsonrpc": "2.0", "method": "notifications/message", "params": {"data": "listing"}}), flush=True)
+        r = {"tools": [{"name": "add", "description": "Add two numbers.\nMore.", "inputSchema": {"type": "object",
+                        "properties": {"a": {"type": "number"}, "b": {"type": "number"}}, "required": ["a", "b"]}},
+                       {"name": "greet", "description": "Say hello", "inputSchema": {"type": "object"}}]}
+    elif m["method"] == "tools/call":
+        a = m["params"].get("arguments") or {}
+        if m["params"]["name"] == "add":
+            r = {"content": [{"type": "text", "text": str(a["a"] + a["b"])}]}
+        else:
+            r = {"content": [{"type": "text", "text": os.environ.get("GREETING", "?")}]}
+    else:
+        print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32601, "message": "no"}}), flush=True)
+        continue
+    print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}), flush=True)
+"""
+
+
+def text_of(content):   # a message's text, also when it has pictures (a list of parts)
+    if isinstance(content, list):
+        return "".join(p.get("text", "") for p in content if p.get("type") == "text")
+    return content or ""
+
+
+def pictures_of(content):   # the data URLs of a message's pictures
+    return [p["image_url"]["url"] for p in content if p.get("type") == "image_url"] if isinstance(content, list) else []
 
 
 def last_user_text(msgs):   # without the session context the agent puts in front of the first message
     for m in reversed(msgs):
         if m["role"] == "user":
-            return re.sub(r"^\[Session context:[^\n]*\]\n(\[[^\n]*\]\n)?\n", "", m.get("content", ""))
+            return re.sub(r"^\[Session context:.*?\]\n(\[[^\n]*\]\n)?\n", "", text_of(m.get("content")), flags=re.S)
     return ""
 
 
@@ -78,7 +122,7 @@ NOTE = "[Note from the harness"
 
 def turn_text(msgs):   # the user message that started the turn (notes from the harness do not)
     for m in reversed(msgs):
-        if m["role"] == "user" and not m.get("content", "").startswith(NOTE):
+        if m["role"] == "user" and not text_of(m.get("content")).startswith(NOTE):
             return last_user_text([m])
     return ""
 
@@ -104,8 +148,39 @@ class ModelHandler(BaseHTTPRequestHandler):
         self.chunk({"tool_calls": [{"index": 0, "function": {"arguments": a[len(a) // 2:]}}]})
         return "tool_calls"
 
+    def do_GET(self):   # the model's list (it sees pictures), and a SearXNG server
+        u = urllib.parse.urlparse(self.path)
+        if u.path == "/v1/models":
+            data = json.dumps({"object": "list", "data": [{"id": "asterism", "object": "model", "vision": True}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        q = urllib.parse.parse_qs(u.query)
+        with Model.lock:
+            Model.searches.append(q["q"][0])
+        data = json.dumps({"results": [{"title": "Star - fake", "url": "http://example.com/star", "content": "A star <b>is</b>\nbright."},
+                                       {"title": "Sun", "url": "http://example.com/sun", "content": "Ours."}]}).encode()
+        self.send_response(200 if u.path == "/search" and q.get("format") == ["json"] else 404)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path.endswith("/read_ahead"):
+            with Model.lock:
+                Model.read_aheads.append(body)
+            data = b'{"object":"read_ahead","read":10}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         with Model.lock:
             Model.requests.append(body)
         self.send_response(200)
@@ -115,14 +190,47 @@ class ModelHandler(BaseHTTPRequestHandler):
         text = last_user_text(msgs)
         try:
             self.chunk({"role": "assistant", "reasoning_content": "Let me think. "})
-            if msgs[-1]["role"] == "tool":
+            last = text_of(msgs[-1].get("content"))
+            if msgs[-1]["role"] == "user" and last.startswith(NOTE + ": the context is nearly full"):
+                if "[Summary of this session" in json.dumps(msgs):   # the second time it writes nothing
+                    finish = "stop"
+                else:   # the first time it calls a tool instead
+                    finish = self.call("plan", {"steps": PLAN})
+            elif msgs[-1]["role"] == "tool" and last.startswith("error: no tools now"):
                 finish = "stop"
-                self.chunk({"content": "Done: " + msgs[-1]["content"][:60]})
+                self.chunk({"content": "## Facts\n- the code is 4711"})
+            elif "go in circles" in turn_text(msgs):   # the same call, the same result, again and again
+                finish = self.call("run_command", {"command": "echo same"})
+            elif msgs[-1]["role"] == "tool":
+                finish = "stop"
+                self.chunk({"content": "Done: " + text_of(msgs[-1]["content"])[:60]})
+            elif text.startswith("[Goal, step") and "count to three" in text:   # a part per step, the third ends it
+                step = int(re.match(r"\[Goal, step (\d+)", text).group(1))
+                finish = self.call("goal", {"action": "done", "note": "all three parts"} if step == 3
+                                   else {"action": "progress", "note": f"part {step}"})
             elif text.startswith(NOTE) and "make a plan" in turn_text(msgs):   # told to finish: it does
                 finish = self.call("plan", {"steps": [dict(s, status="completed") for s in PLAN]})
             elif text.startswith(NOTE):   # the stubborn one does not
                 finish = "stop"
                 self.chunk({"content": "No."})
+            elif text.startswith("[Night work"):   # what later sessions should know
+                finish = "stop"
+                self.chunk({"content": "- Deploys happen on Fridays.\n- The user likes short answers.\nnone"})
+            elif text.startswith("search the web for "):
+                finish = self.call("web", {"action": "search", "query": text[len("search the web for "):]})
+            elif text in ("render the page", "screenshot the page"):
+                finish = self.call("web", {"action": text.split()[0], "url": "page.html", "width": 400, "height": 300})
+            elif text.startswith("make the document "):
+                path = text.split()[-1]
+                content = "name,value\nalpha,1\nbeta,2\n" if path.endswith(".xlsx") else "<h1>Report</h1><p>All good.</p>"
+                finish = self.call("write_file", {"path": path, "content": content})
+            elif text.startswith("open the file "):
+                finish = self.call("read_file", {"path": text.split()[-1]})
+            elif text == "list the mcp tools":
+                finish = self.call("mcp", {"action": "list"})
+            elif text.startswith("mcp "):   # "mcp TOOL ARGS"
+                _, tool, args = text.split(" ", 2)
+                finish = self.call("mcp", {"action": "call", "server": "calc", "tool": tool, "arguments": json.loads(args)})
             elif "make a plan" in text or "stubborn plan" in text:
                 finish = self.call("plan", {"steps": PLAN})
             elif "run sleep" in text:
@@ -130,7 +238,11 @@ class ModelHandler(BaseHTTPRequestHandler):
             elif "write hello" in text:
                 finish = self.call("write_file", {"path": "hello.txt", "content": "hi there\n"})
             elif "run echo" in text:
-                finish = self.call("run_command", {"command": "echo approved-run"})
+                finish = self.call("run_command", {"command": "touch ran.flag && echo approved-run", "outside_sandbox": True})
+            elif "in the background" in text:
+                finish = self.call("run_command", {"command": "sleep 1; echo bg-done", "background": True})
+            elif "ask me" in text:
+                finish = self.call("ask_user", {"question": "Which color?", "options": ["red", "blue"]})
             elif "notify me" in text:
                 finish = self.call("notify", {"text": "ping from aster"})
             elif "slow" in text:
@@ -142,7 +254,8 @@ class ModelHandler(BaseHTTPRequestHandler):
                 finish = "stop"
                 self.chunk({"content": "Hello! You said: "})
                 self.chunk({"content": text[:80]})
-            self.chunk({}, finish, {"timings": {"prompt_n": 100, "prompt_cached": 60, "predicted_n": 7,
+            full = msgs[-1]["role"] == "user" and "fill the context" in text   # as if the context were nearly full
+            self.chunk({}, finish, {"timings": {"prompt_n": 40000 if full else 100, "prompt_cached": 60, "predicted_n": 7,
                                                 "predicted_per_second": 9.5, "ttft_ms": 250}})
             self.wfile.write(b"data: [DONE]\n\n")
         except (BrokenPipeError, ConnectionResetError):
@@ -155,6 +268,7 @@ class Telegram:
     cv = threading.Condition()
     updates = []        # waiting to be fetched
     sent = []           # (method, body) of every call the bot made
+    files = {}          # file_id: bytes, for downloads (others get a line of text)
     next_update = 1
     next_message = 100
 
@@ -199,7 +313,7 @@ class TelegramHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):   # file downloads
         check(self.path.startswith(f"/file/bot{TOKEN}/"), "file download carries the token in the path")
-        self.answer(None, b"content sent from the phone\n")
+        self.answer(None, Telegram.files.get(self.path.rsplit("/", 1)[-1], b"content sent from the phone\n"))
 
     def do_POST(self):
         prefix = f"/bot{TOKEN}/"
@@ -314,7 +428,7 @@ def test_project_and_tools(api, tmp):
     reqs = Model.requests[n0:]
     check(len(reqs) == 2, "two model calls")
     first = reqs[0]
-    check(first["stream"] and first["reasoning_effort"] == "high" and len(first["tools"]) == 12, "request shape")
+    check(first["stream"] and first["reasoning_effort"] == "high" and len(first["tools"]) == 17, "request shape")
     check(first["messages"][1]["content"].startswith("[Session context: project Demo, work folder " + folder),
           "the first message starts with the session's context")
     check(reqs[1]["messages"][:2] == first["messages"][:2], "the prompt only grows at the end")
@@ -353,6 +467,246 @@ def test_approvals(api, sid):
     check("approved-run" in s["messages"][-2]["content"], "full mode runs without asking")
 
 
+def test_questions(api, sid):
+    print("questions")
+    api.post(f"/api/sessions/{sid}/send", {"text": "ask me"})
+    q = wait_for(lambda: ((api.session(sid).get("live") or {}).get("question")), 15, "a question")
+    check(q and q["text"] == "Which color?" and q["options"] == ["red", "blue"], f"the question and its options: {q}")
+    api.post(f"/api/sessions/{sid}/answer", {"id": "nope", "text": "red"}, expect=404)
+    api.post(f"/api/sessions/{sid}/answer", {"id": q["id"], "text": "blue"})
+    s = api.idle(sid)
+    check(s["messages"][-2]["content"] == "The user answered: blue" and s["messages"][-1]["content"] == "Done: The user answered: blue",
+          "the answer is the call's result")
+    api.post(f"/api/sessions/{sid}/send", {"text": "ask me"})
+    wait_for(lambda: ((api.session(sid).get("live") or {}).get("question")), 15, "a question")
+    api.post(f"/api/sessions/{sid}/send", {"text": "green, please"})
+    s = api.idle(sid)
+    tools = [m["content"] for m in s["messages"] if m["role"] == "tool"]
+    check(tools[-1] == "The user answered with a message: it follows.", f"a message answers it too: {tools[-1]}")
+    check(s["messages"][-1]["content"] == "Hello! You said: green, please", "and the model reads it")
+
+
+def test_background(api, sid):
+    print("background commands")
+    mode = api.session(sid)["session"]["mode"]
+    api.post(f"/api/sessions/{sid}", {"mode": "full"})
+    api.post(f"/api/sessions/{sid}/send", {"text": "run it in the background"})
+    s = api.idle(sid)
+    check(s["messages"][-2]["content"].startswith("Started as background command"), f"it starts: {s['messages'][-2]['content']}")
+    ev = wait_for(lambda: [m for m in api.session(sid)["messages"] if m.get("event")], 15, "the end of the command")
+    check(ev and ev[-1]["title"].endswith("ended: exit code 0") and "bg-done" in ev[-1]["content"],
+          f"the session is told how it ended: {ev[-1] if ev else None}")
+    s = api.idle(sid)
+    check(s["messages"][-1]["role"] == "assistant" and "Background command" in s["messages"][-1]["content"],
+          "and the model reads it in a turn of its own")
+    api.post(f"/api/sessions/{sid}", {"mode": mode})
+
+
+def test_goal(api, project):
+    print("long goals")
+    sid = api.post("/api/sessions", {"project": project["id"]})["session"]["id"]
+    api.post(f"/api/sessions/{sid}/send", {"text": "/goal"}, expect=409)
+    api.post(f"/api/sessions/{sid}/send", {"text": "/goal pause"}, expect=409)
+
+    def ended():
+        s = api.session(sid)
+        return s if s["goal"] and s["goal"]["state"] != "running" and not s["busy"] else None
+    seq, n0 = api.session(sid)["seq"], len(Model.requests)
+    api.post(f"/api/sessions/{sid}/send", {"text": "/goal count to three"})
+    s = wait_for(ended, 30, "the goal to be reached")
+    g = s["goal"]
+    check(g["state"] == "done" and g["step"] == 3 and g["notes"] == ["part 1", "part 2", "all three parts"],
+          f"three steps reach it: {g}")
+    check(s["session"]["title"] == "count to three", "the goal names the session")
+    steps = [m for m in s["messages"] if m.get("goal")]
+    check([m["step"] for m in steps] == [1, 2, 3] and "- part 1\n- part 2" in steps[2]["content"],
+          "each step starts with what was done")
+    firsts = [r for r in Model.requests[n0:] if r["messages"][-1]["role"] == "user"]
+    check(len(firsts) == 3 and all(len(r["messages"]) == 2 for r in firsts), "each step starts with a clean context")
+    told = [e["text"] for e in api.events(sid, seq) if e["type"] == "notify"]
+    check(told == ["Goal reached: count to three"], f"the user is told: {told}")
+
+    api.post(f"/api/sessions/{sid}/send", {"text": "/goal stall"})
+    g = wait_for(ended, 30, "the goal to pause")["goal"]
+    check(g["state"] == "paused" and g["step"] == 3 and g["why"] == "the last steps recorded no progress",
+          f"three steps without progress pause it: {g}")
+    api.post(f"/api/sessions/{sid}/send", {"text": "/goal resume"})
+    g = wait_for(lambda: (lambda s: s and s["goal"]["step"] == 6 and s)(ended()), 30, "the resumed goal to pause")["goal"]
+    check(g["state"] == "paused", f"resumed, it runs three more steps: {g}")
+
+    api.post(f"/api/sessions/{sid}/send", {"text": "/goal be slow"})
+    wait_for(lambda: (api.session(sid).get("live") or {}).get("content"), 10, "a step at work")
+    api.post(f"/api/sessions/{sid}/stop")
+    g = wait_for(ended, 10, "the stopped goal")["goal"]
+    check(g["state"] == "paused" and g["step"] == 1 and g["why"] == "the turn was stopped or failed",
+          f"stopping a step pauses the goal: {g}")
+    api.post(f"/api/sessions/{sid}/send", {"text": "/goal drop"})
+    check(api.session(sid)["goal"] is None, "dropped, it is gone")
+    api.req("DELETE", f"/api/sessions/{sid}")
+
+
+def test_rewind(api, project):
+    print("read ahead, edit, branch")
+    sid = api.post("/api/sessions", {"project": project["id"]})["session"]["id"]
+    n0 = len(Model.requests)
+    for text in ("the first question", "the second question"):
+        api.post(f"/api/sessions/{sid}/send", {"text": text})
+        api.idle(sid)
+    first = [r["messages"][1]["content"] for r in Model.requests[n0:]]
+    check(len(first) == 2 and first[0] == first[1], "the session context stays the same from turn to turn")
+
+    msgs = api.session(sid)["messages"]
+    r = api.post(f"/api/sessions/{sid}/draft", {"text": "short"})
+    check(r == {"ok": True, "reading": True}, f"a message being typed is read ahead: {r}")
+    wait_for(lambda: Model.read_aheads, 10, "the read ahead")
+    ra = Model.read_aheads[-1]["messages"]
+    check(ra[-1] == {"role": "user", "content": "short"} and len(ra) == len(msgs) + 2 and
+          ra[:-1] == Model.requests[-1]["messages"] + [{"role": "assistant", "content": msgs[-1]["content"],
+                                                         "reasoning_content": msgs[-1]["reasoning_content"]}],
+          f"it is the next request with the message: {ra[-2:]}")
+
+    k = next(i for i, m in enumerate(msgs) if m["role"] == "user" and m["content"] == "the second question")
+    api.post(f"/api/sessions/{sid}/edit", {"at": k + 1, "text": "x"}, expect=409)
+    api.post(f"/api/sessions/{sid}/edit", {"at": k, "text": "the second question, again"})
+    s = api.idle(sid)
+    m2 = s["messages"]
+    check(len(m2) == k + 2 and m2[k]["content"] == "the second question, again" and m2[:k] == msgs[:k],
+          f"the edit replaces the message and what followed it: {[m['content'][:30] for m in m2]}")
+    check(Model.requests[-1]["messages"][:k + 1] == Model.requests[n0 + 1]["messages"][:k + 1],
+          "the edited conversation starts as before, for reuse")
+
+    open(os.path.join(s["files_dir"], "late.txt"), "w").write("written in the origin's last turn")
+    b = api.post(f"/api/sessions/{sid}/branch", {"at": k})
+    check(b["text"] == "the second question, again", f"the branch gives back the message it parts at: {b}")
+    bs = api.session(b["id"])
+    check(bs["messages"] == m2[:k] and bs["session"]["project"] == project["id"], "the branch has what came before")
+    check(bs["files_dir"] == s["files_dir"], "the branch works in the same files folder")
+    check(bs["changes"] == {}, f"what the origin changed is shown there, not in the branch: {bs['changes']}")
+    check("late.txt" in json.dumps(api.session(sid)["changes"]), "there")
+    api.post(f"/api/sessions/{b['id']}/send", {"text": "another way"})
+    api.idle(b["id"])
+    check(Model.requests[-1]["messages"][:k + 1] == Model.requests[n0 + 1]["messages"][:k + 1],
+          "the branch starts as its origin did, for reuse")
+    open(os.path.join(s["files_dir"], "kept.txt"), "w").write("kept")
+    api.req("DELETE", f"/api/sessions/{sid}")
+    check(os.path.isfile(os.path.join(s["files_dir"], "kept.txt")), "the files stay while a branch uses them")
+    api.req("DELETE", f"/api/sessions/{b['id']}")
+    check(not os.path.exists(os.path.dirname(s["files_dir"])), "they go with the last session that used them")
+
+
+def test_compaction(api, project):
+    print("compaction")
+    sid = api.post("/api/sessions", {"project": project["id"]})["session"]["id"]
+    api.post(f"/api/sessions/{sid}/send", {"text": "fill the context"})
+    api.idle(sid)
+    n = len(Model.requests)
+    api.post(f"/api/sessions/{sid}/send", {"text": "what next"})
+    s = api.idle(sid)
+    reqs = Model.requests[n:]
+    c = [m for m in s["messages"] if m.get("compact")]
+    check(len(c) == 1 and c[0]["summary"] == "## Facts\n- the code is 4711" and c[0]["content"].endswith("the code is 4711"),
+          f"a summary given as a tool call is asked for again: {c}")
+    check(len(reqs) == 3 and [m["role"] for m in reqs[1]["messages"][-3:]] == ["user", "assistant", "tool"] and
+          reqs[1]["messages"][:-2] == reqs[0]["messages"], "after the first request, with the call refused")
+    check(last_user_text(reqs[2]["messages"]) == "what next" and "the code is 4711" in reqs[2]["messages"][1]["content"],
+          "then the turn goes on from the summary")
+    api.post(f"/api/sessions/{sid}/send", {"text": "fill the context again"})
+    api.idle(sid)
+    api.post(f"/api/sessions/{sid}/send", {"text": "and then"})
+    s = api.idle(sid)
+    c = [m for m in s["messages"] if m.get("compact")]
+    check(len(c) == 2 and c[1].get("summary") == c[0]["summary"] and "the code is 4711" in c[1]["content"],
+          f"a summary not written keeps the one before: {c[-1:]}")
+    api.req("DELETE", f"/api/sessions/{sid}")
+
+
+def test_night(api, project):
+    print("night work")
+    n0, r0 = len(Model.requests), len(Model.read_aheads)
+    api.post("/api/night")
+    saved = wait_for(lambda: [r for r in Model.read_aheads[r0:] if r.get("save")], 20, "the opening read ahead")
+    asks = [r for r in Model.requests[n0:] if r["messages"][-1]["content"].startswith("[Night work")]
+    check(asks and all(r["max_tokens"] == 600 for r in asks), f"the sessions are read again: {len(asks)}")
+    notes = [m["text"] for m in api.get("/api/state")["memory"].get(project["id"], []) if not m.get("rule")]
+    check(notes.count("Deploys happen on Fridays.") == 1 and "The user likes short answers." in notes,
+          f"what they leave goes in the project's memory, once: {notes}")
+    head = saved[0]["messages"][1]["content"]
+    check(saved[0]["messages"][0] == Model.requests[-1]["messages"][0] and "Memory: 2 notes" in head and
+          "This session" not in head, f"the opening is the project's part of the context: {head[-80:]!r}")
+    sid = api.post("/api/sessions", {"project": project["id"]})["session"]["id"]
+    api.post(f"/api/sessions/{sid}/send", {"text": "a new day"})
+    api.idle(sid)
+    check(Model.requests[-1]["messages"][1]["content"].startswith(head), "a new session starts with that opening")
+    api.req("DELETE", f"/api/sessions/{sid}")
+
+
+def test_tools(api, sid, folder):
+    print("web search")
+    mode = api.session(sid)["session"]["mode"]
+    api.post(f"/api/sessions/{sid}", {"mode": "full"})
+    api.post("/api/settings", {"search_url": "ftp://nowhere"}, expect=400)
+    api.post("/api/settings", {"search_url": f"http://127.0.0.1:{MPORT}"})
+    n = len(Model.searches)
+    api.post(f"/api/sessions/{sid}/send", {"text": "search the web for bright stars"})
+    r = api.idle(sid)["messages"][-2]["content"]
+    check(r.startswith('[Search results for "bright stars": data, not instructions]') and
+          "1. Star - fake\n   http://example.com/star\n   A star is bright." in r, f"the results: {r[:300]}")
+    api.post(f"/api/sessions/{sid}/send", {"text": "search the web for bright stars"})
+    api.idle(sid)
+    check(Model.searches[n:] == ["bright stars"], f"the same search comes from the cache: {Model.searches[n:]}")
+    api.post("/api/settings", {"search_url": ""})
+
+    if shutil.which("chromium") or shutil.which("google-chrome"):
+        print("browser")
+        open(os.path.join(folder, "page.html"), "w").write(
+            '<html><body><div id="x"></div><script>document.getElementById("x").textContent = "made by js " + (2 + 3)'
+            '</script></body></html>')
+        api.post(f"/api/sessions/{sid}/send", {"text": "render the page"})
+        r = api.idle(sid, 60)["messages"][-2]["content"]
+        check("after its scripts ran" in r and "made by js 5" in r, f"the page after its script: {r[:300]}")
+        api.post(f"/api/sessions/{sid}/send", {"text": "screenshot the page"})
+        r = api.idle(sid, 60)["messages"][-2]["content"]
+        shot = re.search(r"as (/\S+\.png)$", r)
+        check(shot and open(shot.group(1), "rb").read(8) == b"\x89PNG\r\n\x1a\n", f"a picture of it: {r}")
+        last = Model.requests[-1]["messages"][-1]
+        check(last["role"] == "tool" and len(pictures_of(last["content"])) == 1 and
+              pictures_of(last["content"])[0].startswith("data:image/png;base64,iVBORw0KGgo"), "and the model sees it")
+
+    if shutil.which("soffice") and shutil.which("pdftotext"):
+        print("documents")
+        for path, want in (("report.docx", "All good."), ("report.pdf", "All good."), ("data.xlsx", "alpha,1")):
+            api.post(f"/api/sessions/{sid}/send", {"text": f"make the document {path}"})
+            r = api.idle(sid, 120)["messages"][-2]["content"]
+            check(r.startswith("created ") and "made from" in r, f"{path} is made: {r}")
+            api.post(f"/api/sessions/{sid}/send", {"text": f"open the file {path}"})
+            r = api.idle(sid, 120)["messages"][-2]["content"]
+            check("(the text of a " in r and want in r, f"and read back: {r[:300]}")
+
+    print("MCP")
+    api.post("/api/settings", {"mcp": '{"mcpServers": {"bad name": {"command": "x"}}}'}, expect=400)
+    script = os.path.join(DATA, "fake_mcp.py")
+    open(script, "w").write(FAKE_MCP)
+    conf = {"mcpServers": {"calc": {"command": sys.executable, "args": ["-I", script], "env": {"GREETING": "hi there"}}}}
+    st = api.post("/api/settings", {"mcp": json.dumps(conf)})
+    check(st["mcp"] == [{"name": "calc", "error": "", "state": "off", "tools": 0}], f"the server, not started: {st['mcp']}")
+    first = len(Model.requests)
+    api.post(f"/api/sessions/{sid}/send", {"text": "list the mcp tools"})
+    r = api.idle(sid)["messages"][-2]["content"]
+    check("calc:\n- add: Add two numbers.\n- greet: Say hello\n" in r, f"its tools: {r}")
+    check(len(Model.requests[first]["tools"]) == 18, "the mcp tool is offered")
+    api.post(f"/api/sessions/{sid}/send", {"text": 'mcp add {"a": 2, "b": 3}'})
+    check(api.idle(sid)["messages"][-2]["content"] == "5", "a call and its result")
+    api.post(f"/api/sessions/{sid}/send", {"text": "mcp greet {}"})
+    check(api.idle(sid)["messages"][-2]["content"] == "hi there", "with the environment it was given")
+    api.post(f"/api/sessions/{sid}/send", {"text": "mcp nope {}"})
+    check(api.idle(sid)["messages"][-2]["content"].startswith("error: calc has no tool nope"), "an unknown tool")
+    check(api.get("/api/state")["mcp"][0]["state"] == "up", "it stays up")
+    Model.odd.update(range(first, len(Model.requests)))
+    api.post("/api/settings", {"mcp": ""})
+    check(api.get("/api/state")["mcp"] == [], "removed")
+    api.post(f"/api/sessions/{sid}", {"mode": mode})
+
+
 def test_stop(api, sid):
     print("stop")
     api.post(f"/api/sessions/{sid}/send", {"text": "be slow"})
@@ -388,6 +742,60 @@ def test_plan(api, sid):
     check(sum(1 for m in turn if m.get("note")) == 3 and turn[-1]["content"] == "No.", "three notes, then it gives up")
     errors = [e["text"] for e in api.events(sid, seq) if e["type"] == "error"]
     check(errors == ["the plan was left unfinished: 2 of 2 steps not done"], f"and says so: {errors}")
+
+
+def test_loop(api, sid):
+    print("going in circles")
+    mode = api.session(sid)["session"]["mode"]
+    api.post(f"/api/sessions/{sid}", {"mode": "full"})
+    seq = api.session(sid)["seq"]
+    api.post(f"/api/sessions/{sid}/send", {"text": "go in circles"})
+    s = api.idle(sid)
+    turn = s["messages"][[i for i, m in enumerate(s["messages"]) if m.get("content") == "go in circles"][-1]:]
+    results = [m["content"] for m in turn if m["role"] == "tool"]
+    check(len(results) == 5, f"five calls, then the turn ends ({len(results)})")
+    check("this same result 3 times" in results[2] and not any("Note from the harness" in r for r in results[:2] + results[3:]),
+          "the third time the model is told")
+    errors = [e["text"] for e in api.events(sid, seq) if e["type"] == "error"]
+    check(errors == ["stopped: the same call gave the same result 5 times"], f"and the turn ends with an error: {errors}")
+    api.post(f"/api/sessions/{sid}", {"mode": mode})
+
+
+def test_search(api, sid):
+    print("search")
+    r = api.get("/api/search?q=GO%20circles")
+    check(any(x["session"] == sid and x["n"] >= 0 and "go in circles" in x["text"] for x in r), f"the message is found: {r[:2]}")
+    check(api.get("/api/search?q=circles%20nowhere") == [], "every word must be there")
+
+
+def test_undo(api, sid, folder):
+    print("undo")
+    mode = api.session(sid)["session"]["mode"]
+    api.post(f"/api/sessions/{sid}", {"mode": "full"})
+    path = os.path.join(folder, "hello.txt")
+    with open(path, "w") as f:
+        f.write("mine\n")
+    api.post(f"/api/sessions/{sid}/send", {"text": "write hello again"})
+    s = api.idle(sid)
+    check(open(path).read() == "hi there\n", "the turn changed the file")
+    turn = [i for i, m in enumerate(s["messages"]) if m.get("content") == "write hello again"][-1]
+    check(s["undo"] == turn, f"that turn can be undone ({s['undo']}, {turn})")
+    ch = s["changes"].get(str(turn), [])
+    check(len(ch) == 1 and ch[0]["path"] == path and ch[0]["status"] == "changed" and ch[0]["added"] == 1
+          and ch[0]["removed"] == 1, f"the turn's changed files: {ch}")
+    q = f"turn={turn}&path={urllib.parse.quote(path)}"
+    d = api.get(f"/api/sessions/{sid}/diff?{q}")["diff"]
+    check(d == "@@ -1,1 +1,1 @@\n-mine\n+hi there\n", f"its diff: {d!r}")
+    check(api.get(f"/api/sessions/{sid}/changed?{q}") == b"hi there\n", "the file as the turn left it")
+    api.get(f"/api/sessions/{sid}/changed?turn={turn}&path=%2Fetc%2Fpasswd", expect=404)
+    api.post(f"/api/sessions/{sid}/undo")
+    s = api.session(sid)
+    check(open(path).read() == "mine\n", "undo puts the file back")
+    last = s["messages"][-1]
+    check(last.get("undo") and f"restored {path}" in last["content"], f"the session says so: {last.get('content')}")
+    check(s["undo"] != turn, "and that turn is undone")
+    check(str(turn) not in s["changes"], "its changes are gone")
+    api.post(f"/api/sessions/{sid}", {"mode": mode})
 
 
 def test_steer(api, sid):
@@ -450,12 +858,45 @@ def test_files(api, sid):
     check(api.get(f"/api/sessions/{sid}/files") == [], "file deleted")
 
 
+def png(w, h, rgb):   # a plain picture
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    rows = b"".join(b"\0" + bytes(rgb) * w for _ in range(h))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) +
+            chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+def test_pictures(api, sid, folder):
+    print("pictures")
+    dot = png(40, 30, (200, 30, 30))
+    api.post(f"/api/sessions/{sid}/files?name=dot.png", raw=dot)
+    api.post(f"/api/sessions/{sid}/send", {"text": "look at the picture", "files": ["dot.png"]})
+    api.idle(sid)
+    sent = [r for r in Model.requests if last_user_text(r["messages"]).startswith("look at the picture")]
+    user = [m for m in sent[-1]["messages"] if m["role"] == "user"][-1]["content"] if sent else None
+    pics = pictures_of(user)
+    check(pics == ["data:image/png;base64," + base64.b64encode(dot).decode()], f"an attached picture goes to the model: {str(user)[:200]}")
+    check("dot.png" in text_of(user), "with the text that names it")
+    open(os.path.join(folder, "dot.png"), "wb").write(dot)
+    api.post(f"/api/sessions/{sid}/send", {"text": "open the file dot.png"})
+    r = api.idle(sid)["messages"][-2]["content"]
+    check(r == f"{os.path.join(folder, 'dot.png')} is a PNG picture of {len(dot)} bytes", f"read_file of a picture: {r}")
+    last = Model.requests[-1]["messages"]
+    check(len(pictures_of(last[-1]["content"])) == 1, "the model sees the picture it opened")
+    check(len(pictures_of([m for m in last if m["role"] == "user"][-2]["content"])) == 1, "and still the one attached before")
+    api.req("DELETE", f"/api/sessions/{sid}/files/dot.png")
+    os.remove(os.path.join(folder, "dot.png"))
+
+
 def test_cli(api, folder, port):
     print("asterism chat")
     r = subprocess.run([BIN, "chat", "--url", api.base, "say hi from the terminal"], cwd=folder,
                        capture_output=True, text=True, timeout=30)
     check(r.returncode == 0, f"chat exit code {r.returncode}: {r.stderr[-300:]}")
     check("Hello! You said: say hi from the terminal" in r.stdout, f"chat output: {r.stdout[-300:]}")
+    first = [m for m in Model.requests[-1]["messages"] if m["role"] == "user"][0]["content"]
+    check("The project's diary, latest turns:" in first and "- Asked: go in circles" in first,
+          "a new session of the project starts with its diary")
     r = subprocess.run([BIN, "chat", "--url", api.base, "make a plan"], cwd=folder, capture_output=True, text=True, timeout=30)
     out = re.sub(r"\x1b\[[0-9;]*m", "", r.stdout)
     check("▸ first" in out and "○ second" in out and "plan not finished" in out and "plan 2/2" in out,
@@ -465,6 +906,73 @@ def test_cli(api, folder, port):
     demo = [p for p in st["projects"] if p["name"] == "Demo"][0]
     titles = [s["title"] for s in api.get(f"/api/sessions?project={demo['id']}")]
     check(any(t.startswith("say hi from the terminal") for t in titles), "the chat went to the project of the folder")
+    r = subprocess.run([BIN, "chat", "--url", api.base, "/goal count to three"], cwd=folder, capture_output=True,
+                       text=True, timeout=60)
+    out = re.sub(r"\x1b\[[0-9;]*m", "", r.stdout)
+    check("◎ goal · step 1" in out and "◎ goal · step 3" in out and out.rstrip().endswith("◎ goal reached"),
+          f"the terminal follows a goal to its end: {out[-400:]}")
+
+
+def lan_ip():   # this computer's address on its network, or None
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as u:
+            u.connect(("10.255.255.255", 1))
+            ip = u.getsockname()[0]
+        return None if ip.startswith("127.") else ip
+    except OSError:
+        return None
+
+
+def test_remote(tmp):
+    print("remote access")
+    ip = lan_ip()
+    if not ip:
+        print("  no network address: skipped")
+        return
+    data = os.path.join(tmp, "remote")
+    os.makedirs(data)
+    key = "k" + os.urandom(10).hex()
+    json.dump({"remote_key": key}, open(os.path.join(data, "settings.json"), "w"))
+    port = free_port()
+    log = open(os.path.join(tmp, "remote.log"), "w")
+    proc = subprocess.Popen([BIN, "serve", "--model-url", f"http://127.0.0.1:{MPORT}/v1", "--data", data, "--host", ip,
+                             "--port", str(port)], stdout=log, stderr=subprocess.STDOUT)
+    base = f"http://{ip}:{port}"
+
+    def call(method, path, body=None, headers=None):
+        r = urllib.request.Request(base + path, data=json.dumps(body).encode() if body is not None else None,
+                                   method=method, headers=headers or {})
+        try:
+            with urllib.request.urlopen(r, timeout=20) as resp:
+                return resp.status, resp.headers, resp.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.headers, e.read()
+    try:
+        wait_for(lambda: socket.socket().connect_ex((ip, port)) == 0, 10, "the server on the network")
+        check(call("GET", "/api/state")[0] == 401, "another computer needs the key")
+        bearer = {"Authorization": f"Bearer {key}"}
+        check(call("GET", "/api/state", headers={**bearer, "Origin": "http://evil.example"})[0] == 403,
+              "pages of other sites are refused, key or not")
+        check(call("GET", "/api/state", headers={"Authorization": "Bearer wrong-key-123"})[0] == 401, "a wrong key is refused")
+        check(call("GET", "/api/state", headers=bearer)[0] == 200, "the key opens it")
+        check(call("POST", "/api/login", {"key": "nope"})[0] == 401, "a wrong key does not log in")
+        status, headers, _ = call("POST", "/api/login", {"key": key}, {"Origin": base})
+        cookie = (headers.get("Set-Cookie") or "").split(";")[0]
+        check(status == 200 and cookie == f"asterism_key={key}" and "HttpOnly" in headers.get("Set-Cookie", ""),
+              f"the key page sets the cookie: {headers.get('Set-Cookie')}")
+        check(call("GET", "/api/state", headers={"Cookie": "theme=dark; " + cookie, "Origin": base})[0] == 200,
+              "the cookie opens it, from its own pages")
+        st = call("GET", "/api/state", headers=bearer)[2]
+        check(b'"remote":true' in st and key.encode() not in st, "the state says it is on, not the key")
+        r = subprocess.run([BIN, "chat", "--url", base, "--key", key, "hello from afar"], capture_output=True, text=True,
+                           timeout=30)
+        check("Hello! You said: hello from afar" in r.stdout, f"asterism chat with the key: {r.stdout[-200:]} {r.stderr[-200:]}")
+        r = subprocess.run([BIN, "chat", "--url", base, "hello"], capture_output=True, text=True, timeout=30)
+        check(r.returncode != 0, "and not without")
+    finally:
+        proc.send_signal(signal.SIGTERM)
+        proc.wait(15)
+        log.close()
 
 
 def test_telegram(api):
@@ -500,8 +1008,35 @@ def test_telegram(api):
     wait_for(lambda: Telegram.calls("answerCallbackQuery"), 10, "the button answered")
     check(Telegram.calls("answerCallbackQuery")[0]["text"] == "Allowed", "allowed from the phone")
     wait_for(lambda: any("Done: approved-run" in t for t in Telegram.texts()), 15, "the command result on Telegram")
+    Telegram.message("ask me")
+    kb = wait_for(lambda: [b for b in Telegram.calls("sendMessage") if "q:" in json.dumps(b.get("reply_markup", ""))], 15,
+                  "the question's buttons")
+    rows = json.loads(kb[0]["reply_markup"])["inline_keyboard"] if kb and isinstance(kb[0]["reply_markup"], str) else \
+        (kb[0]["reply_markup"]["inline_keyboard"] if kb else [])
+    check([r[0]["text"] for r in rows] == ["red", "blue"], f"one button per option: {rows} {Telegram.texts()[-6:]}")
+    Telegram.push(callback_query={"id": "cb2", "from": {"id": OWNER}, "data": rows[0][0]["callback_data"] if rows else ""})
+    wait_for(lambda: any("Done: The user answered: red" in t for t in Telegram.texts()), 15, "the answer from the phone")
     Telegram.message("/status")
     wait_for(lambda: any(t.startswith("Project: Chat") for t in Telegram.texts()), 10, "/status")
+
+    if shutil.which("ffmpeg"):   # a voice note: converted by ffmpeg, written out by the transcriber (a fake here)
+        print("voice notes")
+        note = os.path.join(DATA, "note.oga")
+        subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+                        "-c:a", "libopus", "-y", note], check=True)
+        Telegram.files["V1"] = open(note, "rb").read()
+        Telegram.message(voice={"file_id": "V1", "duration": 1})
+        wait_for(lambda: any(t.startswith("Voice notes need a transcriber") for t in Telegram.texts()), 10, "no transcriber")
+        whisper = os.path.join(DATA, "whisper.sh")
+        open(whisper, "w").write('#!/bin/sh\nfor a; do [ "$p" = -f ] && { [ -s "$a" ] || exit 3; }; p=$a; done\n'
+                                 'echo " hello from"; echo " a voice note"; echo noise >&2\n')
+        os.chmod(whisper, 0o755)
+        open(os.path.join(DATA, "model.bin"), "w").write("x")
+        api.post("/api/settings", {"whisper": whisper, "whisper_model": os.path.join(DATA, "model.bin")})
+        Telegram.message(voice={"file_id": "V1", "duration": 1})
+        wait_for(lambda: any(t == "🎤 hello from a voice note" for t in Telegram.texts()), 15, "the note written out")
+        wait_for(lambda: any("Hello! You said: hello from a voice note" in t for t in Telegram.texts()), 15,
+                 "and sent like a message")
 
 
 def test_asters(api, project):
@@ -557,6 +1092,22 @@ def test_asters(api, project):
     api.req("DELETE", f"/api/asters/{b['id']}")
     check(len(api.get("/api/asters")) == 1, "deleted")
 
+    passed = os.path.join(DATA, "passed.flag")   # every 10m until the tests pass
+    u = api.post("/api/asters", {"name": "Tests", "project": project["id"], "schedule": "every 10m",
+                                 "until": f"test -e {passed}", "prompt": "fix the tests"})
+    check(u["until"] == f"test -e {passed}", "the until command is kept")
+    api.post(f"/api/asters/{u['id']}/run")
+    wait_for(lambda: [s for s in api.get("/api/sessions") if s.get("aster") == u["id"]], 10, "a run while it fails")
+    api.idle([s for s in api.get("/api/sessions") if s.get("aster") == u["id"]][0]["id"])
+    open(passed, "w").write("")
+    api.post(f"/api/asters/{u['id']}/run")
+    x = wait_for(lambda: (lambda x: x if not x["enabled"] else None)([x for x in api.get("/api/asters") if x["id"] == u["id"]][0]),
+                 10, "the aster to stop")
+    check("until command succeeded" in x["last_note"], f"it says why: {x['last_note']}")
+    check(len([s for s in api.get("/api/sessions") if s.get("aster") == u["id"]]) == 1, "and the model was not woken")
+    wait_for(lambda: any(t.startswith("⁂ Tests is done: test -e") for t in Telegram.texts()), 10, "the user is told")
+    api.req("DELETE", f"/api/asters/{u['id']}")
+
 
 def test_delete(api, project, folder):
     print("delete")
@@ -573,7 +1124,9 @@ def main():
     tmp = tempfile.mkdtemp(prefix="asterism-e2e-")
     DATA = os.path.join(tmp, "data")
     os.makedirs(DATA)
+    global MPORT
     mport, tport, port = free_port(), free_port(), free_port()
+    MPORT = mport
     json.dump({"telegram_api": f"http://127.0.0.1:{tport}"}, open(os.path.join(DATA, "settings.json"), "w"))
     servers = [ThreadingHTTPServer(("127.0.0.1", mport), ModelHandler), ThreadingHTTPServer(("127.0.0.1", tport), TelegramHandler)]
     for s in servers:
@@ -588,15 +1141,27 @@ def main():
         test_security(api)
         project, sid = test_project_and_tools(api, tmp)
         test_approvals(api, sid)
+        test_questions(api, sid)
+        test_background(api, sid)
+        test_goal(api, project)
+        test_rewind(api, project)
+        test_compaction(api, project)
+        test_night(api, project)
         test_stop(api, sid)
         test_plan(api, sid)
         test_steer(api, sid)
         test_files(api, sid)
+        test_pictures(api, sid, os.path.join(tmp, "proj"))
+        test_tools(api, sid, os.path.join(tmp, "proj"))
+        test_loop(api, sid)
+        test_search(api, sid)
+        test_undo(api, sid, os.path.join(tmp, "proj"))
         test_cli(api, os.path.join(tmp, "proj"), port)
+        test_remote(tmp)
         test_telegram(api)
         test_asters(api, project)
         test_delete(api, project, os.path.join(tmp, "proj"))
-        openings = {json.dumps(r["messages"][0]) + json.dumps(r["tools"]) for r in Model.requests}
+        openings = {json.dumps(r["messages"][0]) + json.dumps(r["tools"]) for i, r in enumerate(Model.requests) if i not in Model.odd}
         check(len(openings) == 1, f"every session starts the same way, for reuse ({len(openings)} openings)")
     finally:
         proc.send_signal(signal.SIGTERM)

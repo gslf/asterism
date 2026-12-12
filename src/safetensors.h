@@ -12,7 +12,7 @@ typedef struct {
     char *name;
     st_dtype dtype;
     int ndim;
-    int64_t shape[4];
+    int64_t shape[8];
     int file;          // index into st_model.files
     uint64_t start;    // absolute byte offset in file
     uint64_t nbytes;

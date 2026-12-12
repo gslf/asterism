@@ -90,13 +90,20 @@ static void py_json(sbuf *s, const jval *v) {
     }
 }
 
-// render_content(): strings as is, content parts concatenated (text parts only: no vision in this engine)
+bool chat_is_image(const jval *part) {
+    return part && part->type == JOBJ && (json_get(part, "image") || json_get(part, "image_url") ||
+                                          !strcmp(json_str(json_get(part, "type"), ""), "image"));
+}
+
+// render_content(): strings as is, content parts concatenated; a picture is its placeholder, which the server
+// replaces with the picture's tokens
 static void render_content(sbuf *s, const jval *content) {
     if (!content || content->type == JNULL) return;
     if (content->type == JSTR) { sb_put(s, content->str, content->len); return; }
     if (content->type == JARR) {
         for (jval *it = content->child; it; it = it->next) {
             if (it->type == JSTR) { sb_put(s, it->str, it->len); continue; }
+            if (chat_is_image(it)) { sb_puts(s, "<|vision_start|><|image_pad|><|vision_end|>"); continue; }
             const jval *t = json_get(it, "text");
             if (t) sb_puts(s, json_str(t, ""));
         }

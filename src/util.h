@@ -51,6 +51,8 @@ void *asterism_mmap_anon(size_t n, bool huge);   // anonymous mapping (zeroed)
 void asterism_munmap(void *p, size_t n);
 char *asterism_read_file(const char *path, size_t *len);
 char *asterism_strdup(const char *s);
+char *asterism_base64(const void *data, size_t n);           // malloc'ed, NUL terminated
+void *asterism_unbase64(const char *s, size_t *n);           // malloc'ed; NULL when s is not base64
 uint64_t asterism_mem_available(void);           // bytes
 uint64_t asterism_mem_total(void);               // bytes
 uint64_t asterism_rss(void);                     // resident set size, bytes

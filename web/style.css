@@ -79,6 +79,16 @@ header .live { color: var(--fg2); font-size: 13px; font-variant-numeric: tabular
 .msg.queued { opacity: .6; }
 .qtag { text-align: right; color: var(--fg2); font-size: 11px; margin-top: 3px; }
 .pnote { text-align: center; color: var(--fg2); font-size: 12px; }
+.compact > summary { text-align: center; color: var(--fg2); font-size: 12px; cursor: pointer; list-style: none; }
+.compact > .bubble { margin-top: 6px; font-size: 13px; }
+.compact h1, .compact h2, .compact h3 { font-size: 14px; margin: 10px 0 4px; }
+.msg .undo { margin-top: 6px; }
+.msg .uact { display: flex; justify-content: flex-end; gap: 2px; margin-top: 2px; }
+.ibtn { background: none; border: 0; color: var(--fg2); cursor: pointer; font-size: 13px; padding: 2px 6px; border-radius: 6px; }
+.ibtn:hover { background: var(--bg3); color: var(--fg); }
+@media (hover: hover) { .msg .uact { opacity: 0; } .msg.user:hover .uact { opacity: 1; } }
+.chip.edit { background: var(--bg3); }
+.msg .undo .btn { font-size: 12px; padding: 3px 10px; }
 .msg.user .bubble { margin-left: auto; max-width: 85%; background: var(--bg3); padding: 10px 14px; border-radius: 14px; white-space: pre-wrap; width: fit-content; overflow-wrap: anywhere; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chips.mine { justify-content: flex-end; margin-top: 6px; }
@@ -121,6 +131,34 @@ header .live { color: var(--fg2); font-size: 13px; font-variant-numeric: tabular
 .risk { font-size: 12px; border-radius: 6px; padding: 1px 7px; background: var(--bg3); color: var(--fg2); }
 .risk.high { background: var(--warn); color: #fff; }
 .abtn { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+.approval.question { border-color: var(--acc); }
+.approval.question .ahead { font-weight: 600; white-space: pre-wrap; }
+
+/* the files a turn changed */
+.changes { border: 1px solid var(--line); border-radius: 10px; margin: 8px 0; font-size: 13px; overflow: hidden; }
+.chead { padding: 6px 10px; color: var(--fg2); font-size: 12px; background: var(--bg2); border-bottom: 1px solid var(--line); }
+.chead span { font-variant-numeric: tabular-nums; }
+.chg { display: flex; align-items: center; gap: 8px; padding: 4px 10px; border-top: 1px solid var(--line); }
+.chead + .chg { border-top: 0; }
+.chg.open { background: var(--bg2); }
+.cfile { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; background: none; border: 0; padding: 2px 0; color: var(--fg); font: 12px var(--mono); text-align: left; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cfile:hover { color: var(--acc2); }
+.cst { flex: none; font: 11px system-ui, sans-serif; border-radius: 6px; padding: 0 6px; background: var(--bg3); color: var(--fg2); }
+.cst.added, .cst.written { color: var(--acc2); }
+.cst.deleted { color: var(--bad); }
+.cnum { color: var(--fg2); font-size: 12px; font-variant-numeric: tabular-nums; display: flex; gap: 6px; }
+.cnum .plus { color: var(--acc2); } .cnum .minus { color: var(--bad); }
+.copen { font-size: 12px; color: var(--fg2); }
+.diff { margin: 0; padding: 6px 10px; background: var(--code); font: 12px/1.45 var(--mono); max-height: 420px; overflow: auto; white-space: pre; border-top: 1px solid var(--line); }
+.diff .add { color: var(--acc2); background: color-mix(in srgb, var(--acc) 12%, transparent); display: inline-block; min-width: 100%; }
+.diff .del { color: var(--bad); background: color-mix(in srgb, var(--bad) 10%, transparent); display: inline-block; min-width: 100%; }
+.diff .hunk { color: var(--fg2); }
+.timg { display: inline-block; margin: 6px 10px 8px; }
+.chips .timg { margin: 0; }
+.timg img { display: block; max-width: min(100%, 520px); max-height: 320px; border: 1px solid var(--line); border-radius: 6px; }
+.cimg { display: block; max-width: 100%; max-height: 420px; margin: 0 auto; padding: 8px; border-top: 1px solid var(--line); }
+.cnote { padding: 8px 10px; color: var(--fg2); border-top: 1px solid var(--line); }
+.evtext { margin: 6px 0 0; padding: 8px 10px; background: var(--code); border-radius: 8px; font: 12px/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow-y: auto; }
 .lstat { color: var(--fg2); font-size: 13px; display: flex; align-items: center; gap: 8px; min-height: 20px; }
 .spin { width: 12px; height: 12px; border: 2px solid var(--acc); border-right-color: transparent; border-radius: 50%; animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
@@ -128,6 +166,11 @@ header .live { color: var(--fg2); font-size: 13px; font-variant-numeric: tabular
 /* the plan, above the message box */
 #plan { flex: none; padding: 0 22px; }
 #plan:empty { display: none; }
+.goalbar { max-width: 840px; margin: 4px auto 0; display: flex; align-items: center; gap: 8px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg2); font-size: 13px; }
+.goalbar .gi { color: var(--acc); } .goalbar.paused .gi { color: var(--warn); }
+.goalbar .gt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.goalbar .gs { color: var(--fg2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 45%; }
+.goalbar .btn { padding: 2px 10px; }
 .plan { max-width: 840px; margin: 4px auto 0; border: 1px solid var(--line); border-radius: 12px; background: var(--bg2); font-size: 13px; }
 .phead { padding: 6px 12px 4px; font-weight: 600; }
 .phead span { color: var(--fg2); font-weight: 400; font-variant-numeric: tabular-nums; margin-left: 4px; }
@@ -180,6 +223,7 @@ label textarea { resize: vertical; }
 label small { display: block; margin-top: 4px; font-size: 12px; }
 label.check { display: flex; align-items: center; gap: 8px; color: var(--fg); }
 .state { margin: 6px 0; } .state .warn { color: var(--bad); }
+textarea.mono { font-family: var(--mono); font-size: 12px; } .kv .warn { color: var(--bad); }
 p.code code { font-size: 18px; background: var(--code); padding: 4px 10px; border-radius: 8px; user-select: all; }
 table.kv td { padding: 3px 12px 3px 0; font-size: 13px; vertical-align: top; } table.kv td:first-child { color: var(--fg2); }
 
@@ -231,3 +275,29 @@ table.st td { border-bottom: 1px solid var(--line); padding: 5px 8px; }
   header { padding: 6px 16px; }
   .heat { grid-template-columns: repeat(30, 1fr); }
 }
+.rules { margin: 10px 0 4px; }
+.rules .rhead { font-size: 12px; color: var(--fg2); }
+.rule { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
+.rule code { flex: 1; overflow-wrap: anywhere; font-size: 12.5px; }
+.rule .x { border: 0; background: none; color: var(--fg2); cursor: pointer; padding: 2px 6px; border-radius: 6px; }
+.rule .x:hover { background: var(--bg2); color: var(--fg); }
+.rule .mtext { flex: 1; overflow-wrap: anywhere; font-size: 13px; }
+.badge { font-size: 11px; padding: 1px 6px; border-radius: 6px; background: var(--bg3); color: var(--fg2); }
+.skills td:first-child { white-space: nowrap; vertical-align: top; }
+.skills td:last-child { font-size: 12.5px; color: var(--fg2); }
+
+/* search */
+.search { max-width: 820px; margin: 0 auto; padding: 16px 20px; }
+.find { width: 100%; font: inherit; font-size: 15px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--fg); }
+.find:focus { outline: none; border-color: var(--acc); }
+#found { margin-top: 12px; }
+.hit { padding: 9px 12px; border-radius: 10px; cursor: pointer; }
+.hit:hover { background: var(--bg2); }
+.htitle { font-weight: 600; font-size: 14px; }
+.htitle span { font-weight: 400; color: var(--fg2); }
+.htext { color: var(--fg2); font-size: 13px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.htext .who { font-size: 11px; background: var(--bg3); border-radius: 6px; padding: 0 6px; margin-right: 6px; }
+.hit mark { background: color-mix(in srgb, var(--acc) 25%, transparent); color: inherit; border-radius: 3px; }
+.none { color: var(--fg2); padding: 12px; }
+.msg.found { animation: found 2.5s ease-out; border-radius: 12px; }
+@keyframes found { from { background: color-mix(in srgb, var(--acc) 22%, transparent); } to { background: transparent; } }

@@ -77,6 +77,7 @@ STOP = r'''
 #include "server.c"
 void engine_diag_json(asterism_engine *e, jw *w) { (void)e; (void)w; }
 char *diag_prometheus(void) { return NULL; }
+bool http_sse_event(http_conn *c, const char *event, const char *data) { (void)c; (void)event; (void)data; return true; }
 static char wire[128];
 static size_t wire_n;
 bool http_sse_data(http_conn *c, const char *data) {
@@ -156,6 +157,7 @@ TOOLS = r'''
 #include "server.c"
 void engine_diag_json(asterism_engine *e, jw *w) { (void)e; (void)w; }
 char *diag_prometheus(void) { return NULL; }
+bool http_sse_event(http_conn *c, const char *event, const char *data) { (void)c; (void)event; (void)data; return true; }
 /* What an OpenAI client rebuilds from the stream: the pieces of each call, joined. */
 static char name[64], args[512], id[64];
 static int chunks;

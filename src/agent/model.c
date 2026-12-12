@@ -53,6 +53,10 @@ static bool on_event(void *ud, const char *data) {
         s->out->prompt_tokens = (int)json_num(json_get(u, "prompt_tokens"), 0);
         s->out->gen_tokens = (int)json_num(json_get(u, "completion_tokens"), 0);
     }
+    const jval *pg = json_get(j, "progress");
+    if (pg && s->cb->on_progress)
+        s->cb->on_progress(s->cb->ud, (int)json_num(json_get(pg, "done"), 0), (int)json_num(json_get(pg, "total"), 0),
+                           json_num(json_get(pg, "secs"), 0));
     const jval *ch = json_at(json_get(j, "choices"), 0);
     const jval *d = json_get(ch, "delta");
     const char *r = json_str(json_get(d, "reasoning_content"), NULL);

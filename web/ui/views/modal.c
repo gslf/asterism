@@ -47,6 +47,24 @@ static void project(buf *b) {
     buf_s(b, "<label>Permissions");
     select_mode(b, "name=\"mode\"", json_str(json_get(p, "mode"), setting("mode")));
     buf_s(b, "</label>");
+    const jval *rules = p ? json_get(json_get(S.st, "allow"), S.modal_id) : NULL;
+    if (rules && rules->len) {   // calls allowed for good
+        buf_s(b, "<div class=\"rules\"><span class=\"rhead\">Always allowed</span>");
+        int k = 0;
+        for (const jval *r = rules->child; r; r = r->next, k++) {
+            const char *match = json_str(json_get(r, "match"), "");
+            buf_s(b, "<div class=\"rule\"><code>");
+            buf_esc(b, json_str(json_get(r, "tool"), ""));
+            if (*match) {
+                buf_s(b, ": ");
+                buf_esc(b, match);
+            }
+            buf_s(b, "</code><button class=\"x\" title=\"Remove\" data-a=\"rule-del\" data-v=\"");
+            buf_esc(b, S.modal_id);
+            buf_f(b, ":%d\">✕</button></div>", k);
+        }
+        buf_s(b, "</div>");
+    }
     close_dialog(b, "project-save", p ? "Save" : "Create", p && !chat ? "project-del" : NULL);
 }
 
@@ -83,7 +101,9 @@ static void aster(buf *b) {
                                               "Wake it when the check succeeds", "Wake it when the output changes"};
     buf_s(b, "<label>When");
     select_of(b, "name=\"when\"", WHEN, WHEN_LABELS, 4, json_str(json_get(a, "when"), "always"));
-    buf_s(b, "</label><label>Permissions");
+    buf_s(b, "</label>");
+    input(b, "Until", "until", json_str(json_get(a, "until"), ""), "make test", NULL, false);
+    buf_s(b, "<label>Permissions");
     select_mode(b, "name=\"mode\"", json_str(json_get(a, "mode"), "auto"));
     buf_s(b, "</label>");
     buf_f(b, "<label class=\"check\"><input type=\"checkbox\" name=\"enabled\"%s> On</label>",

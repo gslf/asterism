@@ -10,6 +10,8 @@ typedef struct {
     void (*on_text)(void *ud, const char *reasoning, size_t nr, const char *content, size_t nc);
     // a tool call as it is written: index, and what is new of its id, name and arguments (each may be "")
     void (*on_call)(void *ud, int index, const char *id, const char *name, const char *args_delta);
+    // the reading of the prompt: tokens read of those to read, seconds since the request (the local engine tells it)
+    void (*on_progress)(void *ud, int done, int total, double secs);
     void *ud;
     volatile int *cancel;
 } model_cb;

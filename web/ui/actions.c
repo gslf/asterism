@@ -86,7 +86,30 @@ static void a_new(const char *v, const jval *f) { open_draft(v); }
 static void a_del_session(const char *v, const jval *f) { session_delete(v); }
 static void a_send(const char *v, const jval *f) { session_send(field(f, "text")); }
 static void a_stop(const char *v, const jval *f) { session_stop(); }
-static void a_approve(const char *v, const jval *f) { session_approve(!strcmp(v, "1")); }
+static void a_undo(const char *v, const jval *f) { session_undo(); }
+static void a_approve(const char *v, const jval *f) { session_approve(atoi(v)); }
+static void a_answer(const char *v, const jval *f) { session_answer(atoi(v)); }
+static void a_goal(const char *v, const jval *f) {
+    if (!strcmp(v, "pause") || !strcmp(v, "resume") || !strcmp(v, "drop")) session_goal(v);
+}
+static void a_search(const char *v, const jval *f) { search_run(v); }
+static void a_draft(const char *v, const jval *f) { session_draft(v); }
+static void a_edit(const char *v, const jval *f) {
+    session_edit(atoi(v));
+    S.dirty |= R_HIST;
+}
+static void a_branch(const char *v, const jval *f) { session_branch(atoi(v)); }
+static void a_hit(const char *v, const jval *f) {   // "SESSION:MESSAGE"
+    char sid[32];
+    const char *colon = strchr(v, ':');
+    if (!colon || colon - v >= (long)sizeof(sid)) return;
+    snprintf(sid, sizeof(sid), "%.*s", (int)(colon - v), v);
+    open_at(sid, atoi(colon + 1));
+}
+static void a_diff(const char *v, const jval *f) {   // "TURN:I"
+    const char *colon = strchr(v, ':');
+    if (colon) session_diff(atoi(v), atoi(colon + 1));
+}
 static void a_mode(const char *v, const jval *f) { session_set("mode", v); }
 static void a_effort(const char *v, const jval *f) { session_set("effort", v); }
 static void a_attach(const char *v, const jval *f) { js_op("pick", ""); }
@@ -116,7 +139,7 @@ static void a_aster_save(const char *v, const jval *f) {
     jw w;
     jw_init(&w);
     jw_obj(&w);
-    static const char *keys[] = {"name", "project", "schedule", "check", "when", "mode", "prompt"};
+    static const char *keys[] = {"name", "project", "schedule", "check", "when", "until", "mode", "prompt"};
     for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) jw_kstr(&w, keys[i], field(f, keys[i]));
     jw_kbool(&w, "enabled", json_bool(json_get(f, "enabled"), true));
     jw_obj_end(&w);
@@ -181,12 +204,75 @@ static void a_settings_save(const char *v, const jval *f) {
     post_settings(&w, "Settings saved.");
 }
 
+static void a_tools_save(const char *v, const jval *f) {
+    jw w;
+    jw_init(&w);
+    jw_obj(&w);
+    static const char *keys[] = {"search_url", "whisper", "whisper_model", "mcp"};
+    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) jw_kstr(&w, keys[i], field(f, keys[i]));
+    post_settings(&w, "Tools saved.");
+}
+
+static void a_sandbox_net(const char *v, const jval *f) {
+    jw w;
+    jw_init(&w);
+    jw_obj(&w);
+    jw_kbool(&w, "sandbox_net", !strcmp(v, "1"));
+    post_settings(&w, !strcmp(v, "1") ? "Commands can use the network." : "Commands have no network.");
+}
+
+static void on_rule_removed(int status, jval **body, intptr_t arg) {
+    if (status != 200) toast_add(net_error(status, *body), NULL, true);
+    refetch(F_STATE);
+}
+
+static void a_mem_del(const char *v, const jval *f) {   // "SCOPE:ID"
+    const char *colon = strchr(v, ':');
+    if (!colon) return;
+    char scope[32];
+    snprintf(scope, sizeof(scope), "%.*s", (int)(colon - v), v);
+    buf u = {0};
+    url_id(&u, "/api/memory/", scope, "/");
+    buf_url(&u, colon + 1);
+    net_req("DELETE", buf_str(&u), NULL, on_rule_removed, 0);
+    buf_free(&u);
+}
+
+static void a_rule_del(const char *v, const jval *f) {   // "PROJECT:N"
+    const char *colon = strchr(v, ':');
+    if (!colon) return;
+    char project[32];
+    snprintf(project, sizeof(project), "%.*s", (int)(colon - v), v);
+    buf u = {0};
+    url_id(&u, "/api/projects/", project, "/allow/");
+    buf_s(&u, colon + 1);
+    net_req("DELETE", buf_str(&u), NULL, on_rule_removed, 0);
+    buf_free(&u);
+}
+
 static void a_tg_save(const char *v, const jval *f) {
     jw w;
     jw_init(&w);
     jw_obj(&w);
     jw_kstr(&w, "telegram_token", field(f, "token"));
     post_settings(&w, *field(f, "token") ? "Telegram bot saved. Now pair your account." : "Telegram is off.");
+}
+
+static void a_remote_save(const char *v, const jval *f) {
+    if (!*field(f, "key")) return;
+    jw w;
+    jw_init(&w);
+    jw_obj(&w);
+    jw_kstr(&w, "remote_key", field(f, "key"));
+    post_settings(&w, "Remote key saved.");
+}
+
+static void a_remote_off(const char *v, const jval *f) {
+    jw w;
+    jw_init(&w);
+    jw_obj(&w);
+    jw_kstr(&w, "remote_key", "");
+    post_settings(&w, "Remote access is off.");
 }
 
 static void a_tg_unpair(const char *v, const jval *f) {
@@ -210,7 +296,8 @@ static void a_view(const char *v, const jval *f) {
     if (!strcmp(v, "chat")) {
         if (S.cur[0]) open_session(S.cur);
         else open_draft(S.draft_project);
-    } else go_view(!strcmp(v, "asters") ? V_ASTERS : !strcmp(v, "settings") ? V_SETTINGS : V_MONITOR);
+    } else go_view(!strcmp(v, "asters") ? V_ASTERS : !strcmp(v, "settings") ? V_SETTINGS : !strcmp(v, "search") ? V_SEARCH
+                                                                                                   : V_MONITOR);
 }
 
 static void a_close(const char *v, const jval *f) { if (S.modal) close_modal(); }
@@ -242,13 +329,16 @@ static const struct {
     action_fn fn;
 } ACTIONS[] = {
     {"open", a_open}, {"new", a_new}, {"del-session", a_del_session}, {"fold", a_fold}, {"unfold", a_unfold},
-    {"send", a_send}, {"stop", a_stop}, {"approve", a_approve}, {"mode", a_mode}, {"effort", a_effort},
+    {"send", a_send}, {"stop", a_stop}, {"undo", a_undo}, {"approve", a_approve}, {"answer", a_answer}, {"goal", a_goal}, {"diff", a_diff},
+    {"draft", a_draft}, {"edit", a_edit}, {"branch", a_branch}, {"search", a_search}, {"hit", a_hit}, {"mode", a_mode}, {"effort", a_effort},
     {"attach", a_attach}, {"unattach", a_unattach}, {"copy", a_copy},
     {"project-new", a_project_new}, {"project-edit", a_project_edit}, {"project-save", a_project_save},
-    {"project-del", a_project_del},
+    {"project-del", a_project_del}, {"rule-del", a_rule_del}, {"mem-del", a_mem_del},
     {"aster-new", a_aster_new}, {"aster-edit", a_aster_edit}, {"aster-save", a_aster_save}, {"aster-del", a_aster_del},
     {"aster-run", a_aster_run}, {"aster-toggle", a_aster_toggle},
-    {"settings-save", a_settings_save}, {"tg-save", a_tg_save}, {"tg-unpair", a_tg_unpair}, {"theme", a_theme},
+    {"settings-save", a_settings_save}, {"tg-save", a_tg_save}, {"tg-unpair", a_tg_unpair},
+    {"remote-save", a_remote_save}, {"remote-off", a_remote_off}, {"theme", a_theme},
+    {"sandbox-net", a_sandbox_net}, {"tools-save", a_tools_save},
     {"view", a_view}, {"close", a_close}, {"toast", a_toast}, {"trace", a_trace}, {"noop", a_noop},
 };
 

@@ -3,11 +3,11 @@
 CC      ?= gcc
 ARCH    ?= -march=native
 CFLAGS  ?= -O3 $(ARCH) -std=gnu23 -fopenmp -Wall -Wextra -Wno-unused-parameter -fno-strict-aliasing -g
-LDLIBS  = -lm -lpthread -luring -ldl
+LDLIBS  = -lm -lpthread -luring -ldl -lpng -lturbojpeg
 
 SRC = src/main.c src/engine.c src/model_fwd.c src/server.c src/http.c src/chat.c src/json.c src/gguf.c \
       src/gpu.c src/quant.c src/tokenizer.c src/sampler.c src/threadpool.c src/expert_cache.c src/diag.c \
-      src/safetensors.c src/convert.c src/util.c $(AGENT)
+      src/safetensors.c src/convert.c src/util.c src/vision.c $(AGENT)
 # the assistant: projects, sessions, tools, permissions, asters, Telegram, terminal client (src/agent)
 AGENT_CORE = $(filter-out src/agent/cli.c src/agent/agent.c src/agent/api.c,$(wildcard src/agent/*.c src/agent/tools/*.c))
 AGENT = $(wildcard src/agent/*.c src/agent/tools/*.c)
@@ -66,14 +66,16 @@ test: asterism tests/test_quant tests/test_tokenizer tests/test_chat tests/test_
 	python3 tests/test_regressions.py
 	python3 tests/code_eval.py --selftest
 
-# the assistant and the web UI, without a model: unit tests, then the whole server against a fake model and Telegram
+# the assistant and the web UI, without a model: unit tests, the whole server against a fake model and Telegram,
+# and the bench's checks against its reference solutions
 test-agent: asterism tests/test_agent tests/test_ui
 	./tests/test_agent
 	./tests/test_ui
 	python3 tests/agent_e2e.py
+	python3 tests/agent_bench.py selftest
 
-tests/test_agent: tests/test_agent.c $(AGENT_CORE) src/json.c $(HDR)
-	$(CC) $(CFLAGS) -o $@ tests/test_agent.c $(AGENT_CORE) src/json.c -lm -lpthread
+tests/test_agent: tests/test_agent.c $(AGENT_CORE) src/json.c src/util.c $(HDR)
+	$(CC) $(CFLAGS) -o $@ tests/test_agent.c $(AGENT_CORE) src/json.c src/util.c -lm -lpthread
 
 tests/test_ui: tests/test_ui.c $(UI_TEST_SRC) $(UI_HDR)
 	$(CC) $(CFLAGS) -o $@ tests/test_ui.c $(UI_TEST_SRC) -lm
@@ -99,6 +101,10 @@ tests/test_threadpool: tests/test_threadpool.c src/threadpool.c
 tests/test_forward: tests/test_forward.c src/gpu.c src/model_fwd.c src/quant.c src/threadpool.c src/util.c
 	$(CC) $(CFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ tests/test_forward.c src/gpu.c src/quant.c src/threadpool.c src/util.c -lm -lpthread -ldl
 
+# the vision encoder on one picture, for tests/ref_vision.py (needs the converted vision weights)
+tests/test_vision: tests/test_vision.c src/vision.c src/gguf.c src/gpu.c src/model_fwd.c src/quant.c src/threadpool.c src/util.c $(HDR)
+	$(CC) $(CFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ tests/test_vision.c src/vision.c src/gguf.c src/gpu.c src/quant.c src/threadpool.c src/util.c -lm -lpthread -ldl -lpng -lturbojpeg
+
 tests/test_tokenizer: tests/test_tokenizer.c src/tokenizer.c src/json.c src/util.c
 	$(CC) $(CFLAGS) -o $@ $^ -lm
 
@@ -106,6 +112,6 @@ tests/bench_matvec: tests/bench_matvec.c src/quant.c src/threadpool.c src/util.c
 	$(CC) $(CFLAGS) -o $@ $^ -lm -lpthread
 
 clean:
-	rm -rf build asterism libasterism_cuda.so tests/test_quant tests/test_tokenizer tests/test_chat tests/test_chat_parse tests/test_forward tests/test_kernels tests/test_kernels_avx2 tests/test_threadpool tests/bench_matvec tools/hwprobe tests/test_agent tests/test_ui
+	rm -rf build asterism libasterism_cuda.so tests/test_quant tests/test_tokenizer tests/test_chat tests/test_chat_parse tests/test_forward tests/test_kernels tests/test_kernels_avx2 tests/test_threadpool tests/bench_matvec tools/hwprobe tests/test_agent tests/test_ui tests/test_vision
 
 .PHONY: all test test-agent clean

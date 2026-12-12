@@ -24,6 +24,9 @@ typedef struct {
 
 void convert_opts_default(convert_opts *o);
 int convert_run(const convert_opts *o);
+// the vision encoder (model.visual.*) into a file of its own, in F16: exact for the BF16 source (int8 activations
+// lost 10% of the embeddings, measured with tests/ref_vision.py)
+int convert_vision(const char *src_dir, const char *out_path);
 uint64_t convert_expert_blob_bytes(int type);
 
 #endif

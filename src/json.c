@@ -358,6 +358,26 @@ void jw_int(jw *w, int64_t v) {
 void jw_bool(jw *w, bool v) { sep(w); wput(w, v ? "true" : "false", v ? 4 : 5); }
 void jw_null(jw *w) { sep(w); wput(w, "null", 4); }
 void jw_raw(jw *w, const char *raw) { sep(w); wput(w, raw, strlen(raw)); }
+
+void jw_val(jw *w, const jval *v) {
+    if (!v) { jw_null(w); return; }
+    switch (v->type) {
+    case JNULL: jw_null(w); break;
+    case JBOOL: jw_bool(w, v->b); break;
+    case JNUM: jw_num(w, v->num); break;
+    case JSTR: jw_strn(w, v->str, v->len); break;
+    case JARR:
+        jw_arr(w);
+        for (const jval *x = v->child; x; x = x->next) jw_val(w, x);
+        jw_arr_end(w);
+        break;
+    case JOBJ:
+        jw_obj(w);
+        for (const jval *x = v->child; x; x = x->next) { jw_key(w, x->key); jw_val(w, x); }
+        jw_obj_end(w);
+        break;
+    }
+}
 void jw_kstr(jw *w, const char *k, const char *v) { jw_key(w, k); jw_str(w, v); }
 void jw_knum(jw *w, const char *k, double v) { jw_key(w, k); jw_num(w, v); }
 void jw_kint(jw *w, const char *k, int64_t v) { jw_key(w, k); jw_int(w, v); }

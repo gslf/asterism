@@ -6,6 +6,7 @@
 #include "views.h"
 
 void view_attach(buf *b) {
+    if (S.edit_at >= 0) buf_s(b, "<span class=\"chip edit\">✎ Editing <button data-a=\"edit\" data-v=\"-1\" title=\"Cancel\">✕</button></span>");
     for (int i = 0; i < S.npicks; i++) {
         const pick *p = &S.picks[i];
         static const char *CLASS[] = {"up", "up", "", "fail"};

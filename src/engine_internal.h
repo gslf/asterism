@@ -2,6 +2,7 @@
 #ifndef ASTERISM_ENGINE_INTERNAL_H
 #define ASTERISM_ENGINE_INTERNAL_H
 
+#include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -106,6 +107,38 @@ typedef struct {             // a state saved on disk: the first n tokens of som
     int64_t used;            // file modification time: the LRU order
 } q_dsnap;
 
+#define Q_RMARK_MAX 16
+typedef struct {             // the recurrent state at the start of a user message, on disk: the first n tokens by hash
+    uint64_t hash;
+    int n;
+} q_rmark;
+
+// the vision encoder (vision.c), its weights mapped from their own file
+typedef struct {
+    const float *ln1_w, *ln1_b, *qkv_b, *o_b, *ln2_w, *ln2_b, *up_b, *down_b;
+    lin qkv, o, up, down;
+} v_block;
+typedef struct {
+    gguf_file *g;
+    lin patch;
+    const float *patch_b, *pos;
+    v_block B[V_DEPTH];
+    const float *mln_w, *mln_b, *mup_b, *mdown_b;
+    lin mup, mdown;
+} q_vision;
+
+// a picture of a prompt: its token run and, once read, the embeddings of those tokens
+#define Q_IMG_MAX 16
+typedef struct {
+    uint64_t hash;           // of its file (0: free slot)
+    int32_t first;           // id of its first token
+    int rows, cols;          // tokens per column and per row (the patch grid is twice that)
+    uint8_t *rgb;            // resized to rows x cols blocks of 32 x 32 pixels, RGB (until encoded)
+    float *emb;              // [rows * cols][Q_H] (NULL until encoded)
+    int pins;                // requests that still need it
+    double used;
+} q_image;
+
 struct asterism_engine {
     asterism_opts opt;
     gguf_file *g;
@@ -157,6 +190,9 @@ struct asterism_engine {
     int ctx;
     q_state st;
     int n_past;
+    const gen_opts *pf_opts;  // the request being read, told of its progress (NULL: none)
+    void *pf_ud;
+    int pf_from, pf_total;
     int32_t *hist;
     q_state ck;              // recurrent state checkpoint (S, conv, ple_conv) taken at position ck_pos
     int ck_pos;              // -1: none
@@ -181,6 +217,10 @@ struct asterism_engine {
     q_dsnap dsnap[Q_DSNAP_MAX];
     int n_dsnap;
     uint64_t dsnap_saved, dsnap_loaded, dsnap_tokens;  // files written, restored, prompt tokens those restores skipped
+    q_rmark rmark[Q_RMARK_MAX];  // oldest first
+    int n_rmark;
+    uint64_t rmark_saved, rmark_loaded, rmark_tokens;
+    int tok_user, tok_tool_response;  // what opens a user message, and tool results sent as one
     uint64_t state_bytes;    // attention cache + recurrent state, for the memory report
     // scratch for one forward call
     float *X, *Xn, *xin, *y, *inj, *tmp, *tmp2, *big;
@@ -195,6 +235,8 @@ struct asterism_engine {
     void *units;             // [Q_N_EXPERT] tokens routed to each expert (model_fwd.c)
     asterism_act *acts;           // [Q_MAX_T] activation scratch (up to 4H wide)
     float **att_scr;         // per-thread attention scratch
+    int32_t (*rpos)[3];      // rope positions (t, h, w) of slots [rpos_base, rpos_base + Q_MAX_T + 3)
+    int rpos_base;
     int32_t *att_sel;        // [Q_MAX_T][selected tokens] QSA selection
     int *att_nsel;
     float e4m3[256];         // FP8 decode table
@@ -209,6 +251,12 @@ struct asterism_engine {
     double *imx_exp;         // [layers + MTP][512][H + FF]: experts' gate|up and down inputs
     uint64_t *imx_exp_n;     // [layers + MTP][512]
     int imx_layer;           // layer of the MoE block running
+    // pictures
+    q_vision *vision;        // NULL: no vision weights
+    q_image img[Q_IMG_MAX];
+    pthread_mutex_t img_mu;
+    uint64_t img_encoded;
+    double img_seconds;
     const char *state;
     double t_loaded;
     char model_name[64];
@@ -224,6 +272,13 @@ bool q_bind_lin(lin *m, int type, int rows, int cols, const uint8_t *data);
 uint64_t q_lin_bytes(const lin *W);
 int q_imx_register(asterism_engine *e, const char *name, int cols);
 void q_imx_write(asterism_engine *e);
+void q_lin_mm(asterism_engine *e, const lin *W, const float *X, int ldx, int n, float *Y, int ldy);
+// rope positions (t, h, w) of slots [from, to): text advances one per token, a picture's tokens sit on its grid
+void q_positions(const int32_t *hist, int from, int to, int32_t (*pos)[3]);
+// vision.c
+bool q_vision_open(asterism_engine *e, const char *path, char *err, size_t errlen);
+void q_vision_close(asterism_engine *e);
+void q_image_embedding(asterism_engine *e, int p, float *out);   // the image token at hist[p]
 void q_gpu_init(asterism_engine *e);
 void q_gpu_close(asterism_engine *e);
 void q_head(asterism_engine *e, const hcw *mixer, const float *X, int n, const int *logits_rows, int n_logits, float *out_logits);

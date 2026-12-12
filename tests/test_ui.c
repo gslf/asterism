@@ -533,6 +533,22 @@ static void test_plan_and_steer(void) {
     event("{\"seq\":68,\"type\":\"message\",\"session\":\"s1\",\"n\":7,\"message\":{\"role\":\"user\",\"content\":\"[Note]\",\"note\":true}}");
     HAS(region("hist"), "<div id=\"m7\" class=\"msg note\"><div class=\"pnote\">");
     LACKS(region("hist"), "[Note]");
+    // the context fills up: the model writes the summary, which then replaces the older messages for it
+    event("{\"seq\":69,\"type\":\"compacting\",\"session\":\"s1\",\"on\":true}");
+    event("{\"seq\":70,\"type\":\"delta\",\"session\":\"s1\",\"c\":\"## Goal\"}");
+    buf c = {0};
+    view_status(&c);
+    HAS(buf_str(&c), "Compacting the context");
+    buf_free(&c);
+    HAS(region("live"), "Goal");
+    event("{\"seq\":71,\"type\":\"message\",\"session\":\"s1\",\"n\":8,\"message\":{\"role\":\"user\",\"content\":"
+          "\"## Goal\\nship it\",\"compact\":true,\"kept\":5}}");
+    event("{\"seq\":72,\"type\":\"compacting\",\"session\":\"s1\",\"on\":false}");
+    HAS(region("hist"), "<div id=\"m8\" class=\"msg note\"><details class=\"compact\"");
+    HAS(region("hist"), "<summary>⁂ Context compacted</summary>");
+    HAS(region("hist"), "ship it");
+    LACKS(region("live"), "Goal");
+    HAS(region("plan"), "Plan <span>1/3</span>");   // the turn and its plan go on
     // the working line counts minutes
     S.started = now_s() - 73;
     buf b = {0};
@@ -540,12 +556,178 @@ static void test_plan_and_steer(void) {
     HAS(buf_str(&b), "1 min 13 s");
     buf_free(&b);
     // stopped with steps left: the plan stays in view; once every step is done it goes
-    event("{\"seq\":69,\"type\":\"busy\",\"session\":\"s1\",\"busy\":false}");
+    event("{\"seq\":73,\"type\":\"busy\",\"session\":\"s1\",\"busy\":false}");
     HAS(region("plan"), "<div class=\"plan\">");
     LACKS(region("controls"), "data-a=\"stop\"");
-    event("{\"seq\":70,\"type\":\"message\",\"session\":\"s1\",\"n\":8,\"message\":{\"role\":\"tool\",\"tool_call_id\":\"p2\","
+    event("{\"seq\":74,\"type\":\"message\",\"session\":\"s1\",\"n\":9,\"message\":{\"role\":\"tool\",\"tool_call_id\":\"p2\","
           "\"name\":\"plan\",\"ok\":true,\"plan\":[{\"step\":\"Read\",\"status\":\"completed\"}]}}");
     CHECK(!*region("plan"));
+}
+
+// The latest turn that changed files can be undone, from a button under its last reply, between turns.
+static void test_undo(void) {
+    action("open", "s1", "{}");
+    answer("GET", "/api/sessions/s1", 200,
+           "{\"seq\":80,\"session\":{\"id\":\"s1\",\"project\":\"p1\",\"title\":\"T\",\"mode\":\"auto\",\"effort\":\"low\"},"
+           "\"busy\":false,\"undo\":2,\"workdir\":\"/h/web\",\"files_dir\":\"/d/f\",\"messages\":["
+           "{\"role\":\"user\",\"content\":\"one\"},{\"role\":\"assistant\",\"content\":\"first\"},"
+           "{\"role\":\"user\",\"content\":\"two\"},{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[]},"
+           "{\"role\":\"assistant\",\"content\":\"second\"}],\"live\":null}");
+    event("{\"seq\":81,\"type\":\"busy\",\"session\":\"s1\",\"busy\":true}");
+    LACKS(region("hist"), "data-a=\"undo\"");   // not while a turn runs
+    event("{\"seq\":82,\"type\":\"busy\",\"session\":\"s1\",\"busy\":false}");
+    const char *h = region("hist");
+    const char *m4 = strstr(h, "id=\"m4\"");
+    CHECK(m4 && strstr(m4, "data-a=\"undo\""));   // under the turn's last reply only
+    CHECK(strstr(h, "data-a=\"undo\"") > m4);
+    g_nfetch = 0;
+    action("undo", "", "{}");
+    CHECK(find_fetch("POST", "/api/sessions/s1/undo") >= 0);
+    event("{\"seq\":83,\"type\":\"message\",\"session\":\"s1\",\"n\":5,\"message\":{\"role\":\"user\","
+          "\"content\":\"[The user undid...]\",\"undo\":true}}");
+    event("{\"seq\":84,\"type\":\"undo\",\"session\":\"s1\",\"turn\":-1}");
+    h = region("hist");
+    LACKS(h, "data-a=\"undo\"");
+    HAS(h, "<div id=\"m5\" class=\"msg note\"><div class=\"pnote\">↶ Changes undone</div>");
+    LACKS(h, "[The user undid");
+}
+
+// pictures: one the user attached, a screenshot the model took, and one it opened outside the files folder
+static void test_pictures(void) {
+    action("open", "s1", "{}");
+    answer("GET", "/api/sessions/s1", 200,
+           "{\"seq\":85,\"session\":{\"id\":\"s1\",\"project\":\"p1\",\"title\":\"T\",\"mode\":\"auto\",\"effort\":\"low\"},"
+           "\"busy\":false,\"undo\":0,\"workdir\":\"/h/web\",\"files_dir\":\"/d/f\",\"messages\":["
+           "{\"role\":\"user\",\"content\":\"see\\n\\n[Attached, in /d/f: a b.png, notes.txt]\",\"files\":[\"a b.png\",\"notes.txt\"]},"
+           "{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":["
+           "{\"id\":\"w1\",\"type\":\"function\",\"function\":{\"name\":\"web\",\"arguments\":\"{}\"}},"
+           "{\"id\":\"r1\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{}\"}}]},"
+           "{\"role\":\"tool\",\"tool_call_id\":\"w1\",\"ok\":true,\"content\":\"saved\",\"pictures\":[\"/d/f/shot-1.png\"]},"
+           "{\"role\":\"tool\",\"tool_call_id\":\"r1\",\"ok\":true,\"content\":\"read\",\"pictures\":[\"/h/web/logo.png\"]},"
+           "{\"role\":\"assistant\",\"content\":\"ok\"}],\"live\":null}");
+    const char *h = region("view");
+    HAS(h, "<a class=\"timg\" target=\"_blank\" href=\"/api/sessions/s1/files/a%20b.png\"><img alt=\"\" "
+           "src=\"/api/sessions/s1/files/a%20b.png\"></a>");
+    HAS(h, "<a class=\"chip\" download href=\"/api/sessions/s1/files/notes.txt\">📄 notes.txt</a>");
+    HAS(h, "</details><a class=\"timg\" target=\"_blank\" href=\"/api/sessions/s1/files/shot-1.png\">");
+    LACKS(h, "logo.png\"");   // not in the files folder: nothing to show it from
+}
+
+// the engine reads the prompt, the model writes a file, asks a question; the turn's files with a diff
+static void test_turn_extras(void) {
+    action("open", "s1", "{}");
+    answer("GET", "/api/sessions/s1", 200,
+           "{\"seq\":90,\"session\":{\"id\":\"s1\",\"project\":\"p1\",\"title\":\"T\",\"mode\":\"auto\",\"effort\":\"low\"},"
+           "\"busy\":false,\"undo\":0,\"workdir\":\"/h/web\",\"files_dir\":\"/d/f\",\"messages\":["
+           "{\"role\":\"user\",\"content\":\"one\"},{\"role\":\"assistant\",\"content\":\"first\"}],"
+           "\"changes\":{\"0\":[{\"path\":\"/h/web/src/a<b>.c\",\"status\":\"changed\",\"kind\":\"text\",\"added\":3,"
+           "\"removed\":1,\"size\":40},{\"path\":\"/d/f/chart.png\",\"status\":\"written\",\"kind\":\"binary\",\"added\":0,"
+           "\"removed\":0,\"size\":2048}]},\"live\":null}");
+    const char *h = region("view");   // the whole view is drawn again, the messages with it
+    HAS(h, "Files <span>2</span>");
+    HAS(h, "src/a&lt;b&gt;.c");   // inside the work folder: without it
+    HAS(h, "<span class=\"plus\">+3</span><span class=\"minus\">−1</span>");
+    HAS(h, ">chart.png");
+    HAS(h, "href=\"/api/sessions/s1/changed?turn=0&amp;path=%2Fd%2Ff%2Fchart.png\"");
+    g_nfetch = 0;
+    action("diff", "0:0", "{}");
+    int i = find_fetch("GET", "/api/sessions/s1/diff?turn=0&path=%2Fh%2Fweb%2Fsrc%2Fa%3Cb%3E.c");
+    CHECK(i >= 0);
+    HAS(region("m1"), "<span class=\"spin\">");
+    answer("GET", "/api/sessions/s1/diff?turn=0&path=%2Fh%2Fweb%2Fsrc%2Fa%3Cb%3E.c", 200,
+           "{\"diff\":\"@@ -1,2 +1,2 @@\\n a\\n-<old>\\n+new\\n\"}");
+    h = region("m1");
+    HAS(h, "<span class=\"hunk\">@@ -1,2 +1,2 @@</span>");
+    HAS(h, "<span class=\"del\">-&lt;old&gt;</span>");
+    HAS(h, "<span class=\"add\">+new</span>");
+    action("diff", "0:1", "{}");   // an image: shown, not compared
+    h = region("m1");
+    LACKS(h, "class=\"diff\"");
+    HAS(h, "<img class=\"cimg\" alt=\"\" src=\"/api/sessions/s1/changed?turn=0&amp;path=%2Fd%2Ff%2Fchart.png\">");
+    action("diff", "0:1", "{}");
+    LACKS(region("m1"), "cimg");
+
+    event("{\"seq\":91,\"type\":\"busy\",\"session\":\"s1\",\"busy\":true}");
+    event("{\"seq\":92,\"type\":\"message\",\"session\":\"s1\",\"n\":2,\"message\":{\"role\":\"user\",\"content\":\"two\"}}");
+    event("{\"seq\":93,\"type\":\"progress\",\"session\":\"s1\",\"done\":1024,\"total\":4096,\"secs\":30}");
+    buf c = {0};
+    view_status(&c);
+    HAS(buf_str(&c), "Reading the prompt 25% · 1 min 30 s left");
+    buf_clear(&c);
+    event("{\"seq\":94,\"type\":\"call\",\"session\":\"s1\",\"i\":0,\"id\":\"c1\",\"name\":\"write_file\","
+          "\"a\":\"{\\\"path\\\":\\\"site/index.html\\\",\\\"content\\\":\\\"<html>\"}");
+    view_status(&c);
+    HAS(buf_str(&c), "Writing index.html · ");
+    LACKS(buf_str(&c), "Reading");
+    buf_free(&c);
+    event("{\"seq\":95,\"type\":\"question\",\"session\":\"s1\",\"id\":\"q1\",\"i\":0,\"text\":\"Which <color>?\","
+          "\"options\":[\"red\",\"blue <dark>\"],\"pending\":true}");
+    h = region("live");
+    HAS(h, "Which &lt;color&gt;?");
+    HAS(h, "data-a=\"answer\" data-v=\"1\">blue &lt;dark&gt;</button>");
+    g_nfetch = 0;
+    action("answer", "1", "{}");
+    i = find_fetch("POST", "/api/sessions/s1/answer");
+    CHECK(i >= 0 && strstr(g_fetch[i].body, "\"id\":\"q1\"") && strstr(g_fetch[i].body, "\"text\":\"blue <dark>\""));
+    event("{\"seq\":96,\"type\":\"question\",\"session\":\"s1\",\"id\":\"q1\",\"pending\":false,\"answer\":\"blue <dark>\"}");
+    LACKS(region("live"), "data-a=\"answer\"");
+    event("{\"seq\":97,\"type\":\"question\",\"session\":\"s2\",\"id\":\"q2\",\"text\":\"?\",\"options\":[],\"pending\":true}");
+    HAS(region("toasts"), "Hello has a question.");
+    // the turn ends: its files come
+    event("{\"seq\":98,\"type\":\"message\",\"session\":\"s1\",\"n\":3,\"message\":{\"role\":\"assistant\",\"content\":\"done\"}}");
+    event("{\"seq\":99,\"type\":\"changes\",\"session\":\"s1\",\"turn\":2,\"files\":[{\"path\":\"/h/web/site/index.html\","
+          "\"status\":\"added\",\"kind\":\"text\",\"added\":12,\"removed\":0,\"size\":300}]}");
+    event("{\"seq\":100,\"type\":\"busy\",\"session\":\"s1\",\"busy\":false}");
+    h = strstr(region("hist"), "id=\"m3\"");   // the turn ended: every message is drawn again
+    CHECK(h && strstr(h, "site/index.html") && strstr(h, "<span class=\"cst added\">new</span>"));
+    event("{\"seq\":101,\"type\":\"changes\",\"session\":\"s1\",\"turn\":2,\"files\":[]}");   // undone
+    LACKS(region("m3"), "site/index.html");
+
+    // a long goal: its bar, its steps, and what can be done to it
+    event("{\"seq\":102,\"type\":\"goal\",\"session\":\"s1\",\"goal\":{\"text\":\"Port <it>\",\"state\":\"running\","
+          "\"step\":2,\"why\":\"\",\"notes\":[\"a\"]}}");
+    h = region("plan");
+    HAS(h, "<div class=\"goalbar running\">");
+    HAS(h, ">Port &lt;it&gt;</span><span class=\"gs\">step 2 · running</span>");
+    HAS(h, "data-a=\"goal\" data-v=\"pause\">Pause</button>");
+    g_nfetch = 0;
+    action("goal", "pause", "{}");
+    i = find_fetch("POST", "/api/sessions/s1/send");
+    CHECK(i >= 0 && strstr(g_fetch[i].body, "\"text\":\"/goal pause\""));
+    event("{\"seq\":103,\"type\":\"goal\",\"session\":\"s1\",\"goal\":{\"text\":\"Port\",\"state\":\"paused\","
+          "\"step\":2,\"why\":\"paused by the user\",\"notes\":[]}}");
+    h = region("plan");
+    HAS(h, "step 2 · paused · paused by the user");
+    HAS(h, "data-v=\"resume\">Resume</button>");
+    event("{\"seq\":104,\"type\":\"message\",\"session\":\"s1\",\"n\":4,\"message\":{\"role\":\"user\",\"compact\":true,"
+          "\"goal\":true,\"step\":3,\"kept\":5,\"content\":\"[Goal, step 3: Port]\"}}");
+    HAS(region("hist"), "◎ Goal · step 3");
+    event("{\"seq\":105,\"type\":\"goal\",\"session\":\"s1\",\"goal\":null}");
+    LACKS(region("plan"), "goalbar");
+}
+
+static void test_search(void) {
+    action("view", "search", "{}");
+    HAS(region("view"), "id=\"find\"");
+    g_nfetch = 0;
+    action("search", "build <x>", "{}");
+    HAS(region("found"), "class=\"spin\"");
+    CHECK(find_fetch("GET", "/api/search?q=build%20%3Cx%3E") >= 0);
+    answer("GET", "/api/search?q=build%20%3Cx%3E", 200,
+           "[{\"session\":\"s1\",\"title\":\"Fix the Build\",\"project\":\"p1\",\"n\":-1,\"text\":\"\"},"
+           "{\"session\":\"s1\",\"title\":\"Fix the Build\",\"project\":\"p1\",\"n\":3,\"role\":\"assistant\","
+           "\"text\":\"…the build of <x> works\"}]");
+    const char *f = region("found");
+    HAS(f, "Fix the <mark>Build</mark> <span>· Web &lt;app&gt;</span>");
+    HAS(f, "the <mark>build</mark> of <mark>&lt;x&gt;</mark> works");
+    HAS(f, "data-a=\"hit\" data-v=\"s1:3\"");
+    action("search", "", "{}");
+    LACKS(region("found"), "hit");
+    g_nfetch = 0;
+    action("hit", "s1:3", "{}");
+    CHECK(find_fetch("GET", "/api/sessions/s1") >= 0);
+    answer("GET", "/api/sessions/s1", 200, SNAPSHOT);
+    CHECK(S.view == V_CHAT && !strcmp(g_op, "reveal") && !strcmp(g_arg, "m3"));
 }
 
 int main(void) {
@@ -558,6 +740,10 @@ int main(void) {
     test_events();
     test_snapshot_mid_turn();
     test_plan_and_steer();
+    test_undo();
+    test_pictures();
+    test_turn_extras();
+    test_search();
     test_attach_and_send();
     test_draft();
     test_views();

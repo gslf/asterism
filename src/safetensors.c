@@ -65,7 +65,7 @@ static bool load_header(st_model *m, int fi, char *err, size_t errlen) {
         x->dtype = parse_dtype(json_str(json_get(t, "dtype"), "?"));
         jval *sh = json_get(t, "shape");
         x->ndim = sh ? (int)sh->len : 0;
-        for (int d = 0; d < x->ndim && d < 4; d++) x->shape[d] = json_int(json_at(sh, (size_t)d), 0);
+        for (int d = 0; d < x->ndim && d < 8; d++) x->shape[d] = json_int(json_at(sh, (size_t)d), 0);
         jval *off = json_get(t, "data_offsets");
         uint64_t s = (uint64_t)json_int(json_at(off, 0), 0), e = (uint64_t)json_int(json_at(off, 1), 0);
         x->file = fi;

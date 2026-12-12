@@ -102,6 +102,7 @@ static void walk(const char *dir, const char *rel, int *budget, file_fn fn, void
         char abs[4096], r[4096];
         snprintf(abs, sizeof(abs), "%s/%s", dir, names[i]);
         snprintf(r, sizeof(r), "%s%s%s", rel, *rel ? "/" : "", names[i]);
+        if (tool_secret(abs)) continue;
         if (os_is_dir(abs)) walk(abs, r, budget, fn, ud);
         else { (*budget)--; fn(ud, abs, r); }
     }
@@ -116,7 +117,7 @@ static void tree(out_t *o, const char *dir, int depth, int indent) {
         snprintf(abs, sizeof(abs), "%s/%s", dir, names[i]);
         if (os_is_dir(abs)) {
             addf(o, "%*s%s/", indent, "", names[i]);
-            if (depth > 1 && !skipped(names[i])) tree(o, abs, depth - 1, indent + 2);
+            if (depth > 1 && !skipped(names[i]) && !tool_secret(abs)) tree(o, abs, depth - 1, indent + 2);
         } else {
             size_text(sz, sizeof(sz), os_size(abs));
             addf(o, "%*s%s  %s", indent, "", names[i], sz);

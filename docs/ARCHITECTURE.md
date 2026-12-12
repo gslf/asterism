@@ -12,15 +12,16 @@
 | `convert.c`, `safetensors.c` | official FP8 checkpoint → ⁂ asterism GGUF; streams while the download is still running (reads the `hfget` journal) |
 | `quant.c` | LUT quants, Hadamard rotation, quantizer; matvec, batched, int8 GEMM and F16 GEMM kernels ([QUANTIZATION.md](QUANTIZATION.md)) |
 | `model_fwd.c` | forward pass: hyper-connections, n-gram embedding, Gated DeltaNet, QSA attention, MoE, MTP layer, two-stage head |
+| `vision.c` | pictures: PNG/JPEG decoding, resizing, the vision encoder (27 ViT blocks, F16) and its merger; picture tokens and their embeddings ([below](#pictures)) |
 | `expert_cache.c` | io_uring + O_DIRECT expert cache with LRFU eviction ([STREAMING.md](STREAMING.md)) |
 | `engine.c` | loading, memory budget, sequence state and checkpoints, generation and speculative loops ([SPECULATIVE.md](SPECULATIVE.md)) |
 | `threadpool.c` | hybrid-CPU thread pool |
 | `diag.c` | stage / phase / roofline counters, Perfetto traces, Prometheus ([DIAGNOSTICS.md](DIAGNOSTICS.md)) |
 | `tokenizer.c` | NFC + Qwen pre-tokenizer split + byte-level BPE |
 | `chat.c` | C port of the chat template; reasoning / content / tool-call stream parser |
-| `server.c`, `http.c` | OpenAI-compatible API, SSE, web UI ([API.md](API.md)) |
+| `server.c`, `http.c` | OpenAI-compatible and Anthropic-style APIs, SSE, web UI ([API.md](API.md)) |
 | `gguf.c`, `json.c`, `sampler.c`, `util.c` | infrastructure |
-| `agent/` | the assistant ([AGENT.md](AGENT.md)): `run.c` the turn loop, `prompt.c` the request to the model, `model.c` the model client, `store.c` projects and sessions on disk, `api.c` the `/api` routes, `events.c` live events, `asters.c` + `schedule.c` scheduled agents, `telegram*.c` the bot, `cli.c` `asterism chat`, `os.c` running programs and paths, `hclient.c` a small HTTP client |
+| `agent/` | the assistant ([AGENT.md](AGENT.md)): `run.c` the turn loop, `prompt.c` the request to the model and context compaction, `undo.c` the files kept for undo, `changes.c` + `diff.c` what each turn changed, `sandbox.c` + `tools/judge.c` where commands run and which only read, `jobs.c` background commands, `goal.c` long goals, `memory.c` + `diary.c` + `skills.c` what later sessions know, `night.c` the night work, `mcp.c` MCP servers, `allow.c` calls allowed for good, `model.c` the model client, `store.c` projects and sessions on disk, `api.c` the `/api` routes, `events.c` live events, `asters.c` + `schedule.c` scheduled agents, `telegram*.c` the bot, `cli.c` `asterism chat`, `os.c` running programs and paths, `hclient.c` a small HTTP client |
 | `agent/tools/` | the tools, one table in `registry.c`; each file holds a few tools |
 | `../web/ui/` | the web UI in C, compiled to WebAssembly; `web/app.js` only passes DOM events, requests and timers between the browser and it |
 
@@ -67,6 +68,12 @@ The attention caches are positional. The DeltaNet state, its short convolutions 
 - **MTP cache:** filled one position behind the main model.
 
 
+## Pictures
+
+A picture becomes one token per 32 × 32 pixels, at most 640 (1024 × 640 pixels, its shape kept, sides rounded to 32). Each token's id carries the picture's grid and a hash of its bytes, so a prompt with the same picture matches the same states and checkpoints. The server keeps up to 16 pictures; the encoder runs only when one of a picture's tokens is first read, so a prompt resumed from a state does not read it again.
+
+The encoder follows the official code: 16 × 16 patches, learned positions interpolated to the grid, 2D rotary positions, full attention within the picture, then 2 × 2 patches merged into one token. Its weights stay F16: with Q8 the embeddings were 10% off. The model places picture tokens with 3D positions (time, row, column). `tests/ref_vision.py` compares the encoder with the official code: relative error 2e-5.
+
 ## Threading
 
 `tp_for` hands out chunks of rows through an atomic cursor, so fast P-cores simply take more chunks than E-cores and there are no stragglers.
@@ -83,3 +90,5 @@ The attention caches are positional. The DeltaNet state, its short convolutions 
   - tokenizer vs HF `tokenizers` (`tests/tokenizer_parity.py`);
   - chat template vs Jinja (`tests/chat_parity.py`).
 - **Code quality.** `tests/code_eval.py` gives the served model C and JavaScript tasks with hidden tests. Its `--selftest` checks the tests against reference solutions.
+- **Vision.** `tests/test_vision` writes the engine's picture embeddings; `tests/ref_vision.py` compares them, and the resize, with the official code.
+- **The assistant.** `tests/agent_bench.py` runs whole assistant tasks and measures results, time and tokens ([AGENT.md](AGENT.md#the-bench)).

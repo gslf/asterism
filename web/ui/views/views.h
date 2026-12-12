@@ -32,6 +32,9 @@ void plan_steps(buf *b, const jval *plan);   // a plan's steps as a list
 void view_composer(buf *b);
 void view_controls(buf *b);
 void view_attach(buf *b);
+/* search.c */
+void view_search(buf *b);
+void view_found(buf *b);      // the results
 /* asters.c, settings.c, monitor.c, modal.c */
 void view_asters(buf *b);
 void view_settings(buf *b);

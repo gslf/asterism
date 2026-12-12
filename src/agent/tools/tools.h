@@ -13,7 +13,7 @@
 // What a call can do, from the least to the most dangerous. The session's permission mode decides which risks
 // need the user's OK: manual asks for all of them but RISK_NONE, auto only for RISK_EXEC, full for none.
 typedef enum {
-    RISK_NONE,    // changes nothing outside the turn: the plan
+    RISK_NONE,    // changes nothing but the assistant's own data: the plan, memory, skills
     RISK_READ,    // only reads, or talks to the user
     RISK_WRITE,   // creates or changes files inside the work folder
     RISK_EXEC,    // runs programs, deletes, uses the network, schedules work, or writes outside the work folder
@@ -25,6 +25,7 @@ typedef struct {
     const char *session;     // session id
     const char *project;     // project id
     volatile int *cancel;    // nonzero when the user stopped the turn
+    char **picture;          // a tool that makes or reads a picture sets *picture (malloc'ed path): the model sees it
 } tool_ctx;
 
 typedef struct {
@@ -37,7 +38,7 @@ typedef struct {
 } tool;
 
 const tool *tool_find(const char *name);
-char *tools_json(void);                                  // the OpenAI "tools" array of every tool (malloc'ed)
+char *tools_json(void);   // the OpenAI "tools" array of every tool, with the skills there are now (malloc'ed)
 tool_risk tool_risk_of(const tool *t, const tool_ctx *c, const jval *args);
 // A one-line description of a call for approval prompts, e.g. "run_command: make test" (malloc'ed).
 char *tool_summary(const char *name, const jval *args);
@@ -51,6 +52,12 @@ bool tool_needs_ok(const char *mode, tool_risk r);
 #define TOOL_OUT_MAX (16 * 1024)   // longest result given to the model
 char *tool_path(const tool_ctx *c, const char *path);   // absolute path (malloc'ed); relative to the work folder
 bool tool_inside(const tool_ctx *c, const char *abs);   // inside the work folder or the session's files folder
+bool tool_secret(const char *abs);                      // a place of keys or passwords, which no tool uses
+char **tool_secret_places(int *n);                      // those places, absolute (free with os_free_list)
+// The command judge (judge.c): true when a shell command only reads files inside the work or files folder.
+bool judge_reads_only(const tool_ctx *c, const char *cmd);
+const char *tool_picture_kind(const char *abs);         // "PNG" or "JPEG" for a picture the model can see, else NULL
+void tool_set_picture(const tool_ctx *c, const char *abs);
 char *tool_printf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 const char *arg_str(const jval *args, const char *key, const char *def);
 long long arg_int(const jval *args, const char *key, long long def);
@@ -68,12 +75,26 @@ char *tool_list_files(const tool_ctx *c, const jval *a, bool *ok);
 char *tool_search_text(const tool_ctx *c, const jval *a, bool *ok);
 bool glob_match(const char *pattern, const char *path);   // *, ? and ** (any folders)
 char *tool_run_command(const tool_ctx *c, const jval *a, bool *ok);
-char *tool_fetch_url(const tool_ctx *c, const jval *a, bool *ok);
+tool_risk risk_run_command(const tool_ctx *c, const jval *a);
+char *tool_jobs(const tool_ctx *c, const jval *a, bool *ok);
+char *tool_goal(const tool_ctx *c, const jval *a, bool *ok);
+char *tool_mcp(const tool_ctx *c, const jval *a, bool *ok);
+tool_risk risk_mcp(const tool_ctx *c, const jval *a);
+char *tool_web(const tool_ctx *c, const jval *a, bool *ok);
+tool_risk risk_web(const tool_ctx *c, const jval *a);
+// Documents (docs.c): PDF, Word, Excel, PowerPoint, OpenDocument
+typedef enum { DOC_NONE, DOC_PDF, DOC_TEXT, DOC_SHEET, DOC_SLIDES } doc_kind;
+doc_kind doc_kind_of(const char *path);                                 // by its extension
+char *doc_text(const tool_ctx *c, const char *abs, char **err);         // its text (malloc'ed), or NULL and *err
+bool doc_make(const tool_ctx *c, const char *abs, const char *content, char **err);   // from HTML, or CSV for sheets
 char *html_to_text(const char *html);                     // tags removed, entities decoded, blank runs squeezed
 char *tool_notify(const tool_ctx *c, const jval *a, bool *ok);
 char *tool_asters(const tool_ctx *c, const jval *a, bool *ok);
 tool_risk risk_asters(const tool_ctx *c, const jval *a);
 char *tool_plan(const tool_ctx *c, const jval *a, bool *ok);
+char *tool_ask_user(const tool_ctx *c, const jval *a, bool *ok);   // the turn asks (run.c); here only an error
+char *tool_memory(const tool_ctx *c, const jval *a, bool *ok);
+char *tool_skill(const tool_ctx *c, const jval *a, bool *ok);
 
 // The plan (plan.c). A plan is a JSON array of {step, status}; status is pending, in_progress or completed.
 char *plan_json(const jval *args, char *err, size_t errlen);   // a plan call's steps, checked (malloc'ed); NULL + err

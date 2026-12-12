@@ -166,3 +166,38 @@ float asterism_e4m3_to_f32(uint8_t x) {
     else v = (1.0f + (float)m / 8.0f) * __builtin_ldexpf(1.0f, (int)e - 7);
     return s ? -v : v;
 }
+
+static const char B64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+char *asterism_base64(const void *data, size_t n) {
+    const unsigned char *p = data;
+    char *out = malloc((n + 2) / 3 * 4 + 1), *o = out;
+    for (size_t i = 0; i < n; i += 3) {
+        const unsigned v = (unsigned)p[i] << 16 | (i + 1 < n ? (unsigned)p[i + 1] << 8 : 0) | (i + 2 < n ? p[i + 2] : 0);
+        *o++ = B64[v >> 18 & 63];
+        *o++ = B64[v >> 12 & 63];
+        *o++ = i + 1 < n ? B64[v >> 6 & 63] : '=';
+        *o++ = i + 2 < n ? B64[v & 63] : '=';
+    }
+    *o = 0;
+    return out;
+}
+
+void *asterism_unbase64(const char *s, size_t *n) {
+    const size_t len = strlen(s);
+    unsigned char *out = malloc(len / 4 * 3 + 3);
+    size_t k = 0;
+    unsigned v = 0;
+    int bits = 0;
+    for (size_t i = 0; i < len; i++) {
+        const char c = s[i];
+        if (c == '=' || c == '\n' || c == '\r' || c == ' ') continue;
+        const char *at = strchr(B64, c);
+        if (!c || !at) { free(out); return NULL; }
+        v = v << 6 | (unsigned)(at - B64);
+        bits += 6;
+        if (bits >= 8) { bits -= 8; out[k++] = (unsigned char)(v >> bits); }
+    }
+    *n = k;
+    return out;
+}

@@ -2,6 +2,7 @@
 // An aster has a schedule, a prompt and, optionally, a check command that runs first: with `when` set to fails,
 // succeeds or changes, the model wakes only on that result, so a quiet hour costs no model time.
 // Each run that wakes the model is a new session in the aster's project; the last ASTER_KEEP runs are kept.
+// An `until` command ends the repetition: when it succeeds, before a run, the aster turns off and the user is told.
 #ifndef ASTERISM_AGENT_ASTERS_H
 #define ASTERISM_AGENT_ASTERS_H
 
@@ -19,6 +20,7 @@ typedef struct {
     char schedule[96];        // see schedule.h
     char check[1024];         // shell command run before waking the model; "" = none
     char when[12];            // always, fails, succeeds or changes
+    char until[1024];         // shell command: when it succeeds, the aster is done; "" = none
     char mode[8];             // permission mode of its runs
     char *prompt;             // what to do on each run (malloc'ed)
     bool enabled;

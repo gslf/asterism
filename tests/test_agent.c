@@ -11,14 +11,20 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "../src/agent/allow.h"
 #include "../src/agent/asters.h"
+#include "../src/agent/diary.h"
+#include "../src/agent/memory.h"
+#include "../src/agent/skills.h"
 #include "../src/agent/events.h"
 #include "../src/agent/hclient.h"
 #include "../src/agent/os.h"
 #include "../src/agent/prompt.h"
+#include "../src/agent/sandbox.h"
 #include "../src/agent/schedule.h"
 #include "../src/agent/store.h"
 #include "../src/agent/tools/tools.h"
+#include "../src/agent/undo.h"
 
 static int g_run, g_failed;
 
@@ -258,11 +264,55 @@ static void test_tools(void) {
     HAS(r, "     2| two");
     HAS(r, "(3 lines)");
     free(r);
+    // keys and passwords: no tool reads, lists or changes them, in any mode
+    char *home = strdup(tmp_path("home"));
+    os_mkdirs(tmp_path("home/.ssh"));
+    os_write_file(tmp_path("home/.ssh/id_ed25519"), "SECRET-KEY\n", 11);
+    os_write_file(tmp_path("home/notes.txt"), "SECRET-KEY is not here\n", 23);
+    const char *old_home = getenv("HOME");
+    char *saved_home = old_home ? strdup(old_home) : NULL;
+    setenv("HOME", home, 1);
+    char *args = tool_printf("{\"path\":\"%s/.ssh/id_ed25519\"}", home);
+    r = call(&ok, "read_file", args);
+    CHECK(!ok);
+    HAS(r, "holds keys or passwords");
+    free(r);
+    free(args);
+    args = tool_printf("{\"from\":\"%s/notes.txt\",\"to\":\"%s/.ssh/notes.txt\"}", home, home);
+    r = call(&ok, "move_path", args);
+    CHECK(!ok && os_exists(tmp_path("home/notes.txt")));
+    free(r);
+    free(args);
+    args = tool_printf("{\"pattern\":\"SECRET\",\"path\":\"%s\"}", home);
+    r = call(&ok, "search_text", args);
+    HAS(r, "notes.txt");
+    CHECK(!strstr(r, "id_ed25519"));
+    free(r);
+    free(args);
+    if (saved_home) setenv("HOME", saved_home, 1);
+    else unsetenv("HOME");
+    free(saved_home);
+    free(home);
     r = call(&ok, "read_file", "{\"path\":\"src/a.txt\",\"offset\":2,\"limit\":1}");
     HAS(r, "     2| two");
     CHECK(!strstr(r, "three"));
     HAS(r, "[more: read on with offset=3]");
     free(r);
+    // without limit a long file stops near 4 KB; with limit it shows what was asked
+    {
+        char *rows = malloc(150 * 64 + 1);
+        size_t n = 0;
+        for (int i = 1; i <= 150; i++) n += (size_t)sprintf(rows + n, "%d,2026-01-%02d,widget,%d.50,North\n", i, i % 28 + 1, i * 7);
+        os_write_file(tmp_path("work/rows.csv"), rows, n);
+        free(rows);
+        r = call(&ok, "read_file", "{\"path\":\"rows.csv\"}");
+        CHECK(ok && strlen(r) < 4096 + 400);
+        HAS(r, "[more: read on with offset=");
+        free(r);
+        r = call(&ok, "read_file", "{\"path\":\"rows.csv\",\"limit\":150}");
+        HAS(r, "   150| 150,");
+        free(r);
+    }
 
     r = call(&ok, "edit_file", "{\"path\":\"src/a.txt\",\"old_text\":\"two\",\"new_text\":\"TWO\"}");
     CHECK(ok);
@@ -353,14 +403,14 @@ static void test_tools(void) {
     CHECK(!ok);
     free(r);
 
-    r = call(&ok, "fetch_url", "{\"url\":\"file:///etc/passwd\"}");
+    r = call(&ok, "web", "{\"action\":\"fetch\",\"url\":\"file:///etc/passwd\"}");
     CHECK(!ok);
     HAS(r, "http");
     free(r);
 
     char *all = tools_json();
     jval *v = json_parse(all, strlen(all), NULL, 0);
-    CHECK(v && v->type == JARR && v->len == 12);
+    CHECK(v && v->type == JARR && v->len == 17);
     for (size_t i = 0; v && i < v->len; i++) {
         const char *name = json_str(json_path(json_at(v, i), "function.name"), "");
         CHECK(tool_find(name) != NULL);
@@ -402,8 +452,13 @@ static void test_permissions(void) {
     CHECK(risk("move_path", "{\"from\":\"a\",\"to\":\"b\"}") == RISK_WRITE);
     CHECK(risk("move_path", "{\"from\":\"a\",\"to\":\"/tmp/b\"}") == RISK_EXEC);
     CHECK(risk("delete_path", "{\"path\":\"a\"}") == RISK_EXEC);
-    CHECK(risk("run_command", "{\"command\":\"ls\"}") == RISK_EXEC);
-    CHECK(risk("fetch_url", "{\"url\":\"http://x\"}") == RISK_EXEC);
+    CHECK(risk("run_command", "{\"command\":\"ls\"}") == RISK_READ);   // the judge: it only reads
+    CHECK(risk("run_command", "{\"command\":\"make\"}") == (sandbox_ready() ? RISK_WRITE : RISK_EXEC));
+    CHECK(risk("run_command", "{\"command\":\"make\",\"outside_sandbox\":true}") == RISK_EXEC);
+    CHECK(risk("web", "{\"action\":\"fetch\",\"url\":\"http://x\"}") == RISK_EXEC);
+    CHECK(risk("web", "{\"action\":\"search\",\"query\":\"x\"}") == RISK_EXEC);
+    CHECK(risk("web", "{\"action\":\"render\",\"url\":\"site/index.html\"}") == RISK_READ);
+    CHECK(risk("web", "{\"action\":\"screenshot\",\"url\":\"file:///etc/passwd\"}") == RISK_EXEC);
     CHECK(risk("asters", "{\"action\":\"list\"}") == RISK_READ);
     CHECK(risk("asters", "{\"action\":\"create\"}") == RISK_EXEC);
     CHECK(risk("asters", "{\"action\":\"delete\"}") == RISK_EXEC);
@@ -419,6 +474,67 @@ static void test_permissions(void) {
                              {false, true, true, true}};
     for (int m = 0; m < 4; m++)
         for (int k = 0; k < 4; k++) CHECK(tool_needs_ok(modes[m], (tool_risk)k) == need[m][k]);
+}
+
+// The command judge: what only reads runs without asking in auto mode.
+static void test_judge(void) {
+    puts("judge");
+    static const char *const READS[] = {
+        "ls", "ls -la src", "cat a.txt", "grep -rn TODO .", "grep -n '^\\[' settings.ini | head -100",
+        "wc -l app.log && grep -c E42 app.log && grep E42 app.log | head",
+        "cut -c1-10 app.log | sort -u | head -20 && echo --- && cut -c12-13 app.log | sort | uniq -c",
+        "grep -E '^2026-11-30T10:' app.log | grep -oE 'err=[A-Z0-9]+' | sort | uniq -c",
+        "grep -c \"err=E42($|[^0-9])\" app.log", "find . -type f -name '*.c' | sort", "head -20 src/*.c",
+        "sed -n '10,20p' a.txt", "sed -n '/start/,/end/p' a.txt", "sed 's/a/b/g' a.txt", "git status", "git log --oneline -5",
+        "git diff HEAD~1 -- src", "git -C src log", "git branch -a", "awk -F, '{print $2}' data.csv | sort -n",
+        "awk '$1>=604' a.txt", "jq '.items[0]' data.json", "diff a.txt b.txt", "cd src && ls && cat main.c",
+        "test -f a.txt && echo yes", "ls 2>/dev/null; echo done >/dev/null 2>&1", "cat < a.txt", "date +%F",
+        "stat -c %s a.txt", "du -sh .", "tail -n 5 log.txt", "command -v gcc", "rg --files src",
+    };
+    static const char *const ASKS[] = {
+        "rm a.txt", "make", "python3 x.py", "cat /etc/passwd", "cat ~/.ssh/id_ed25519", "ls ..", "cd .. && ls",
+        "grep -r x /etc", "echo hi > a.txt", "cat a.txt | tee b.txt", "sed -i 's/a/b/' a.txt", "sed 's/a/b/w out' a.txt",
+        "sed '1e date' a.txt", "find . -delete", "find . -exec rm {} \\;", "git commit -m x", "git push", "git branch x",
+        "git tag v1", "git -c core.pager=sh log", "git diff --output=x", "sort -o out a.txt", "awk '{print > \"x\"}' a.txt",
+        "awk '{system(\"rm x\")}' a.txt", "cat $HOME/x", "cat `which ls`", "echo $(id)", "ls &", "(ls)", "ls | sh",
+        "xargs rm < list", "curl http://x", "VAR=1 ls", "./ls", "cat <<EOF\nx\nEOF", "uniq a.txt b.txt", "xxd -r a b",
+        "tree -o out", "date -s 10:00", "cat a.txt > /tmp/x", "ls /", "rg --pre sh x", "bash -c ls", "env",
+    };
+    for (size_t i = 0; i < sizeof(READS) / sizeof(READS[0]); i++) {
+        const bool r = judge_reads_only(&g_ctx, READS[i]);
+        if (!r) printf("  judge should allow: %s\n", READS[i]);
+        CHECK(r);
+    }
+    for (size_t i = 0; i < sizeof(ASKS) / sizeof(ASKS[0]); i++) {
+        const bool r = judge_reads_only(&g_ctx, ASKS[i]);
+        if (r) printf("  judge should ask: %s\n", ASKS[i]);
+        CHECK(!r);
+    }
+}
+
+// The sandbox: writes only in the work and files folders, no network, keys hidden.
+static void test_sandbox(void) {
+    puts("sandbox");
+    if (!sandbox_ready()) { puts("  (no bubblewrap here: skipped)"); return; }
+    bool ok;
+    char *out = call(&ok, "run_command", "{\"command\":\"echo in > inside.txt && cat inside.txt\"}");
+    CHECK(ok);
+    HAS(out, "in");
+    free(out);
+    CHECK(os_exists(tmp_path("work/inside.txt")));
+    out = call(&ok, "run_command", "{\"command\":\"touch $HOME/asterism-sandbox-test\"}");
+    CHECK(!ok);
+    HAS(out, "Read-only file system");
+    free(out);
+    out = call(&ok, "run_command", "{\"command\":\"ls -A $HOME/.ssh 2>/dev/null | wc -l\"}");
+    HAS(out, "0\n");
+    free(out);
+    out = call(&ok, "run_command", "{\"command\":\"echo x > /tmp/scratch && cat /tmp/scratch\"}");   // its own /tmp
+    CHECK(ok);
+    free(out);
+    out = call(&ok, "run_command", "{\"command\":\"exec 3<>/dev/tcp/1.1.1.1/53\"}");
+    CHECK(!ok);
+    free(out);
 }
 
 // ---------------------------------------------------------------------------------------------------- the plan
@@ -502,7 +618,7 @@ static void test_prompt(void) {
                         "\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{}\"}}]},"
                         "{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"name\":\"read_file\",\"content\":\"x\",\"ok\":true}]";
     jval *msgs = json_parse(small, strlen(small), NULL, 0);
-    char *req = prompt_request("SYSTEM", "[CTX]", msgs, "low", 32768, "[]");
+    char *req = prompt_request("SYSTEM", "[CTX]", msgs, "low", "[]", NULL, 0, false);
     jval *r = json_parse(req, strlen(req), NULL, 0);
     const jval *m = json_get(r, "messages");
     CHECK(m && m->len == 4 && !strcmp(json_str(json_get(json_at(m, 0), "content"), ""), "SYSTEM"));
@@ -516,40 +632,325 @@ static void test_prompt(void) {
     json_free(r);
     free(req);
     json_free(msgs);
+}
 
-    // a long session: the oldest messages go, the rest starts at a user message, the system text says so
+// a session that fills the context: the user's request, a plan, 20 files read, one written, a failing command
+static char *long_session(int *n) {
     jw w;
     jw_init(&w);
     jw_arr(&w);
+    jw_raw(&w, "{\"role\":\"user\",\"content\":\"fix the build; do not touch main.c\"}");
+    jw_raw(&w, "{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"p\",\"function\":{\"name\":\"plan\","
+               "\"arguments\":\"{}\"}}],\"stats\":{\"prompt\":2000,\"generated\":40}}");
+    jw_raw(&w, "{\"role\":\"tool\",\"tool_call_id\":\"p\",\"name\":\"plan\",\"content\":\"ok\",\"ok\":true,"
+               "\"plan\":[{\"step\":\"read\",\"status\":\"completed\"},{\"step\":\"fix\",\"status\":\"in_progress\"}]}");
     char big[3001];
     memset(big, 'a', 3000);
     big[3000] = 0;
-    for (int i = 0; i < 20; i++) {
-        big[0] = (char)('A' + i);
+    *n = 3;
+    for (int i = 0; i < 20; i++, *n += 2) {
+        char id[16], args[64];
+        snprintf(id, sizeof(id), "c%d", i);
+        snprintf(args, sizeof(args), "{\"path\":\"f%d.c\"}", i);
         jw_obj(&w);
-        jw_kstr(&w, "role", i % 2 ? "assistant" : "user");
+        jw_kstr(&w, "role", "assistant");
+        jw_kstr(&w, "content", "");
+        jw_key(&w, "tool_calls");
+        jw_arr(&w);
+        jw_obj(&w);
+        jw_kstr(&w, "id", id);
+        jw_key(&w, "function");
+        jw_obj(&w);
+        jw_kstr(&w, "name", i == 18 ? "write_file" : i == 19 ? "run_command" : "read_file");
+        jw_kstr(&w, "arguments", i == 19 ? "{\"command\":\"make\"}" : args);
+        jw_obj_end(&w);
+        jw_obj_end(&w);
+        jw_arr_end(&w);
+        jw_key(&w, "stats");
+        jw_obj(&w);
+        jw_kint(&w, "prompt", 2100 + i * 1500);
+        jw_kint(&w, "generated", 50);
+        jw_obj_end(&w);
+        jw_obj_end(&w);
+        jw_obj(&w);
+        jw_kstr(&w, "role", "tool");
+        jw_kstr(&w, "tool_call_id", id);
+        jw_kstr(&w, "name", i == 18 ? "write_file" : i == 19 ? "run_command" : "read_file");
         jw_kstr(&w, "content", big);
+        jw_kbool(&w, "ok", i != 19);
         jw_obj_end(&w);
     }
     jw_arr_end(&w);
-    msgs = json_parse(w.buf, w.len, NULL, 0);
-    req = prompt_request("SYSTEM", "[CTX]", msgs, "none", 4096, "[]");
-    r = json_parse(req, strlen(req), NULL, 0);
-    m = json_get(r, "messages");
-    CHECK(m->len > 2 && m->len < 20);
-    CHECK(!strcmp(json_str(json_get(json_at(m, 0), "content"), ""), "SYSTEM"));   // the opening stays the same
-    CHECK(!strcmp(json_str(json_get(json_at(m, 1), "role"), ""), "user"));
-    HAS(json_str(json_get(json_at(m, 1), "content"), ""), "[CTX]");
-    HAS(json_str(json_get(json_at(m, 1), "content"), ""), "left out");
-    CHECK(json_str(json_get(json_at(m, m->len - 1), "content"), "")[0] == 'A' + 19);        // the newest stays
-    size_t kept = 0;
-    for (size_t i = 2; i < m->len; i++) kept += strlen(json_str(json_get(json_at(m, i), "content"), ""));
-    kept += 3001;   // the first, without the context
-    CHECK(kept <= 16000 * 6 / 10);   // down to 60% of the room, so the next cut is far away
+    return w.buf;
+}
+
+static void test_compact(void) {
+    puts("compact");
+    int n;
+    char *text = long_session(&n);
+    jval *msgs = json_parse(text, strlen(text), NULL, 0);
+    CHECK(msgs && (int)msgs->len == n);
+    // the latest reply as the engine counted it, and the result after it by size
+    const int tokens = prompt_tokens(msgs, 5000);
+    CHECK(tokens == 2100 + 19 * 1500 + 50 + (3000 + 64) / 2);
+    CHECK(prompt_full(msgs, 5000, 32768) && prompt_full(msgs, 5000, 40000) && !prompt_full(msgs, 5000, 40960));
+    CHECK(prompt_summary_tokens(4096) == 1024 && prompt_summary_tokens(32768) == 4096 && prompt_summary_tokens(1 << 20) == 4096);
+
+    // the newest replies with their results, about an eighth of the context
+    const int kept = prompt_tail(msgs, 32768);
+    const jval *first = json_at(msgs, (size_t)kept);
+    CHECK(!strcmp(json_str(json_get(first, "role"), ""), "assistant"));
+    CHECK(kept == n - 4);   // 2 calls of 3 KB in 8 KB
+    CHECK(prompt_tail(msgs, 4096) == n);   // not even the latest result fits: the summary has it
+
+    char *ask = prompt_compact_ask(32768);
+    HAS(ask, "## Facts");
+    HAS(ask, "600 words");
+    free(ask);
+    char *ledger = prompt_ledger(NULL, msgs, kept, "## Goal\nmake it build", 32768);
+    HAS(ledger, "1. fix the build; do not touch main.c");
+    HAS(ledger, "Files changed: f18.c (written).");
+    HAS(ledger, "Commands run: 1, 1 failed. The latest: `make` (failed).");
+    HAS(ledger, "Plan: 1. [completed] read; 2. [in_progress] fix.");
+    HAS(ledger, "## Goal\nmake it build");
+    CHECK(!strstr(ledger, "read_file"));
+
+    // the request after the compaction: the ledger with the session's context, then the kept messages
+    jw w;
+    jw_init(&w);
+    jw_raw(&w, text);
+    w.len--;   // reopen the array
+    w.buf[w.len] = 0;
+    jw_raw(&w, ",");
+    jw_obj(&w);
+    jw_kstr(&w, "role", "user");
+    jw_kstr(&w, "content", ledger);
+    jw_kbool(&w, "compact", true);
+    jw_kint(&w, "kept", kept);
+    jw_obj_end(&w);
+    jw_raw(&w, "]");
+    jval *after = json_parse(w.buf, w.len, NULL, 0);
+    CHECK(after && (int)after->len == n + 1);
+    char *req = prompt_request("SYSTEM", "[CTX]", after, "low", "[]", NULL, 0, false);
+    jval *r = json_parse(req, strlen(req), NULL, 0);
+    const jval *m = json_get(r, "messages");
+    CHECK(m && (int)m->len == 2 + (n - kept));
+    HAS(json_str(json_get(json_at(m, 1), "content"), ""), "[CTX]\n\n[Summary of this session");
+    CHECK(!strcmp(json_str(json_get(json_at(m, 2), "role"), ""), "assistant"));
+    CHECK(!json_get(r, "max_tokens"));
+    // no reply since: estimated by size, far below the limit
+    const int now = prompt_tokens(after, 5000);
+    CHECK(now > 0 && now < 16384 && !prompt_full(after, 5000, 4096));   // and no second compaction before a reply
     json_free(r);
     free(req);
-    json_free(msgs);
+    // the summary request: the prompt as it is, then the ask
+    req = prompt_request("SYSTEM", "[CTX]", msgs, "low", "[]", "SUM", 4096, false);
+    r = json_parse(req, strlen(req), NULL, 0);
+    m = json_get(r, "messages");
+    CHECK((int)m->len == n + 2 && !strcmp(json_str(json_get(json_at(m, m->len - 1), "content"), ""), "SUM"));
+    CHECK(json_num(json_get(r, "max_tokens"), 0) == 4096);
+    json_free(r);
+    free(req);
+    json_free(after);
     jw_free(&w);
+    free(ledger);
+    json_free(msgs);
+
+    // a long message is cut in the middle, never inside a character
+    char *longmsg = malloc(4100);
+    strcpy(longmsg, "[{\"role\":\"user\",\"content\":\"");
+    for (int i = 0; i < 1500; i++) strcat(longmsg, "è");
+    strcat(longmsg, "\"}]");
+    jval *one = json_parse(longmsg, strlen(longmsg), NULL, 0);
+    char *cut = prompt_ledger(NULL, one, 1, NULL, 32768);
+    int lead = 0, cont = 0;
+    for (const unsigned char *p = (const unsigned char *)strstr(cut, "1. "); *p; p++) lead += *p == 0xC3, cont += *p == 0xA8;
+    CHECK(lead == cont && lead < 1500 && strstr(cut, " […] "));
+    free(cut);
+    json_free(one);
+    free(longmsg);
+
+    session_info s;
+    CHECK(store_session_new(CHAT_PROJECT, "undo", &s));
+
+    // undo: a changed file, a deleted folder and a new file go back to how they were before the turn
+    os_mkdirs(tmp_path("u/d"));
+    os_write_file(tmp_path("u/a.txt"), "A", 1);
+    os_write_file(tmp_path("u/d/x.txt"), "X", 1);
+    CHECK(undo_latest(s.id) == -1);
+    undo_save(s.id, 4, tmp_path("u/a.txt"));
+    undo_save(s.id, 4, tmp_path("u/d"));
+    undo_save(s.id, 4, tmp_path("u/new.txt"));
+    os_write_file(tmp_path("u/a.txt"), "B", 1);
+    undo_save(s.id, 4, tmp_path("u/a.txt"));   // saved once per turn: the first state counts
+    os_rmtree(tmp_path("u/d"));
+    os_write_file(tmp_path("u/new.txt"), "N", 1);
+    undo_save(s.id, 9, tmp_path("u/a.txt"));    // a later turn
+    os_write_file(tmp_path("u/a.txt"), "C", 1);
+    CHECK(undo_latest(s.id) == 9);
+    int turn;
+    char uerr[100];
+    char *what = undo_last(s.id, &turn, uerr, sizeof(uerr));
+    CHECK(turn == 9 && what && strstr(what, "restored"));
+    free(what);
+    size_t un;
+    char *a = os_read_file(tmp_path("u/a.txt"), &un);
+    CHECK(a && !strcmp(a, "B"));
+    free(a);
+    what = undo_last(s.id, &turn, uerr, sizeof(uerr));
+    CHECK(turn == 4 && what && strstr(what, "removed"));
+    free(what);
+    a = os_read_file(tmp_path("u/a.txt"), &un);
+    char *x = os_read_file(tmp_path("u/d/x.txt"), &un);
+    CHECK(a && !strcmp(a, "A") && x && !strcmp(x, "X") && !os_exists(tmp_path("u/new.txt")));
+    free(a);
+    free(x);
+    CHECK(!undo_last(s.id, &turn, uerr, sizeof(uerr)) && strstr(uerr, "no changes"));
+    free(text);
+}
+
+// ---------------------------------------------------------------------------------------------------- allowed calls
+
+static void test_allow(void) {
+    puts("allow");
+    jval *make = json_parse("{\"command\":\" make test \"}", strlen("{\"command\":\" make test \"}"), NULL, 0);
+    jval *other = json_parse("{\"command\":\"make\"}", strlen("{\"command\":\"make\"}"), NULL, 0);
+    const char *p1 = "{\"action\":\"fetch\",\"url\":\"https://example.com/a?b\"}";
+    const char *p2 = "{\"action\":\"render\",\"url\":\"http://example.com:80/x\"}";
+    jval *page = json_parse(p1, strlen(p1), NULL, 0), *page2 = json_parse(p2, strlen(p2), NULL, 0);
+    jval *none = json_parse("{}", strlen("{}"), NULL, 0);
+    CHECK(!allow_has("pa", "run_command", make, RISK_EXEC));
+    CHECK(allow_add("pa", "run_command", make, RISK_EXEC));
+    CHECK(allow_has("pa", "run_command", make, RISK_EXEC));
+    CHECK(!allow_has("pa", "run_command", other, RISK_EXEC));   // the same command only
+    CHECK(!allow_has("pb", "run_command", make, RISK_EXEC));    // in that project only
+    CHECK(allow_add("pa", "web", page, RISK_EXEC));
+    CHECK(allow_has("pa", "web", page2, RISK_EXEC));            // the same site
+    CHECK(allow_add("pa", "write_file", none, RISK_WRITE));
+    CHECK(allow_has("pa", "write_file", none, RISK_WRITE));
+    CHECK(!allow_has("pa", "write_file", none, RISK_EXEC));     // not outside the work folder
+    char *j = allow_json("pa");
+    HAS(j, "\"match\":\"make test\"");
+    HAS(j, "\"match\":\"example.com\"");
+    free(j);
+    CHECK(allow_remove("pa", 0));
+    CHECK(!allow_has("pa", "run_command", make, RISK_EXEC));
+    CHECK(!allow_remove("pa", 7));
+    allow_delete_project("pa");
+    CHECK(!allow_has("pa", "web", page, RISK_EXEC));
+    json_free(make);
+    json_free(other);
+    json_free(page);
+    json_free(page2);
+    json_free(none);
+}
+
+// ---------------------------------------------------------------------------------------------------- memory
+
+static void test_memory(void) {
+    puts("memory");
+    tool_ctx mc = {.workdir = tmp_path("work"), .session = "s9", .project = "pm"};
+    bool ok;
+    char *out = tool_run("memory", "{\"action\":\"save\",\"text\":\"The staging server is staging.example.org, port 7311\"}", &mc, &ok);
+    CHECK(ok);
+    HAS(out, "saved as m");
+    free(out);
+    os_write_file(tmp_path("work/deploy.sh"), "v1", 2);
+    out = tool_run("memory", "{\"action\":\"save\",\"text\":\"Deploy with deploy.sh\",\"files\":[\"deploy.sh\"]}", &mc, &ok);
+    free(out);
+    out = tool_run("memory", "{\"action\":\"save\",\"scope\":\"global\",\"rule\":true,\"text\":\"Answer in Italian\"}", &mc, &ok);
+    HAS(out, "rule");
+    free(out);
+    out = tool_run("memory", "{\"action\":\"save\",\"scope\":\"session\",\"text\":\"tests take 3 minutes\"}", &mc, &ok);
+    free(out);
+    out = tool_run("memory", "{\"action\":\"search\",\"query\":\"staging port\"}", &mc, &ok);
+    HAS(out, "7311");
+    CHECK(!strstr(out, "Italian"));
+    free(out);
+    out = tool_run("memory", "{\"action\":\"search\",\"query\":\"tests\"}", &mc, &ok);
+    HAS(out, "session] tests take 3 minutes");
+    free(out);
+    sleep(1);
+    os_write_file(tmp_path("work/deploy.sh"), "v2", 2);   // the file a memory is about changed
+    out = tool_run("memory", "{\"action\":\"search\",\"query\":\"deploy\"}", &mc, &ok);
+    HAS(out, "deploy.sh changed since");
+    free(out);
+    char *rules = memory_rules("pm");
+    HAS(rules, "- Answer in Italian");
+    free(rules);
+    CHECK(memory_count("pm") == 2);
+    CHECK(memory_count("other") == 0);
+    char *notes = memory_notes("s9");
+    HAS(notes, "tests take 3 minutes");
+    free(notes);
+    out = tool_run("memory", "{\"action\":\"list\"}", &mc, &ok);
+    char id[16] = "";
+    const char *at = strstr(out, "[m");
+    if (at) snprintf(id, sizeof(id), "%.*s", (int)strcspn(at + 1, ","), at + 1);
+    free(out);
+    char *del = tool_printf("{\"action\":\"delete\",\"id\":\"%s\"}", id);
+    out = tool_run("memory", del, &mc, &ok);
+    CHECK(ok);
+    free(out);
+    free(del);
+    out = tool_run("memory", "{\"action\":\"delete\",\"id\":\"nope\"}", &mc, &ok);
+    CHECK(!ok);
+    free(out);
+
+    // the session context carries the rules, the count and the diary
+    session_info s = {.created = 0};
+    snprintf(s.id, sizeof(s.id), "s9");
+    project p = {0};
+    snprintf(p.id, sizeof(p.id), "pm");
+    snprintf(p.name, sizeof(p.name), "Demo");
+    snprintf(p.folder, sizeof(p.folder), "%s", tmp_path("work"));
+    const char *turn_json = "[{\"role\":\"user\",\"content\":\"Fix the build\\nplease\"},"
+                            "{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"a\",\"function\":{\"name\":"
+                            "\"edit_file\",\"arguments\":\"{\\\"path\\\":\\\"src/main.c\\\"}\"}}]},"
+                            "{\"role\":\"tool\",\"content\":\"ok\"},{\"role\":\"assistant\",\"content\":\"Fixed: a missing include.\"}]";
+    jval *msgs = json_parse(turn_json, strlen(turn_json), NULL, 0);
+    CHECK(msgs != NULL);
+    diary_turn("pm", "Build", msgs, 0);
+    json_free(msgs);
+    char *ctx = prompt_context(&s, &p, tmp_path("work"), tmp_path("files"));
+    HAS(ctx, "The user's rules:\n- Answer in Italian");
+    HAS(ctx, "Memory: 2 notes");
+    HAS(ctx, "- Asked: Fix the build please");
+    HAS(ctx, "- Changed: main.c");
+    HAS(ctx, "- Answer: Fixed: a missing include.");
+    free(ctx);
+
+    // skills: our own folder and the SKILL.md of other agents
+    char err[200];
+    CHECK(!skill_create("Bad Name", "x", "y", err, sizeof(err)));
+    CHECK(skill_create("release-notes", "When the user asks for \"release notes\"", "1. git log\n2. group by kind", err, sizeof(err)));
+    char *home = strdup(tmp_path("home2"));
+    os_mkdirs(tmp_path("home2/.claude/skills/fold"));
+    const char *fold_md = "---\nname: fold\ndescription: >\n  Long text\n  on two lines.\n---\n\nDo it.\n";
+    os_write_file(tmp_path("home2/.claude/skills/fold/SKILL.md"), fold_md, strlen(fold_md));
+    os_write_file(tmp_path("home2/.claude/skills/fold/extra.md"), "x", 1);
+    const char *old_home = getenv("HOME");
+    char *saved = old_home ? strdup(old_home) : NULL;
+    setenv("HOME", home, 1);
+    char *lines = skills_lines();
+    HAS(lines, "release-notes: When the user asks for 'release notes'");
+    HAS(lines, "fold: Long text on two lines.");
+    free(lines);
+    out = tool_run("skill", "{\"action\":\"use\",\"name\":\"fold\"}", &mc, &ok);
+    CHECK(ok);
+    HAS(out, "Do it.");
+    HAS(out, "extra.md");
+    CHECK(!strstr(out, "description:"));
+    free(out);
+    out = tool_run("skill", "{\"action\":\"use\",\"name\":\"none\"}", &mc, &ok);
+    CHECK(!ok);
+    free(out);
+    char *tj = tools_json();
+    HAS(tj, "The skills: release-notes");
+    free(tj);
+    if (saved) setenv("HOME", saved, 1);
+    free(saved);
+    free(home);
 }
 
 // ---------------------------------------------------------------------------------------------------- store
@@ -749,9 +1150,14 @@ int main(void) {
     test_run();
     test_tools();
     test_permissions();
+    test_judge();
+    test_sandbox();
     test_plan();
     test_prompt();
     test_store();
+    test_compact();
+    test_allow();
+    test_memory();
     test_asters();
     test_events();
     test_sse();

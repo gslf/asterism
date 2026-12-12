@@ -21,9 +21,21 @@ typedef struct {
 int os_run(char *const argv[], const char *cwd, const char *in, size_t in_len, double timeout_s, size_t max_out,
            volatile int *cancel, os_result *r);
 void os_result_free(os_result *r);
+// The same with nothing on its standard input, and its error output dropped: r->out is its output only.
+int os_run_quiet(char *const argv[], const char *cwd, double timeout_s, size_t max_out, volatile int *cancel, os_result *r);
+// The same with its output going to the file log, for programs that run long: waits for the end. *status: its exit
+// code, -1 when it was killed (by cancel, or after timeout_s: *timed_out). -1 when it could not start.
+int os_run_logged(char *const argv[], const char *cwd, const char *log, double timeout_s, volatile int *cancel,
+                  int *status, bool *timed_out);
 
+// Start argv in its own process group with pipes: *to is its standard input, *from its output; its errors go to
+// errlog (NULL: nowhere). env_more: more "NAME=value" (NULL-terminated, may be NULL). The pid, or -1.
+int os_start(char *const argv[], const char *cwd, char *const env_more[], const char *errlog, int *to, int *from);
+void os_stop(int pid);   // kill it and what it started, and reap it
 bool os_mkdirs(const char *path);              // like mkdir -p
 bool os_rmtree(const char *path);              // a file, or a folder and everything in it (links are not followed)
+bool os_copy(const char *from, const char *to);   // a file, or a folder and everything in it; links stay links
+long long os_du(const char *path);             // bytes in a file or folder (links are not followed)
 bool os_is_dir(const char *path);
 bool os_exists(const char *path);
 long long os_size(const char *path);           // -1 when missing

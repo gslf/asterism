@@ -2,6 +2,7 @@
 // Every event has a number. An event counts once for the page (lists, toasts) and once for the open session
 // (the reply being written); numbers already applied are skipped, since the stream may repeat them.
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "app.h"
@@ -31,7 +32,7 @@ static void on_message(jval *ev) {
     S.nmsgs++;
     if (S.append_from < 0) S.append_from = n;
     const char *role = json_str(json_get(m, "role"), "");
-    if (!strcmp(role, "assistant")) {   // the reply is saved: its text leaves the live area
+    if (!strcmp(role, "assistant") || json_bool(json_get(m, "compact"), false)) {   // the reply is saved: its text leaves the live area
         buf_clear(&S.reasoning);
         buf_clear(&S.content);
         S.saved = true;
@@ -48,8 +49,19 @@ static void on_message(jval *ev) {
 
 static void session_event(const char *type, jval *ev) {
     if (!strcmp(type, "message")) on_message(ev);
-    else if (!strcmp(type, "delta")) {
+    else if (!strcmp(type, "compacting")) {
+        S.compacting = json_bool(json_get(ev, "on"), false);
+        S.dirty |= R_LIVE;
+    } else if (!strcmp(type, "progress")) {
         if (S.saved) live_clear();   // the next model call
+        S.read_done = (int)json_int(json_get(ev, "done"), 0);
+        S.read_total = (int)json_int(json_get(ev, "total"), 0);
+        S.read_secs = json_num(json_get(ev, "secs"), 0);
+        S.read_at = now_s();
+        S.dirty |= R_STATUS;
+    } else if (!strcmp(type, "delta")) {
+        if (S.saved) live_clear();   // the next model call
+        S.read_total = 0;
         append(&S.reasoning, json_str(json_get(ev, "r"), NULL));
         append(&S.content, json_str(json_get(ev, "c"), NULL));
         S.dirty |= R_LIVE;
@@ -57,6 +69,7 @@ static void session_event(const char *type, jval *ev) {
         const int i = (int)json_int(json_get(ev, "i"), -1);
         if (i < 0 || i >= MAX_CALLS) return;
         if (S.saved) live_clear();
+        S.read_total = 0;
         live_call *c = &S.calls[i];
         if (i >= S.ncalls) S.ncalls = i + 1;
         if (!c->id[0]) snprintf(c->id, sizeof(c->id), "%s", json_str(json_get(ev, "id"), ""));
@@ -80,11 +93,47 @@ static void session_event(const char *type, jval *ev) {
         } else if (!strcmp(S.approval, json_str(json_get(ev, "id"), ""))) S.approval[0] = 0;
         S.dirty |= R_LIVE;
         calls_changed();
+    } else if (!strcmp(type, "question")) {
+        question_clear();
+        if (json_bool(json_get(ev, "pending"), false)) {
+            snprintf(S.question, sizeof(S.question), "%s", json_str(json_get(ev, "id"), ""));
+            buf_s(&S.question_text, json_str(json_get(ev, "text"), ""));
+            S.question_options = jtake(ev, "options");
+        }
+        S.dirty |= R_LIVE;
+        calls_changed();
+    } else if (!strcmp(type, "changes")) {   // one turn's changed files, all of them
+        char key[16];
+        const int turn = (int)json_int(json_get(ev, "turn"), -1);
+        snprintf(key, sizeof(key), "%d", turn);
+        redraw_message(changes_anchor(turn));   // where they were shown, and below where they go now
+        if (!S.changes) S.changes = json_parse("{}", 2, NULL, 0);
+        json_free(jtake(S.changes, key));
+        jval *files = jtake(ev, "files");
+        if (files && files->len) {
+            free(files->key);
+            files->key = strdup(key);
+            jpush(S.changes, files);
+        } else json_free(files);
+        S.changes_ver++;
+        redraw_message(changes_anchor(turn));
+    } else if (!strcmp(type, "goal")) {
+        json_free(S.goal);
+        S.goal = jtake(ev, "goal");
+        if (S.goal && S.goal->type != JOBJ) { json_free(S.goal); S.goal = NULL; }
+        S.dirty |= R_PLAN;
+    } else if (!strcmp(type, "rewound")) {   // an earlier message was edited: the rest is gone
+        open_session(S.cur);
+    } else if (!strcmp(type, "undo")) {
+        S.undo = (int)json_int(json_get(ev, "turn"), -1);
+        S.dirty |= R_HIST;
     } else if (!strcmp(type, "busy")) {
         S.busy = json_bool(json_get(ev, "busy"), false);
+        S.dirty |= R_HIST;   // the undo button shows only between turns
         if (S.busy) S.started = now_s();
         else {
             live_clear();
+            question_clear();
             S.approval[0] = 0;
             json_free(S.queued);
             S.queued = NULL;
@@ -116,6 +165,14 @@ static void page_event(const char *type, const jval *ev, const char *sid, bool m
         S.dirty |= R_SIDE;
         if (pending && !mine) {
             snprintf(text, sizeof(text), "%.200s is waiting for your approval.", title_of(sid));
+            toast_add(text, sid, false);
+        }
+    } else if (!strcmp(type, "question")) {
+        const bool pending = json_bool(json_get(ev, "pending"), false);
+        idset_put(&S.waiting, sid, pending);
+        S.dirty |= R_SIDE;
+        if (pending && !mine) {
+            snprintf(text, sizeof(text), "%.200s has a question.", title_of(sid));
             toast_add(text, sid, false);
         }
     } else if (!strcmp(type, "notify")) {

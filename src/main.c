@@ -271,6 +271,7 @@ static int qtype_arg(const char *s) {
 }
 
 static int cmd_convert(int argc, char **argv) {
+    bool vision = false;
     convert_opts o;
     convert_opts_default(&o);
     static const struct option lo[] = {
@@ -278,7 +279,7 @@ static int cmd_convert(int argc, char **argv) {
         {"dense", required_argument, 0, 2}, {"hc", required_argument, 0, 3}, {"shared", required_argument, 0, 4},
         {"router", required_argument, 0, 5}, {"ple", required_argument, 0, 6}, {"head", required_argument, 0, 7},
         {"embed", required_argument, 0, 12}, {"layers", required_argument, 0, 8}, {"rot8", no_argument, 0, 9}, {"no-rot8", no_argument, 0, 10},
-        {"no-ngram", no_argument, 0, 11}, {"screen", required_argument, 0, 13}, {"imatrix", required_argument, 0, 14}, {"threads", required_argument, 0, 't'}, {"verbose", no_argument, 0, 'v'}, {0, 0, 0, 0}};
+        {"no-ngram", no_argument, 0, 11}, {"screen", required_argument, 0, 13}, {"imatrix", required_argument, 0, 14}, {"vision", no_argument, 0, 15}, {"threads", required_argument, 0, 't'}, {"verbose", no_argument, 0, 'v'}, {0, 0, 0, 0}};
     int ch;
     optind = 1;
     while ((ch = getopt_long(argc, argv, "s:o:t:v", lo, NULL)) != -1) {
@@ -301,15 +302,18 @@ static int cmd_convert(int argc, char **argv) {
         case 12: o.t_embed = qtype_arg(optarg); break;
         case 13: o.t_head_screen = strcasecmp(optarg, "none") ? qtype_arg(optarg) : 0; break;
         case 14: o.imatrix = optarg; break;
+        case 15: vision = true; break;
         default:
             fprintf(stderr, "usage: asterism convert --src DIR --out FILE [--experts T] [--dense T] [--hc T] [--shared T]\n"
                             "                   [--router T] [--ple T] [--head T] [--screen T|none] [--embed T] [--layers N]\n"
                             "                   [--no-rot8] [--no-ngram] [--imatrix FILE]\n"
+                            "       asterism convert --src DIR --out FILE --vision   the vision encoder alone\n"
                             "types: F16 (exact for BF16 sources), F32, Q8G, Q4L, Q3L, Q2L\n");
             return 1;
         }
     }
     if (!o.src_dir || !o.out_path) { fprintf(stderr, "asterism convert: --src and --out are required\n"); return 1; }
+    if (vision) return convert_vision(o.src_dir, o.out_path);
     return convert_run(&o);
 }
 

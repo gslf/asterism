@@ -24,6 +24,7 @@
 #define ARGS_SHOWN 400   // how much of a tool call's arguments is shown while it is written
 
 static char g_url[512] = "http://127.0.0.1:8080";
+static char g_auth[300];   // "Authorization: Bearer KEY\r\n" for an agent on another computer (--key), or ""
 static char g_sid[32], g_project[32];
 static volatile int g_interrupt;
 static bool g_tty;
@@ -39,7 +40,7 @@ static jval *api(const char *method, const char *path, const char *body) {
     char url[1024];
     snprintf(url, sizeof(url), "%s%s", g_url, path);
     hc_result res;
-    char *text = hc_fetch(method, url, NULL, body, &res);
+    char *text = hc_fetch(method, url, g_auth[0] ? g_auth : NULL, body, &res);
     if (!text) {
         fprintf(stderr, RED "cannot reach ⁂ asterism at %s (%s). Start it with: asterism serve" RESET "\n", g_url, res.err);
         return NULL;
@@ -84,6 +85,7 @@ typedef struct {
     int mode;               // what was printed last: 0 nothing/newline, 1 reasoning, 2 answer, 3 call arguments
     size_t args_shown[16];
     bool plan_shown;        // the whole plan was printed once: then only its progress
+    bool goal;              // follow the long goal's steps until it stops running, not one turn
 } follow;
 
 static void to_mode(follow *f, int m) {
@@ -95,15 +97,44 @@ static void to_mode(follow *f, int m) {
 
 static void answer_approval(const jval *e) {
     char line[64] = "", body[200];
-    printf(YELLOW "⚠ Allow %s? [y/N] " RESET, json_str(json_get(e, "summary"), "this call"));
+    printf(YELLOW "⚠ Allow %s? [y]es / [a]lways / [N]o " RESET, json_str(json_get(e, "summary"), "this call"));
     fflush(stdout);
     if (!g_tty) { printf("\n" DIM "(waiting for an answer in the web UI or on Telegram)" RESET "\n"); return; }
     if (!fgets(line, sizeof(line), stdin)) line[0] = 0;
-    const bool allow = line[0] == 'y' || line[0] == 'Y';
-    snprintf(body, sizeof(body), "{\"id\":\"%s\",\"allow\":%s}", json_str(json_get(e, "id"), ""), allow ? "true" : "false");
+    const bool always = line[0] == 'a' || line[0] == 'A', allow = always || line[0] == 'y' || line[0] == 'Y';
+    snprintf(body, sizeof(body), "{\"id\":\"%s\",\"allow\":%s,\"always\":%s}", json_str(json_get(e, "id"), ""),
+             allow ? "true" : "false", always ? "true" : "false");
     char path[128];
     snprintf(path, sizeof(path), "/api/sessions/%s/approve", g_sid);
     json_free(api("POST", path, body));
+}
+
+// a question of the model: its options numbered; a number picks one, other text is the answer as it is
+static void answer_question(const jval *e) {
+    printf(YELLOW "? %s" RESET "\n", json_str(json_get(e, "text"), ""));
+    int k = 0;
+    const jval *opts = json_get(e, "options");
+    for (const jval *o = opts ? opts->child : NULL; o; o = o->next) printf("  %d. %s\n", ++k, json_str(o, ""));
+    if (!g_tty) { printf(DIM "(waiting for an answer in the web UI or on Telegram)" RESET "\n"); return; }
+    printf(BOLD "› " RESET);
+    fflush(stdout);
+    char line[4096] = "";
+    if (!fgets(line, sizeof(line), stdin)) return;
+    line[strcspn(line, "\n")] = 0;
+    char *end;
+    const long n = strtol(line, &end, 10);
+    const char *text = *line && !*end && n >= 1 && n <= k ? json_str(json_at(opts, (size_t)(n - 1)), line) : line;
+    if (!*text) return;
+    jw w;
+    jw_init(&w);
+    jw_obj(&w);
+    jw_kstr(&w, "id", json_str(json_get(e, "id"), ""));
+    jw_kstr(&w, "text", text);
+    jw_obj_end(&w);
+    char path[128];
+    snprintf(path, sizeof(path), "/api/sessions/%s/answer", g_sid);
+    json_free(api("POST", path, w.buf));
+    jw_free(&w);
 }
 
 static void show_result(const jval *m) {
@@ -161,6 +192,9 @@ static bool on_event(void *ud, const char *data) {
     } else if (!strcmp(type, "approval") && json_bool(json_get(e, "pending"), false)) {
         to_mode(f, 0);
         answer_approval(e);
+    } else if (!strcmp(type, "question") && json_bool(json_get(e, "pending"), false)) {
+        to_mode(f, 0);
+        answer_question(e);
     } else if (!strcmp(type, "message")) {
         const jval *m = json_get(e, "message");
         const char *role = json_str(json_get(m, "role"), "");
@@ -172,6 +206,18 @@ static bool on_event(void *ud, const char *data) {
         } else if (json_bool(json_get(m, "note"), false)) {
             to_mode(f, 0);
             printf(DIM "↻ plan not finished: going on" RESET "\n");
+        } else if (json_bool(json_get(m, "undo"), false)) {
+            to_mode(f, 0);
+            printf(DIM "↶ changes undone" RESET "\n");
+        } else if (json_bool(json_get(m, "goal"), false)) {
+            to_mode(f, 0);
+            printf(BOLD "◎ goal · step %d" RESET "\n", (int)json_num(json_get(m, "step"), 0));
+        } else if (json_bool(json_get(m, "compact"), false)) {
+            to_mode(f, 0);
+            printf(DIM "⁂ context compacted" RESET "\n");
+        } else if (json_bool(json_get(m, "event"), false)) {
+            to_mode(f, 0);
+            printf(DIM "⚙ %s" RESET "\n", json_str(json_get(m, "title"), ""));
         } else if (json_bool(json_get(m, "steer"), false)) {
             to_mode(f, 0);
             printf(BOLD "› %s" RESET "\n", json_str(json_get(m, "content"), ""));
@@ -189,7 +235,17 @@ static bool on_event(void *ud, const char *data) {
     } else if (!strcmp(type, "notify")) {
         to_mode(f, 0);
         printf(YELLOW "⁂ %s" RESET "\n", json_str(json_get(e, "text"), ""));
-    } else if (!strcmp(type, "busy") && !json_bool(json_get(e, "busy"), true)) f->done = true;
+    } else if (!strcmp(type, "goal") && f->goal) {
+        const jval *g = json_get(e, "goal");
+        const char *state = json_str(json_get(g, "state"), "");
+        if (strcmp(state, "running")) {
+            to_mode(f, 0);
+            if (!g || g->type != JOBJ) printf(DIM "◎ goal dropped" RESET "\n");
+            else if (!strcmp(state, "done")) printf(BOLD "◎ goal reached" RESET "\n");
+            else printf(YELLOW "◎ goal paused: %s" RESET "\n", json_str(json_get(g, "why"), ""));
+            f->done = true;
+        }
+    } else if (!strcmp(type, "busy") && !json_bool(json_get(e, "busy"), true) && !f->goal) f->done = true;
     fflush(stdout);
     json_free(e);
     return !f->done;
@@ -200,14 +256,15 @@ static bool on_bytes(void *ud, const char *data, size_t n) {
     return sse_feed(&f->sse, data, n, on_event, f);
 }
 
-// Follow the session's events from seq until its turn ends. Ctrl+C stops the turn and keeps following.
-static void follow_turn(uint64_t seq) {
-    follow f = {.seq = seq};
+// Follow the session's events from seq until its turn ends (goal: until its long goal stops running). Ctrl+C
+// stops the turn and keeps following.
+static void follow_turn(uint64_t seq, bool goal) {
+    follow f = {.seq = seq, .goal = goal};
     for (;;) {
         char url[1024];
         snprintf(url, sizeof(url), "%s/api/events?session=%s&after=%llu", g_url, g_sid, (unsigned long long)f.seq);
         hc_result res;
-        hc_request("GET", url, NULL, NULL, 0, on_bytes, &f, &g_interrupt, &res);
+        hc_request("GET", url, g_auth[0] ? g_auth : NULL, NULL, 0, on_bytes, &f, &g_interrupt, &res);
         sse_free(&f.sse);
         if (f.done) break;
         if (g_interrupt) {
@@ -224,7 +281,7 @@ static void follow_turn(uint64_t seq) {
     to_mode(&f, 0);
 }
 
-static bool send_message(const char *text, const char *files_json) {
+static bool send_message(const char *text, const char *files_json, bool goal) {
     char path[128];
     snprintf(path, sizeof(path), "/api/sessions/%s", g_sid);
     jval *s = api("GET", path, NULL);
@@ -242,7 +299,7 @@ static bool send_message(const char *text, const char *files_json) {
     jw_free(&w);
     if (!r) return false;
     json_free(r);
-    follow_turn(seq);
+    follow_turn(seq, goal);
     return true;
 }
 
@@ -255,6 +312,9 @@ static void help(void) {
            "  /project NAME       work in a project    /mode [M]      manual, auto or full\n"
            "  /effort [E]         none, low, medium, high\n"
            "  /attach FILE        send a file with the next message\n"
+           "  /undo               undo the file changes of the latest turn that made some\n"
+           "  /skill [NAME]       keep what this session did as a skill\n"
+           "  /goal TEXT          a long goal, done step by step; /goal pause, resume or drop\n"
            "  /quit               leave (Ctrl+C stops an answer)\n");
 }
 
@@ -320,6 +380,14 @@ static void list_projects(void) {
     json_free(st);
 }
 
+static void undo(void) {
+    char path[128];
+    snprintf(path, sizeof(path), "/api/sessions/%s/undo", g_sid);
+    jval *r = api("POST", path, "{}");
+    if (r) printf(DIM "↶ changes undone" RESET "\n");
+    json_free(r);
+}
+
 static void set_field(const char *key, const char *value) {
     char path[128];
     snprintf(path, sizeof(path), "/api/sessions/%s", g_sid);
@@ -345,7 +413,7 @@ static void attach(const char *path, char **files) {
                  ? snprintf(url + k, sizeof(url) - (size_t)k, "%c", *p)
                  : snprintf(url + k, sizeof(url) - (size_t)k, "%%%02X", (unsigned char)*p);
     hc_result res;
-    int rc = hc_request("POST", url, NULL, data, n, NULL, NULL, NULL, &res);
+    int rc = hc_request("POST", url, g_auth[0] ? g_auth : NULL, data, n, NULL, NULL, NULL, &res);
     free(data);
     if (rc != 0 || res.status != 200) fprintf(stderr, RED "upload failed: %s" RESET "\n", res.err[0] ? res.err : "refused");
     else {
@@ -360,10 +428,11 @@ static void attach(const char *path, char **files) {
 }
 
 static void usage(void) {
-    fprintf(stderr, "usage: asterism chat [--url URL] [--project NAME] [--continue] [--session ID]\n"
+    fprintf(stderr, "usage: asterism chat [--url URL] [--key KEY] [--project NAME] [--continue] [--session ID]\n"
                     "                     [--mode manual|auto|full] [--effort none|low|medium|high] [message]\n"
                     "With a message it answers once and exits; without, it keeps the conversation going.\n"
-                    "It works in the project whose folder holds the current directory, else in Chat.\n");
+                    "It works in the project whose folder holds the current directory, else in Chat.\n"
+                    "--key: the remote key of an agent on another computer (Settings); also ASTERISM_KEY.\n");
 }
 
 int cli_main(int argc, char **argv) {
@@ -376,6 +445,7 @@ int cli_main(int argc, char **argv) {
         else if (!strcmp(a, "--help")) { usage(); return 0; }
         else if (!v) { usage(); return 1; }
         else if (!strcmp(a, "--url")) { snprintf(g_url, sizeof(g_url), "%s", v); i++; }
+        else if (!strcmp(a, "--key")) { snprintf(g_auth, sizeof(g_auth), "Authorization: Bearer %s\r\n", v); i++; }
         else if (!strcmp(a, "--project")) { project = v; i++; }
         else if (!strcmp(a, "--session")) { session = v; i++; }
         else if (!strcmp(a, "--mode")) { mode = v; i++; }
@@ -383,6 +453,8 @@ int cli_main(int argc, char **argv) {
         else { usage(); return 1; }
     }
     while (*g_url && g_url[strlen(g_url) - 1] == '/') g_url[strlen(g_url) - 1] = 0;
+    const char *env_key = getenv("ASTERISM_KEY");
+    if (!g_auth[0] && env_key && *env_key) snprintf(g_auth, sizeof(g_auth), "Authorization: Bearer %s\r\n", env_key);
     g_tty = isatty(0);
     signal(SIGINT, on_sigint);
 #ifndef _WIN32
@@ -412,7 +484,7 @@ int cli_main(int argc, char **argv) {
         for (int k = i; k < argc; k++) n += strlen(argv[k]) + 1;
         char *msg = calloc(1, n + 1);
         for (int k = i; k < argc; k++) { strcat(msg, argv[k]); if (k + 1 < argc) strcat(msg, " "); }
-        bool ok = send_message(msg, NULL);
+        bool ok = send_message(msg, NULL, !strncmp(msg, "/goal", 5) && (!msg[5] || msg[5] == ' '));
         free(msg);
         return ok ? 0 : 1;
     }
@@ -451,9 +523,11 @@ int cli_main(int argc, char **argv) {
         else if (!strncmp(text, "/mode", 5)) { if (*arg) set_field("mode", arg); else show_session(); }
         else if (!strncmp(text, "/effort", 7)) { if (*arg) set_field("effort", arg); else show_session(); }
         else if (!strncmp(text, "/attach ", 8)) attach(arg, &files);
-        else if (text[0] == '/') printf("unknown command; /help lists them\n");
+        else if (!strcmp(text, "/undo")) undo();
+        else if (!strncmp(text, "/goal", 5) && (!text[5] || text[5] == ' ')) send_message(text, NULL, true);
+        else if (text[0] == '/' && strncmp(text, "/skill", 6)) printf("unknown command; /help lists them\n");
         else {
-            send_message(text, strcmp(files, "[]") ? files : NULL);
+            send_message(text, strcmp(files, "[]") ? files : NULL, false);
             free(files);
             files = strdup("[]");
         }

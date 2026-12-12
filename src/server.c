@@ -80,6 +80,8 @@ static bool check_auth(http_req *r, http_conn *c) {
     char tmp[512];
     const char *h = http_header(r, "Authorization", tmp, sizeof(tmp));
     if (h && !strncasecmp(h, "Bearer ", 7) && !strcmp(h + 7, g_srv.api_key)) return true;
+    h = http_header(r, "x-api-key", tmp, sizeof(tmp));   // Anthropic clients
+    if (h && !strcmp(h, g_srv.api_key)) return true;
     send_error(c, 401, "invalid api key");
     return false;
 }
@@ -105,10 +107,301 @@ typedef struct {
     bool client_gone;
     size_t emitted_content;   // bytes of content already sent (for stop-string holdback)
     int ntok;
+    double t_start;           // when the request came, for the progress of the prompt's reading
     // tool calls already streamed: which were announced, and how much of each one's arguments was sent
     bool call_sent[TOOL_STREAM_MAX];
     size_t args_sent[TOOL_STREAM_MAX];
+    // Anthropic Messages: the content block being streamed (B_NONE, thinking, text, or tool_use + its call) and its
+    // index among the blocks
+    bool anthropic;
+    int block, blocks;
 } gen_ctx;
+
+enum { B_NONE = -3, B_THINKING = -2, B_TEXT = -1 };   // >= 0: the tool call of that index
+
+static void append(char **b, size_t *n, size_t *cap, const char *p, size_t k);
+
+/* ---------------- Anthropic Messages (/v1/messages) ---------------- */
+
+// an Anthropic picture block as an OpenAI image part
+static void a_image(jw *w, const jval *b) {
+    const jval *src = json_get(b, "source");
+    jw_obj(w);
+    jw_kstr(w, "type", "image_url");
+    jw_key(w, "image_url");
+    jw_obj(w);
+    jw_key(w, "url");
+    if (!strcmp(json_str(json_get(src, "type"), ""), "base64")) {
+        char *u = NULL;
+        size_t n = 0, cap = 0;
+        const char *mt = json_str(json_get(src, "media_type"), "image/png"), *d = json_str(json_get(src, "data"), "");
+        append(&u, &n, &cap, "data:", 5);
+        append(&u, &n, &cap, mt, strlen(mt));
+        append(&u, &n, &cap, ";base64,", 8);
+        append(&u, &n, &cap, d, strlen(d));
+        jw_strn(w, u, n);
+        free(u);
+    } else jw_str(w, json_str(json_get(src, "url"), ""));
+    jw_obj_end(w);
+    jw_obj_end(w);
+}
+
+static bool has_image(const jval *blocks) {
+    for (const jval *b = blocks && blocks->type == JARR ? blocks->child : NULL; b; b = b->next)
+        if (!strcmp(json_str(json_get(b, "type"), ""), "image")) return true;
+    return false;
+}
+
+// text and picture blocks as OpenAI content parts, in their order
+static void a_parts(jw *w, const jval *blocks, const char *prefix) {
+    jw_arr(w);
+    if (prefix) { jw_obj(w); jw_kstr(w, "type", "text"); jw_kstr(w, "text", prefix); jw_obj_end(w); }
+    for (const jval *b = blocks->child; b; b = b->next) {
+        const char *type = json_str(json_get(b, "type"), "");
+        if (!strcmp(type, "image")) a_image(w, b);
+        else if (!strcmp(type, "text")) { jw_obj(w); jw_kstr(w, "type", "text"); jw_kstr(w, "text", json_str(json_get(b, "text"), "")); jw_obj_end(w); }
+    }
+    jw_arr_end(w);
+}
+
+// The request as an OpenAI chat request, the form the rest of the server reads. Thinking: disabled is effort "none",
+// a budget picks low, medium or high.
+static char *messages_as_chat(const jval *a) {
+    jw w;
+    jw_init(&w);
+    jw_obj(&w);
+    static const char *const same[] = {"model", "max_tokens", "temperature", "top_p", "top_k", "stream"};
+    for (size_t i = 0; i < sizeof(same) / sizeof(same[0]); i++) {
+        const jval *v = json_get(a, same[i]);
+        if (v) { jw_key(&w, same[i]); jw_val(&w, v); }
+    }
+    const jval *stops = json_get(a, "stop_sequences");
+    if (stops) { jw_key(&w, "stop"); jw_val(&w, stops); }
+    const jval *th = json_get(a, "thinking");
+    const char *tt = json_str(json_get(th, "type"), "");
+    if (!strcmp(tt, "disabled")) jw_kstr(&w, "reasoning_effort", "none");
+    else if (!strcmp(tt, "enabled")) {
+        const double b = json_num(json_get(th, "budget_tokens"), 8192);
+        jw_kstr(&w, "reasoning_effort", b < 4096 ? "low" : b < 16384 ? "medium" : "high");
+    }
+    const jval *tools = json_get(a, "tools");
+    if (tools && tools->type == JARR && tools->len) {
+        jw_key(&w, "tools");
+        jw_arr(&w);
+        for (const jval *t = tools->child; t; t = t->next) {
+            const jval *schema = json_get(t, "input_schema");
+            if (!schema) continue;   // a tool of Anthropic's own servers
+            jw_obj(&w);
+            jw_kstr(&w, "type", "function");
+            jw_key(&w, "function");
+            jw_obj(&w);
+            jw_kstr(&w, "name", json_str(json_get(t, "name"), ""));
+            jw_kstr(&w, "description", json_str(json_get(t, "description"), ""));
+            jw_key(&w, "parameters");
+            jw_val(&w, schema);
+            jw_obj_end(&w);
+            jw_obj_end(&w);
+        }
+        jw_arr_end(&w);
+    }
+    jw_key(&w, "messages");
+    jw_arr(&w);
+    const jval *sys = json_get(a, "system");
+    if (sys && (sys->type == JSTR || sys->type == JARR)) {
+        jw_obj(&w);
+        jw_kstr(&w, "role", "system");
+        jw_key(&w, "content");
+        if (sys->type == JSTR) jw_str(&w, sys->str);
+        else {
+            char *t = NULL;
+            size_t n = 0, cap = 0;
+            for (const jval *b = sys->child; b; b = b->next) {
+                const char *x = json_str(json_get(b, "text"), "");
+                if (n) append(&t, &n, &cap, "\n\n", 2);
+                append(&t, &n, &cap, x, strlen(x));
+            }
+            jw_strn(&w, t ? t : "", n);
+            free(t);
+        }
+        jw_obj_end(&w);
+    }
+    const jval *msgs = json_get(a, "messages");
+    for (const jval *m = msgs && msgs->type == JARR ? msgs->child : NULL; m; m = m->next) {
+        const char *role = json_str(json_get(m, "role"), "user");
+        const jval *content = json_get(m, "content");
+        if (!content || content->type != JARR) {
+            jw_obj(&w);
+            jw_kstr(&w, "role", role);
+            jw_kstr(&w, "content", json_str(content, ""));
+            jw_obj_end(&w);
+            continue;
+        }
+        char *text = NULL, *thinking = NULL;
+        size_t tn = 0, tc = 0, hn = 0, hc = 0;
+        const bool assistant = !strcmp(role, "assistant");
+        int calls = 0;
+        for (const jval *b = content->child; b; b = b->next) {
+            const char *type = json_str(json_get(b, "type"), "");
+            if (!strcmp(type, "text")) {
+                const char *x = json_str(json_get(b, "text"), "");
+                append(&text, &tn, &tc, x, strlen(x));
+            } else if (!strcmp(type, "thinking")) {
+                const char *x = json_str(json_get(b, "thinking"), "");
+                append(&thinking, &hn, &hc, x, strlen(x));
+            } else if (!strcmp(type, "tool_use")) calls++;
+            else if (!strcmp(type, "tool_result")) {   // a tool message of its own, before the user's text
+                const jval *rc = json_get(b, "content");
+                const bool error = json_bool(json_get(b, "is_error"), false);
+                jw_obj(&w);
+                jw_kstr(&w, "role", "tool");
+                jw_kstr(&w, "tool_call_id", json_str(json_get(b, "tool_use_id"), ""));
+                jw_key(&w, "content");
+                if (has_image(rc)) a_parts(&w, rc, error ? "error: " : NULL);
+                else {
+                    char *out = NULL;
+                    size_t on = 0, oc = 0;
+                    if (error) append(&out, &on, &oc, "error: ", 7);
+                    if (rc && rc->type == JARR)
+                        for (const jval *x = rc->child; x; x = x->next) {
+                            const char *s2 = json_str(json_get(x, "text"), "");
+                            if (x != rc->child) append(&out, &on, &oc, "\n", 1);
+                            append(&out, &on, &oc, s2, strlen(s2));
+                        }
+                    else append(&out, &on, &oc, json_str(rc, ""), strlen(json_str(rc, "")));
+                    jw_strn(&w, out ? out : "", on);
+                    free(out);
+                }
+                jw_obj_end(&w);
+            }
+        }
+        const bool pictures = has_image(content);
+        if (tn || hn || calls || assistant || pictures) {
+            jw_obj(&w);
+            jw_kstr(&w, "role", role);
+            jw_key(&w, "content");
+            if (pictures) a_parts(&w, content, NULL);
+            else jw_strn(&w, text ? text : "", tn);
+            if (hn) { jw_key(&w, "reasoning_content"); jw_strn(&w, thinking, hn); }
+            if (calls) {
+                jw_key(&w, "tool_calls");
+                jw_arr(&w);
+                for (const jval *b = content->child; b; b = b->next) {
+                    if (strcmp(json_str(json_get(b, "type"), ""), "tool_use")) continue;
+                    jw_obj(&w);
+                    jw_kstr(&w, "id", json_str(json_get(b, "id"), ""));
+                    jw_kstr(&w, "type", "function");
+                    jw_key(&w, "function");
+                    jw_obj(&w);
+                    jw_kstr(&w, "name", json_str(json_get(b, "name"), ""));
+                    jw args;
+                    jw_init(&args);
+                    const jval *in = json_get(b, "input");
+                    if (in) jw_val(&args, in);
+                    else jw_raw(&args, "{}");
+                    jw_kstr(&w, "arguments", args.buf);
+                    jw_free(&args);
+                    jw_obj_end(&w);
+                    jw_obj_end(&w);
+                }
+                jw_arr_end(&w);
+            }
+            jw_obj_end(&w);
+        }
+        free(text);
+        free(thinking);
+    }
+    jw_arr_end(&w);
+    jw_obj_end(&w);
+    return w.buf;
+}
+
+static void a_event(gen_ctx *g, const char *type, jw *w) {   // w: the event's object, its "type" first
+    if (!http_sse_event(g->c, type, w->buf)) g->client_gone = true;
+    jw_free(w);
+}
+
+static void a_block_stop(gen_ctx *g) {
+    if (g->block == B_NONE) return;
+    jw w;
+    jw_init(&w);
+    jw_obj(&w);
+    jw_kstr(&w, "type", "content_block_stop");
+    jw_kint(&w, "index", g->blocks - 1);
+    jw_obj_end(&w);
+    a_event(g, "content_block_stop", &w);
+    g->block = B_NONE;
+}
+
+// open block `kind` unless it is the one being streamed (a tool call: its id and name)
+static void a_block(gen_ctx *g, int kind, const char *id, const char *name) {
+    if (g->block == kind) return;
+    a_block_stop(g);
+    jw w;
+    jw_init(&w);
+    jw_obj(&w);
+    jw_kstr(&w, "type", "content_block_start");
+    jw_kint(&w, "index", g->blocks++);
+    jw_key(&w, "content_block");
+    jw_obj(&w);
+    if (kind == B_THINKING) { jw_kstr(&w, "type", "thinking"); jw_kstr(&w, "thinking", ""); jw_kstr(&w, "signature", ""); }
+    else if (kind == B_TEXT) { jw_kstr(&w, "type", "text"); jw_kstr(&w, "text", ""); }
+    else {
+        jw_kstr(&w, "type", "tool_use");
+        jw_kstr(&w, "id", id);
+        jw_kstr(&w, "name", name);
+        jw_key(&w, "input");
+        jw_raw(&w, "{}");
+    }
+    jw_obj_end(&w);
+    jw_obj_end(&w);
+    a_event(g, "content_block_start", &w);
+    g->block = kind;
+}
+
+static void a_delta(gen_ctx *g, const char *type, const char *key, const char *text, size_t n) {
+    jw w;
+    jw_init(&w);
+    jw_obj(&w);
+    jw_kstr(&w, "type", "content_block_delta");
+    jw_kint(&w, "index", g->blocks - 1);
+    jw_key(&w, "delta");
+    jw_obj(&w);
+    jw_kstr(&w, "type", type);
+    jw_key(&w, key);
+    jw_strn(&w, text, n);
+    jw_obj_end(&w);
+    jw_obj_end(&w);
+    a_event(g, "content_block_delta", &w);
+}
+
+static const char *stop_reason(const char *finish, bool by_string) {
+    return by_string ? "stop_sequence" : !strcmp(finish, "tool_calls") ? "tool_use" : !strcmp(finish, "length") ? "max_tokens"
+                                                                                                                  : "end_turn";
+}
+
+static void a_usage(jw *w, const gen_result *r) {
+    jw_key(w, "usage");
+    jw_obj(w);
+    jw_kint(w, "input_tokens", r->prompt_tokens - r->cached_tokens);
+    jw_kint(w, "cache_read_input_tokens", r->cached_tokens);
+    jw_kint(w, "output_tokens", r->gen_tokens);
+    jw_obj_end(w);
+}
+
+static void a_error(http_conn *c, int status, const char *msg) {
+    jw w;
+    jw_init(&w);
+    jw_obj(&w);
+    jw_kstr(&w, "type", "error");
+    jw_key(&w, "error");
+    jw_obj(&w);
+    jw_kstr(&w, "type", status == 400 ? "invalid_request_error" : status == 401 ? "authentication_error" : "api_error");
+    jw_kstr(&w, "message", msg);
+    jw_obj_end(&w);
+    jw_obj_end(&w);
+    http_send_json(c, status, w.buf);
+    jw_free(&w);
+}
 
 static void append(char **b, size_t *n, size_t *cap, const char *p, size_t k) {
     if (*n + k + 1 > *cap) {
@@ -124,6 +417,11 @@ static void append(char **b, size_t *n, size_t *cap, const char *p, size_t k) {
 
 static void sse_chunk(gen_ctx *g, const char *reasoning, size_t nr, const char *content, size_t nc, const char *tool_calls,
                       const char *finish) {
+    if (g->anthropic) {
+        if (nr) { a_block(g, B_THINKING, NULL, NULL); a_delta(g, "thinking_delta", "thinking", reasoning, nr); }
+        if (nc) { a_block(g, B_TEXT, NULL, NULL); a_delta(g, "text_delta", "text", content, nc); }
+        return;
+    }
     jw w;
     jw_init(&w);
     jw_obj(&w);
@@ -166,6 +464,13 @@ static void stream_calls(gen_ctx *g, const char *calls) {
         const char *args = json_str(json_path(c, "function.arguments"), "");
         const size_t n = strlen(args);
         if (g->call_sent[i] && n <= g->args_sent[i]) continue;
+        if (g->anthropic) {
+            a_block(g, i, json_str(json_get(c, "id"), ""), json_str(json_path(c, "function.name"), ""));
+            if (n > g->args_sent[i]) a_delta(g, "input_json_delta", "partial_json", args + g->args_sent[i], n - g->args_sent[i]);
+            g->call_sent[i] = true;
+            g->args_sent[i] = n;
+            continue;
+        }
         jw w;
         jw_init(&w);
         jw_arr(&w);
@@ -219,6 +524,33 @@ static void content_delta(gen_ctx *g, bool final, const char **delta, size_t *n)
     *delta = text ? text + g->emitted_content : "";
     *n = end - g->emitted_content;
     g->emitted_content = end;
+}
+
+// A streamed chat request is told how far the reading of its prompt is: a chunk with no choices and
+// "progress": {"done", "total" (tokens to read), "secs" (since the request came)}.
+static void on_prefill(void *ud, int done, int total) {
+    gen_ctx *g = ud;
+    if (g->client_gone) return;
+    jw w;
+    jw_init(&w);
+    jw_obj(&w);
+    jw_kstr(&w, "id", g->id);
+    jw_kstr(&w, "object", "chat.completion.chunk");
+    jw_kint(&w, "created", g->created);
+    jw_kstr(&w, "model", g_srv.model_id);
+    jw_key(&w, "choices");
+    jw_arr(&w);
+    jw_arr_end(&w);
+    jw_key(&w, "progress");
+    jw_obj(&w);
+    jw_kint(&w, "done", done);
+    jw_kint(&w, "total", total);
+    jw_key(&w, "secs");
+    jw_num(&w, asterism_now() - g->t_start);
+    jw_obj_end(&w);
+    jw_obj_end(&w);
+    if (!http_sse_data(g->c, w.buf)) g->client_gone = true;
+    jw_free(&w);
 }
 
 static bool on_token(void *ud, int token) {
@@ -297,12 +629,173 @@ static void parse_sampling(const jval *req, gen_opts *go) {
     go->spec = json_bool(json_get(req, "speculative"), true);
 }
 
-static void handle_completion(http_req *r, http_conn *c, bool chat) {
+/* ---------------- prompts with pictures ---------------- */
+
+// the bytes of a picture part: a data: URL with base64 ({"image_url": {"url": ...}}, {"image_url": ...} or
+// {"image": ...}); the engine fetches nothing from the network
+static uint8_t *picture_bytes(const jval *part, size_t *n, char *err, size_t errlen) {
+    const jval *u = json_get(part, "image_url");
+    const char *url = u && u->type == JOBJ ? json_str(json_get(u, "url"), "") : u ? json_str(u, "") : json_str(json_get(part, "image"), "");
+    const char *b64 = !strncmp(url, "data:", 5) ? strstr(url, ";base64,") : NULL;
+    if (!b64) { snprintf(err, errlen, "pictures must come as data: URLs with base64 (the engine fetches nothing)"); return NULL; }
+    uint8_t *d = asterism_unbase64(b64 + 8, n);
+    if (!d) snprintf(err, errlen, "a picture's base64 is not valid");
+    return d;
+}
+
+// A chat request as the engine reads it: the template's text as tokens, each picture's placeholder replaced by the
+// picture's run of tokens. The pictures stay held until engine_images_done(ids). NULL with err: a bad request.
+static int32_t *chat_tokens(const jval *msgs, const jval *tools, const char *effort, bool gen, int *n_out, char *err,
+                            size_t errlen) {
+    char *prompt = chat_render(msgs, tools, effort, gen);
+    tokenizer *tok = engine_tokenizer(g_srv.eng);
+    const size_t plen = strlen(prompt);
+    int32_t *ids = asterism_malloc(sizeof(int32_t) * (plen + 16));
+    int n = tok_encode(tok, prompt, plen, true, ids, (int)plen + 16);
+    free(prompt);
+    const int pad = tok_find(tok, "<|image_pad|>");
+    int np = 0;
+    for (int i = 0; i < n; i++) np += ids[i] == pad;
+    *n_out = n;
+    if (!np) return ids;
+    // the picture parts, in the order the template writes them
+    const jval *parts[256];
+    int nparts = 0;
+    for (const jval *m = msgs->child; m; m = m->next) {
+        const jval *c = json_get(m, "content");
+        for (const jval *p = c && c->type == JARR ? c->child : NULL; p; p = p->next)
+            if (chat_is_image(p) && nparts < 256) parts[nparts++] = p;
+    }
+    if (nparts != np) {
+        snprintf(err, errlen, nparts > 255 ? "too many pictures" : "the text holds picture placeholders of its own");
+        free(ids);
+        return NULL;
+    }
+    enum { RUN = 64 * 64 };
+    int32_t *runs = asterism_malloc(sizeof(int32_t) * RUN * (size_t)np);
+    int len[256], total = n - np;
+    for (int k = 0; k < np; k++) {
+        size_t bn;
+        uint8_t *b = picture_bytes(parts[k], &bn, err, errlen);
+        len[k] = b ? engine_image(g_srv.eng, b, bn, runs + (size_t)k * RUN, RUN, err, errlen) : -1;
+        free(b);
+        if (len[k] < 0) {
+            for (int j = 0; j < k; j++) engine_images_done(g_srv.eng, runs + (size_t)j * RUN, len[j]);
+            free(runs);
+            free(ids);
+            return NULL;
+        }
+        total += len[k];
+    }
+    int32_t *out = asterism_malloc(sizeof(int32_t) * (size_t)total);
+    int o = 0, k = 0;
+    for (int i = 0; i < n; i++) {
+        if (ids[i] != pad) { out[o++] = ids[i]; continue; }
+        memcpy(out + o, runs + (size_t)k * RUN, sizeof(int32_t) * (size_t)len[k]);
+        o += len[k++];
+    }
+    free(runs);
+    free(ids);
+    *n_out = total;
+    return out;
+}
+
+// A message being typed: the conversation with it, as the request that sends it will start, read now so the reply
+// starts at once. The body is a chat request; nothing is generated. The end of the message is left out (its last
+// tokens change as more is typed). A busy engine skips it (409): the real request follows anyway. With "save": true
+// the state read is also kept on disk, as an opening.
+static void handle_read_ahead(http_req *r, http_conn *c) {
     char err[256];
     jval *req = json_parse(r->body, r->body_len, err, sizeof(err));
     if (!req) { send_error(c, 400, err); return; }
+    const jval *msgs = json_get(req, "messages");
+    if (!msgs || msgs->type != JARR) { send_error(c, 400, "messages must be an array"); json_free(req); return; }
+    const char *effort = json_str(json_get(req, "reasoning_effort"), g_srv.effort);
+    const bool save = json_bool(json_get(req, "save"), false);
+    int n;
+    int32_t *ids = chat_tokens(msgs, json_get(req, "tools"), effort, false, &n, err, sizeof(err));
+    json_free(req);
+    if (!ids) { send_error(c, 400, err); return; }
+    const int all = n;
     tokenizer *tok = engine_tokenizer(g_srv.eng);
-    char *prompt = NULL;
+    const int im_start = tok_find(tok, "<|im_start|>"), im_end = tok_find(tok, "<|im_end|>");
+    int open = n - 1;
+    while (open >= 0 && ids[open] != im_start) open--;
+    int end = n;
+    while (end > open && ids[end - 1] != im_end) end--;
+    n = end - 1 - 2;   // without its <|im_end|> and the last two tokens
+    gen_result res;
+    memset(&res, 0, sizeof(res));
+    if (open < 0 || n <= open + 3) {   // nothing of the message yet
+        engine_images_done(g_srv.eng, ids, all);
+        free(ids);
+        http_send_json(c, 200, "{\"object\":\"read_ahead\",\"read\":0}");
+        return;
+    }
+    if (pthread_mutex_trylock(&g_srv.mu) != 0) {
+        engine_images_done(g_srv.eng, ids, all);
+        free(ids);
+        send_error(c, 409, "the engine is busy");
+        return;
+    }
+    gen_opts go;
+    memset(&go, 0, sizeof(go));
+    go.read_only = true;
+    const int rc = engine_generate(g_srv.eng, ids, n, &go, NULL, NULL, &res);
+    if (rc == 0 && save) engine_save_state(g_srv.eng);
+    publish_diag(true);
+    pthread_mutex_unlock(&g_srv.mu);
+    engine_images_done(g_srv.eng, ids, all);
+    free(ids);
+    if (rc != 0) { send_error(c, 400, "the conversation does not fit the context"); return; }
+    jw w;
+    jw_init(&w);
+    jw_obj(&w);
+    jw_kstr(&w, "object", "read_ahead");
+    jw_kint(&w, "prompt_tokens", n);
+    jw_kint(&w, "cached_tokens", res.cached_tokens);
+    jw_kint(&w, "read", n - 1 > res.cached_tokens ? n - 1 - res.cached_tokens : 0);
+    jw_knum(&w, "seconds", res.t_prefill);
+    jw_obj_end(&w);
+    http_send_json(c, 200, w.buf);
+    jw_free(&w);
+}
+
+// Anthropic's token count: the request as the engine would read it
+static void handle_count_tokens(http_req *r, http_conn *c) {
+    char err[256];
+    jval *a = json_parse(r->body, r->body_len, err, sizeof(err));
+    if (!a) { a_error(c, 400, err); return; }
+    char *o = messages_as_chat(a);
+    json_free(a);
+    jval *req = json_parse(o, strlen(o), err, sizeof(err));
+    free(o);
+    const jval *msgs = json_get(req, "messages");
+    int n;
+    int32_t *ids = chat_tokens(msgs, json_get(req, "tools"), json_str(json_get(req, "reasoning_effort"), g_srv.effort), true, &n,
+                               err, sizeof(err));
+    json_free(req);
+    if (!ids) { a_error(c, 400, err); return; }
+    engine_images_done(g_srv.eng, ids, n);
+    free(ids);
+    char out[64];
+    snprintf(out, sizeof(out), "{\"input_tokens\":%d}", n);
+    http_send_json(c, 200, out);
+}
+
+static void handle_completion(http_req *r, http_conn *c, bool chat, bool anthropic) {
+    char err[256];
+    jval *req = json_parse(r->body, r->body_len, err, sizeof(err));
+    if (!req) { if (anthropic) a_error(c, 400, err); else send_error(c, 400, err); return; }
+    if (anthropic) {   // read as the chat request it is
+        char *o = messages_as_chat(req);
+        json_free(req);
+        req = json_parse(o, strlen(o), err, sizeof(err));
+        free(o);
+    }
+    tokenizer *tok = engine_tokenizer(g_srv.eng);
+    int32_t *ids = NULL;
+    int n = 0;
     const char *effort = NULL;
     const jval *tools = NULL;
     int sends_reasoning = -1;   // -1: no assistant message to tell
@@ -318,17 +811,16 @@ static void handle_completion(http_req *r, http_conn *c, bool chat) {
         if (!effort) effort = json_str(json_path(req, "reasoning.effort"), NULL);
         if (!effort) effort = g_srv.effort;
         tools = json_get(req, "tools");
-        prompt = chat_render(msgs, tools, effort, true);
+        ids = chat_tokens(msgs, tools, effort, true, &n, err, sizeof(err));
+        if (!ids) { if (anthropic) a_error(c, 400, err); else send_error(c, 400, err); json_free(req); return; }
     } else {
         const jval *p = json_get(req, "prompt");
         if (p && p->type == JARR) p = json_at(p, 0);
-        prompt = asterism_strdup(json_str(p, ""));
+        const char *prompt = json_str(p, "");
+        const size_t plen = strlen(prompt);
+        ids = asterism_malloc(sizeof(int32_t) * (plen + 16));
+        n = tok_encode(tok, prompt, plen, true, ids, (int)plen + 16);
     }
-    size_t plen = strlen(prompt);
-    int cap = (int)plen + 16;
-    int32_t *ids = asterism_malloc(sizeof(int32_t) * cap);
-    int n = tok_encode(tok, prompt, plen, true, ids, cap);
-    free(prompt);
 
     gen_opts go;
     memset(&go, 0, sizeof(go));
@@ -342,10 +834,14 @@ static void handle_completion(http_req *r, http_conn *c, bool chat) {
     g.c = c;
     g.tok = tok;
     g.chat = chat;
+    g.anthropic = anthropic;
+    g.block = B_NONE;
     g.stream = json_bool(json_get(req, "stream"), false);
     g.include_usage = json_bool(json_path(req, "stream_options.include_usage"), false);
-    snprintf(g.id, sizeof(g.id), "%s-%llx", chat ? "chatcmpl" : "cmpl", (unsigned long long)asterism_now_ns());
+    snprintf(g.id, sizeof(g.id), "%s%llx", anthropic ? "msg_" : chat ? "chatcmpl-" : "cmpl-", (unsigned long long)asterism_now_ns());
     g.created = (long)time(NULL);
+    g.t_start = asterism_now();
+    if (g.stream && chat && !anthropic) go.on_prefill = on_prefill;
     chat_parser_init(&g.cp, chat && chat_thinking_enabled(effort), chat ? tools : NULL);
     const jval *stop = json_get(req, "stop");
     if (stop && stop->type == JSTR && stop->len) g.stops[g.n_stops++] = stop->str;
@@ -355,7 +851,33 @@ static void handle_completion(http_req *r, http_conn *c, bool chat) {
 
     if (g.stream) {
         http_sse_begin(c);
-        if (chat) {  // role chunk
+        if (anthropic) {
+            jw w;
+            jw_init(&w);
+            jw_obj(&w);
+            jw_kstr(&w, "type", "message_start");
+            jw_key(&w, "message");
+            jw_obj(&w);
+            jw_kstr(&w, "id", g.id);
+            jw_kstr(&w, "type", "message");
+            jw_kstr(&w, "role", "assistant");
+            jw_kstr(&w, "model", g_srv.model_id);
+            jw_key(&w, "content");
+            jw_arr(&w);
+            jw_arr_end(&w);
+            jw_key(&w, "stop_reason");
+            jw_null(&w);
+            jw_key(&w, "stop_sequence");
+            jw_null(&w);
+            jw_key(&w, "usage");
+            jw_obj(&w);
+            jw_kint(&w, "input_tokens", n);
+            jw_kint(&w, "output_tokens", 0);
+            jw_obj_end(&w);
+            jw_obj_end(&w);
+            jw_obj_end(&w);
+            a_event(&g, "message_start", &w);
+        } else if (chat) {  // role chunk
             jw w;
             jw_init(&w);
             jw_obj(&w);
@@ -390,6 +912,7 @@ static void handle_completion(http_req *r, http_conn *c, bool chat) {
     int rc = engine_generate(g_srv.eng, ids, n, &go, on_token, &g, &res);
     publish_diag(true);
     pthread_mutex_unlock(&g_srv.mu);
+    engine_images_done(g_srv.eng, ids, n);
     free(ids);
 
     char *tool_calls = NULL;
@@ -405,8 +928,80 @@ static void handle_completion(http_req *r, http_conn *c, bool chat) {
     if (tool_calls && res.finish_reason && !strcmp(res.finish_reason, "length")) { free(tool_calls); tool_calls = NULL; }
     const char *finish = g.stopped_by_string ? "stop" : tool_calls ? "tool_calls" : res.finish_reason ? res.finish_reason : "stop";
     if (rc != 0 && !g.client_gone) {
-        if (g.stream) http_sse_data(c, "{\"error\":{\"message\":\"generation failed\"}}");
+        if (g.stream && anthropic)
+            http_sse_event(c, "error", "{\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"generation failed\"}}");
+        else if (g.stream) http_sse_data(c, "{\"error\":{\"message\":\"generation failed\"}}");
+        else if (anthropic) a_error(c, 500, "generation failed");
         else send_error(c, 500, "generation failed");
+    } else if (anthropic) {
+        const char *why = stop_reason(finish, g.stopped_by_string);
+        if (g.stream) {
+            if (nr || nc) sse_chunk(&g, dr, nr, dc, nc, NULL, NULL);
+            stream_calls(&g, tool_calls);
+            a_block_stop(&g);
+            jw w;
+            jw_init(&w);
+            jw_obj(&w);
+            jw_kstr(&w, "type", "message_delta");
+            jw_key(&w, "delta");
+            jw_obj(&w);
+            jw_kstr(&w, "stop_reason", why);
+            jw_key(&w, "stop_sequence");
+            jw_null(&w);
+            jw_obj_end(&w);
+            a_usage(&w, &res);
+            jw_obj_end(&w);
+            a_event(&g, "message_delta", &w);
+            http_sse_event(c, "message_stop", "{\"type\":\"message_stop\"}");
+        } else {
+            jw w;
+            jw_init(&w);
+            jw_obj(&w);
+            jw_kstr(&w, "id", g.id);
+            jw_kstr(&w, "type", "message");
+            jw_kstr(&w, "role", "assistant");
+            jw_kstr(&w, "model", g_srv.model_id);
+            jw_key(&w, "content");
+            jw_arr(&w);
+            if (g.cp.reasoning_len) {
+                jw_obj(&w);
+                jw_kstr(&w, "type", "thinking");
+                jw_key(&w, "thinking");
+                jw_strn(&w, g.cp.reasoning, g.cp.reasoning_len);
+                jw_kstr(&w, "signature", "");
+                jw_obj_end(&w);
+            }
+            if (g.cp.content_len) {
+                jw_obj(&w);
+                jw_kstr(&w, "type", "text");
+                jw_key(&w, "text");
+                jw_strn(&w, g.cp.content, g.cp.content_len);
+                jw_obj_end(&w);
+            }
+            jval *calls = tool_calls ? json_parse(tool_calls, strlen(tool_calls), err, sizeof(err)) : NULL;
+            for (const jval *tc = calls ? calls->child : NULL; tc; tc = tc->next) {
+                const char *args = json_str(json_path(tc, "function.arguments"), "{}");
+                jval *in = json_parse(args, strlen(args), err, sizeof(err));
+                jw_obj(&w);
+                jw_kstr(&w, "type", "tool_use");
+                jw_kstr(&w, "id", json_str(json_get(tc, "id"), ""));
+                jw_kstr(&w, "name", json_str(json_path(tc, "function.name"), ""));
+                jw_key(&w, "input");
+                if (in && in->type == JOBJ) jw_val(&w, in);
+                else jw_raw(&w, "{}");
+                jw_obj_end(&w);
+                json_free(in);
+            }
+            json_free(calls);
+            jw_arr_end(&w);
+            jw_kstr(&w, "stop_reason", why);
+            jw_key(&w, "stop_sequence");
+            jw_null(&w);
+            a_usage(&w, &res);
+            jw_obj_end(&w);
+            http_send_json(c, 200, w.buf);
+            jw_free(&w);
+        }
     } else if (g.stream) {
         if (nr || nc) sse_chunk(&g, dr, nr, dc, nc, NULL, NULL);
         stream_calls(&g, tool_calls);   // the rest of the calls already shown, and any not shown yet
@@ -539,6 +1134,7 @@ static void handle(http_req *r, http_conn *c, void *ud) {
         jw_kstr(&w, "object", "model");
         jw_kint(&w, "created", 1761177600);
         jw_kstr(&w, "owned_by", "asterism");
+        jw_kbool(&w, "vision", engine_has_vision(g_srv.eng));   // reads image_url parts (PNG, JPEG)
         jw_obj_end(&w);
         jw_arr_end(&w);
         jw_obj_end(&w);
@@ -577,8 +1173,11 @@ static void handle(http_req *r, http_conn *c, void *ud) {
         }
         return;
     }
-    if (post && !strcmp(r->path, "/v1/chat/completions")) { if (check_auth(r, c)) handle_completion(r, c, true); return; }
-    if (post && !strcmp(r->path, "/v1/completions")) { if (check_auth(r, c)) handle_completion(r, c, false); return; }
+    if (post && !strcmp(r->path, "/v1/chat/completions")) { if (check_auth(r, c)) handle_completion(r, c, true, false); return; }
+    if (post && !strcmp(r->path, "/v1/completions")) { if (check_auth(r, c)) handle_completion(r, c, false, false); return; }
+    if (post && !strcmp(r->path, "/v1/messages")) { if (check_auth(r, c)) handle_completion(r, c, true, true); return; }
+    if (post && !strcmp(r->path, "/v1/messages/count_tokens")) { if (check_auth(r, c)) handle_count_tokens(r, c); return; }
+    if (post && !strcmp(r->path, "/v1/read_ahead")) { if (check_auth(r, c)) handle_read_ahead(r, c); return; }
     if (post && !strcmp(r->path, "/tokenize")) {
         char err[128];
         jval *req = json_parse(r->body, r->body_len, err, sizeof(err));

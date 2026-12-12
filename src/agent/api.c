@@ -1,14 +1,27 @@
 // The agent's HTTP API, used by the web UI and by `asterism chat`. JSON in, JSON out; /api/events streams events.
 //   GET  /api/state                          projects, settings, Telegram, what is running
-//   POST /api/settings                       {mode, effort, context, telegram_token, telegram_unpair}
+//   POST /api/settings                       {mode, effort, context, sandbox_net, telegram_token, telegram_unpair,
+//                                             search_url, whisper, whisper_model, mcp (the text of mcp.json),
+//                                             remote_key ("" = this computer only)}
+//   POST /api/login                          {key}: another computer, with the remote key; sets the cookie
 //   POST /api/projects                       {name, folder, mode}       POST|DELETE /api/projects/ID
+//   DELETE /api/projects/ID/allow/N          forget a call allowed for good
+//   DELETE /api/memory/SCOPE/ID              forget a memory (SCOPE: global or a project id)
 //   GET  /api/sessions[?project=ID]          POST /api/sessions {project, title}
 //   GET  /api/sessions/ID                    the session, its messages and files, the turn in progress
 //   POST|DELETE /api/sessions/ID             {title, mode, effort}
-//   POST /api/sessions/ID/send               {text, files}    .../stop    .../approve {id, allow}
+//   POST /api/sessions/ID/send               {text, files}    .../stop    .../approve {id, allow, always}    .../undo
+//                                            text "/goal TEXT|pause|resume|drop": the session's long goal
+//   POST /api/sessions/ID/draft              {text, files}: the message being typed, read ahead by the engine
+//   POST /api/sessions/ID/edit               {at, text, files}: message `at` again, the rest dropped; a turn starts
+//   POST /api/sessions/ID/branch             {at}: a new session with the messages before `at` -> {id, text}
+//   POST /api/sessions/ID/answer             {id, text}: the answer to the model's question
+//   GET  /api/sessions/ID/diff?turn=N&path=P one of a turn's changed files: its diff; .../changed?... the file itself
 //   GET  /api/sessions/ID/files[/NAME]       POST .../files?name=NAME (raw body)    DELETE .../files/NAME
+//   GET  /api/search?q=WORDS                 the messages of every session that hold all the words
 //   GET  /api/asters                         POST /api/asters {...}   POST|DELETE /api/asters/ID   POST .../ID/run
 //   GET  /api/events?after=SEQ&session=ID    server-sent events
+//   POST /api/night                          the night work now (night.h)
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,13 +29,24 @@
 #include <strings.h>
 
 #include "../util.h"
+#include "allow.h"
+#include "changes.h"
 #include "api.h"
+#include "diary.h"
+#include "mcp.h"
+#include "memory.h"
+#include "night.h"
+#include "skills.h"
 #include "asters.h"
 #include "events.h"
+#include "goal.h"
 #include "os.h"
 #include "run.h"
+#include "sandbox.h"
 #include "store.h"
+#include "undo.h"
 #include "telegram.h"
+#include "tools/tools.h"
 
 static void reply(http_conn *c, int status, jw *w) {
     http_send_json(c, status, w->buf);
@@ -105,13 +129,54 @@ static void state(http_conn *c, bool engine) {
     jw_kstr(&w, "mode", st.mode);
     jw_kstr(&w, "effort", st.effort);
     jw_kint(&w, "context", st.context);
+    jw_kbool(&w, "sandbox_net", st.sandbox_net);
+    jw_kstr(&w, "search_url", st.search_url);
+    jw_kstr(&w, "whisper", st.whisper);
+    jw_kstr(&w, "whisper_model", st.whisper_model);
+    jw_kbool(&w, "remote", st.remote_key[0] != 0);   // the key itself is not shown
+    char *mcp = mcp_config_text();
+    jw_kstr(&w, "mcp", mcp);
+    free(mcp);
     jw_obj_end(&w);
+    jw_key(&w, "mcp");
+    mcp_status_json(&w);
+    jw_kbool(&w, "sandbox", sandbox_ready());
     jw_key(&w, "telegram");
     jw_raw(&w, tg);
     jw_key(&w, "projects");
     jw_arr(&w);
     for (int i = 0; i < n; i++) project_json(&w, &ps[i]);
     jw_arr_end(&w);
+    jw_key(&w, "allow");   // the calls allowed for good, by project
+    jw_obj(&w);
+    for (int i = 0; i < n; i++) {
+        char *rules = allow_json(ps[i].id);
+        jw_key(&w, ps[i].id);
+        jw_raw(&w, rules);
+        free(rules);
+    }
+    jw_obj_end(&w);
+    const char **scopes = malloc(sizeof(char *) * ((size_t)n + 1));   // what the model remembers, by scope
+    scopes[0] = "global";
+    for (int i = 0; i < n; i++) scopes[i + 1] = ps[i].id;
+    char *mem = memory_json(scopes, n + 1);
+    free(scopes);
+    jw_key(&w, "memory");
+    jw_raw(&w, mem);
+    free(mem);
+    skill *sk;
+    const int nsk = skills_find(&sk);
+    jw_key(&w, "skills");
+    jw_arr(&w);
+    for (int i = 0; i < nsk; i++) {
+        jw_obj(&w);
+        jw_kstr(&w, "name", sk[i].name);
+        jw_kstr(&w, "description", sk[i].description);
+        jw_kstr(&w, "dir", sk[i].dir);
+        jw_obj_end(&w);
+    }
+    jw_arr_end(&w);
+    free(sk);
     jw_obj_end(&w);
     reply(c, 200, &w);
     free(ps);
@@ -127,13 +192,44 @@ static void set_settings(http_req *r, http_conn *c, bool engine) {
     set_str(st.effort, sizeof(st.effort), b, "effort");
     const jval *ctx = json_get(b, "context");
     if (ctx && ctx->type == JNUM) st.context = (int)ctx->num;
+    const jval *net = json_get(b, "sandbox_net");
+    if (net && net->type == JBOOL) st.sandbox_net = net->b;
     const jval *tok = json_get(b, "telegram_token");
     if (tok && tok->type == JSTR && strcmp(tok->str, st.tg_token)) {   // a new bot: pair again
         snprintf(st.tg_token, sizeof(st.tg_token), "%s", tok->str);
         st.tg_owner = 0;
     }
     if (json_bool(json_get(b, "telegram_unpair"), false)) st.tg_owner = 0;
+    set_str(st.search_url, sizeof(st.search_url), b, "search_url");
+    set_str(st.whisper, sizeof(st.whisper), b, "whisper");
+    set_str(st.whisper_model, sizeof(st.whisper_model), b, "whisper_model");
+    const jval *rk = json_get(b, "remote_key");
+    if (rk && rk->type == JSTR) {
+        size_t ok_chars = strspn(rk->str, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.");
+        if (rk->len && (rk->len < 12 || rk->len >= sizeof(st.remote_key) || ok_chars != rk->len)) {
+            json_free(b);
+            fail(c, 400, "the key needs at least 12 letters, digits, - _ or .");
+            return;
+        }
+        snprintf(st.remote_key, sizeof(st.remote_key), "%s", rk->str);
+    }
+    const jval *mcp = json_get(b, "mcp");
+    char err[300];
+    if (mcp && mcp->type == JSTR) {
+        char *now = mcp_config_text();
+        const bool same = !strcmp(now, mcp->str);
+        free(now);
+        if (!same && !mcp_config_set(mcp->str, err, sizeof(err))) {
+            json_free(b);
+            fail(c, 400, err);
+            return;
+        }
+    }
     json_free(b);
+    if (st.search_url[0] && strncmp(st.search_url, "http://", 7) && strncmp(st.search_url, "https://", 8)) {
+        fail(c, 400, "the search address must start with http:// or https://");
+        return;
+    }
     if (!mode_valid(st.mode) || !effort_valid(st.effort) || st.context < 4096) { fail(c, 400, "bad mode, effort or context"); return; }
     if (!settings_put(&st)) { fail(c, 500, "cannot save the settings"); return; }
     ev_changed("settings");
@@ -182,6 +278,9 @@ static void projects(http_req *r, http_conn *c, const char *id) {
         for (int i = 0; i < n; i++) run_stop(ss[i].id);
         free(ss);
         asters_delete_project(p.id);
+        allow_delete_project(p.id);
+        memory_delete_scope(p.id);
+        diary_delete(p.id);
         if (!store_project_delete(p.id)) { fail(c, 400, "the Chat project cannot be deleted"); return; }
         ev_changed("projects");
         ev_changed("sessions");
@@ -233,6 +332,11 @@ static void session_full(http_conn *c, const session_info *s) {
     jw_key(&w, "session");
     session_json(&w, s);
     jw_kbool(&w, "busy", live != NULL);
+    jw_kint(&w, "undo", undo_latest(s->id));
+    jw_key(&w, "changes");
+    changes_all_json(&w, s->id);
+    jw_key(&w, "goal");
+    goal_json(&w, s->id);
     jw_kstr(&w, "workdir", workdir);
     jw_kstr(&w, "files_dir", files);
     jw_key(&w, "messages");
@@ -301,6 +405,43 @@ static void session_send(http_req *r, http_conn *c, const session_info *s) {
     else fail(c, 409, err);
 }
 
+static void session_draft(http_req *r, http_conn *c, const session_info *s) {
+    jval *b = body(r);
+    const jval *fl = json_get(b, "files");
+    const char *files[32];
+    int nf = 0;
+    for (const jval *f = fl && fl->type == JARR ? fl->child : NULL; f && nf < 32; f = f->next)
+        if (f->type == JSTR && name_ok(f->str)) files[nf++] = f->str;
+    const bool reading = run_draft(s->id, json_str(json_get(b, "text"), ""), files, nf);
+    json_free(b);
+    http_send_json(c, 200, reading ? "{\"ok\":true,\"reading\":true}" : "{\"ok\":true,\"reading\":false}");
+}
+
+static void session_edit(http_req *r, http_conn *c, const session_info *s) {
+    jval *b = body(r);
+    const jval *fl = json_get(b, "files");
+    const char *files[32];
+    int nf = 0;
+    for (const jval *f = fl && fl->type == JARR ? fl->child : NULL; f && nf < 32; f = f->next)
+        if (f->type == JSTR && name_ok(f->str)) files[nf++] = f->str;
+    char err[256];
+    const bool good = run_edit(s->id, (int)json_int(json_get(b, "at"), -1), json_str(json_get(b, "text"), ""), files, nf,
+                               err, sizeof(err));
+    json_free(b);
+    if (good) ok(c);
+    else fail(c, 409, err);
+}
+
+static void session_branch(http_req *r, http_conn *c, const session_info *s) {
+    jval *b = body(r);
+    char err[256];
+    char *out = run_branch(s->id, (int)json_int(json_get(b, "at"), -1), err, sizeof(err));
+    json_free(b);
+    if (out) http_send_json(c, 200, out);
+    else fail(c, 409, err);
+    free(out);
+}
+
 static const char *content_type(const char *name) {
     const char *dot = strrchr(name, '.');
     static const char *map[][2] = {
@@ -363,13 +504,51 @@ static void sessions(http_req *r, http_conn *c, char **seg, int nseg) {
         ev_changed("sessions");
         ok(c);
     } else if (!strcmp(what, "send") && post) session_send(r, c, &s);
+    else if (!strcmp(what, "draft") && post) session_draft(r, c, &s);
+    else if (!strcmp(what, "edit") && post) session_edit(r, c, &s);
+    else if (!strcmp(what, "branch") && post) session_branch(r, c, &s);
     else if (!strcmp(what, "stop") && post) { run_stop(s.id); ok(c); }
+    else if (!strcmp(what, "undo") && post) {
+        char err[200];
+        if (run_undo(s.id, err, sizeof(err))) ok(c);
+        else fail(c, 409, err);
+    }
     else if (!strcmp(what, "approve") && post) {
         jval *b = body(r);
-        const bool done = run_approve(s.id, json_str(json_get(b, "id"), ""), json_bool(json_get(b, "allow"), false));
+        const bool done = run_approve(s.id, json_str(json_get(b, "id"), ""), json_bool(json_get(b, "allow"), false),
+                                      json_bool(json_get(b, "always"), false));
         json_free(b);
         if (done) ok(c);
         else fail(c, 404, "no such approval waiting");
+    } else if (!strcmp(what, "answer") && post) {
+        jval *b = body(r);
+        const bool done = run_answer(s.id, json_str(json_get(b, "id"), ""), json_str(json_get(b, "text"), ""));
+        json_free(b);
+        if (done) ok(c);
+        else fail(c, 404, "no such question waiting");
+    } else if ((!strcmp(what, "diff") || !strcmp(what, "changed")) && get) {   // ?turn=N&path=P: one of a turn's files
+        char turn[16] = "", path[1024] = "", err[300];
+        query(r->query, "turn", turn, sizeof(turn));
+        query(r->query, "path", path, sizeof(path));
+        if (!strcmp(what, "diff")) {
+            char *d = changes_diff(s.id, atoi(turn), path, err, sizeof(err));
+            if (!d) { fail(c, 404, err); return; }
+            jw w;
+            jw_init(&w);
+            jw_obj(&w);
+            jw_kstr(&w, "diff", d);
+            jw_obj_end(&w);
+            reply(c, 200, &w);
+            free(d);
+            return;
+        }
+        char *at = changes_after(s.id, atoi(turn), path);
+        size_t len;
+        char *data = at ? os_read_file(at, &len) : NULL;
+        if (!data) fail(c, 404, "no such file");
+        else http_send(c, 200, content_type(path), data, len);
+        free(data);
+        free(at);
     } else if (!strcmp(what, "files")) session_files(r, c, &s, nseg > 4 ? seg[4] : NULL);
     else fail(c, 404, "not found");
 }
@@ -433,6 +612,85 @@ static void events(http_req *r, http_conn *c) {
     }
 }
 
+/* ---------------- search ---------------- */
+
+#define FOUND_MAX 60       // results, at most
+#define FOUND_PER 5        // results per session, at most
+
+// where every word of the query is in text (ASCII case ignored): the first word's place, or -1
+static long find_words(const char *text, char words[][64], int nw) {
+    long first = -1;
+    for (int i = 0; i < nw; i++) {
+        const char *at = strcasestr(text, words[i]);
+        if (!at) return -1;
+        if (!i) first = at - text;
+    }
+    return first;
+}
+
+// a piece of text around position at, on one line, cut at character boundaries
+static void snippet(jw *w, const char *text, long at) {
+    const size_t n = strlen(text);
+    size_t from = at > 50 ? (size_t)at - 50 : 0, to = (size_t)at + 110 < n ? (size_t)at + 110 : n;
+    while (from > 0 && ((unsigned char)text[from] & 0xC0) == 0x80) from--;
+    while (to < n && ((unsigned char)text[to] & 0xC0) == 0x80) to++;
+    char *s = tool_printf("%s%.*s%s", from ? "…" : "", (int)(to - from), text + from, to < n ? "…" : "");
+    for (char *p = s; *p; p++) if (*p == '\n' || *p == '\t' || *p == '\r') *p = ' ';
+    jw_kstr(w, "text", s);
+    free(s);
+}
+
+static void search(http_req *r, http_conn *c) {
+    char q[256] = "", words[8][64];
+    query(r->query, "q", q, sizeof(q));
+    int nw = 0;
+    for (char *t = strtok(q, " \t"); t && nw < 8; t = strtok(NULL, " \t")) snprintf(words[nw++], sizeof(words[0]), "%s", t);
+    jw w;
+    jw_init(&w);
+    jw_arr(&w);
+    session_info *ss;
+    const int n = nw ? store_sessions(NULL, &ss) : 0;
+    int found = 0;
+    for (int i = 0; i < n && found < FOUND_MAX; i++) {   // newest sessions first
+        int here = 0;
+        const long t = find_words(ss[i].title, words, nw);
+        if (t >= 0) {
+            jw_obj(&w);
+            jw_kstr(&w, "session", ss[i].id);
+            jw_kstr(&w, "title", ss[i].title);
+            jw_kstr(&w, "project", ss[i].project);
+            jw_kint(&w, "n", -1);
+            jw_kstr(&w, "text", "");
+            jw_obj_end(&w);
+            here++, found++;
+        }
+        jval *msgs = store_messages(ss[i].id);
+        int k = 0;
+        for (const jval *m = msgs->child; m && here < FOUND_PER && found < FOUND_MAX; m = m->next, k++) {
+            const char *role = json_str(json_get(m, "role"), "");
+            if ((strcmp(role, "user") && strcmp(role, "assistant")) || json_bool(json_get(m, "note"), false) ||
+                json_bool(json_get(m, "compact"), false))
+                continue;
+            const char *text = json_str(json_get(m, "content"), "");
+            const long at = find_words(text, words, nw);
+            if (at < 0) continue;
+            jw_obj(&w);
+            jw_kstr(&w, "session", ss[i].id);
+            jw_kstr(&w, "title", ss[i].title);
+            jw_kstr(&w, "project", ss[i].project);
+            jw_kint(&w, "n", k);
+            jw_kstr(&w, "role", role);
+            snippet(&w, text, at);
+            jw_obj_end(&w);
+            here++, found++;
+        }
+        json_free(msgs);
+    }
+    if (nw) free(ss);
+    jw_arr_end(&w);
+    reply(c, 200, &w);
+}
+
 /* ---------------- dispatch ---------------- */
 
 void api_handle(http_req *r, http_conn *c, bool engine) {
@@ -445,9 +703,25 @@ void api_handle(http_req *r, http_conn *c, bool engine) {
     const char *what = nseg > 1 ? seg[1] : "";
     if (!strcmp(what, "state") && get) state(c, engine);
     else if (!strcmp(what, "settings") && post) set_settings(r, c, engine);
-    else if (!strcmp(what, "projects") && (post || !strcmp(r->method, "DELETE"))) projects(r, c, nseg > 2 ? seg[2] : NULL);
+    else if (!strcmp(what, "memory") && nseg == 4 && !strcmp(r->method, "DELETE")) {
+        if (!memory_delete(seg[2], seg[3])) fail(c, 404, "no such memory");
+        else {
+            ev_changed("settings");
+            ok(c);
+        }
+    } else if (!strcmp(what, "projects") && nseg == 5 && !strcmp(seg[3], "allow") && !strcmp(r->method, "DELETE")) {
+        if (!allow_remove(seg[2], atoi(seg[4]))) fail(c, 404, "no such rule");
+        else {
+            ev_changed("projects");
+            ok(c);
+        }
+    } else if (!strcmp(what, "projects") && (post || !strcmp(r->method, "DELETE"))) projects(r, c, nseg > 2 ? seg[2] : NULL);
     else if (!strcmp(what, "sessions")) sessions(r, c, seg, nseg);
     else if (!strcmp(what, "asters")) asters(r, c, seg, nseg);
     else if (!strcmp(what, "events") && get) events(r, c);
-    else fail(c, 404, "not found");
+    else if (!strcmp(what, "search") && get) search(r, c);
+    else if (!strcmp(what, "night") && post) {
+        if (night_now()) ok(c);
+        else fail(c, 409, "the night work runs already");
+    } else fail(c, 404, "not found");
 }

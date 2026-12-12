@@ -26,17 +26,73 @@ static void approval(buf *b) {
     buf_s(b, "</div><pre>");
     buf_esc(b, buf_str(&S.approval_summary));
     buf_s(b, "</pre><div class=\"abtn\"><button class=\"btn primary\" data-a=\"approve\" data-v=\"1\">Allow</button>"
+             "<button class=\"btn\" data-a=\"approve\" data-v=\"2\">Always</button>"
              "<button class=\"btn\" data-a=\"approve\" data-v=\"0\">Deny</button></div></div>");
 }
 
+// the file a call being written is about: its "path" argument as far as it came, without folders
+static bool call_path(const char *args, char *out, size_t n) {
+    const char *k = strstr(args, "\"path\"");
+    if (!k) return false;
+    k = strchr(k + 6, '"');
+    if (!k) return false;
+    size_t j = 0;
+    const char *p = k + 1;
+    for (; *p && *p != '"'; p++) {
+        if (*p == '\\' && p[1]) p++;
+        if (*p == '/') j = 0;
+        else if (j + 1 < n) out[j++] = *p;
+    }
+    out[j] = 0;
+    return *p == '"' && j > 0;   // the whole path came
+}
+
+static void question(buf *b) {
+    buf_s(b, "<div class=\"approval question\"><div class=\"ahead\">");
+    buf_esc(b, buf_str(&S.question_text));
+    buf_s(b, "</div><div class=\"abtn\">");
+    int k = 0;
+    for (const jval *o = S.question_options ? S.question_options->child : NULL; o; o = o->next, k++) {
+        buf_f(b, "<button class=\"btn%s\" data-a=\"answer\" data-v=\"%d\">", k ? "" : " primary", k);
+        buf_esc(b, json_str(o, ""));
+        buf_s(b, "</button>");
+    }
+    buf_s(b, "</div></div>");
+}
+
 void view_status(buf *b) {
-    if (!S.busy || S.approval[0]) return;
+    if (!S.busy || S.approval[0] || S.question[0]) return;
+    buf_s(b, "<span class=\"spin\"></span>");
+    const bool text = !S.saved && (S.reasoning.n || S.content.n || S.ncalls);
+    if (S.read_total > 0 && !text) {   // the engine reads the prompt
+        const int pct = (int)(100.0 * S.read_done / S.read_total);
+        buf_f(b, "Reading the prompt %d%%", pct);
+        if (S.read_done > 0) {
+            const double left = S.read_secs * (S.read_total - S.read_done) / S.read_done - (now_s() - S.read_at);
+            buf_s(b, " · ");
+            fmt_secs(b, left > 1 ? left : 1, false);
+            buf_s(b, " left");
+        }
+        return;
+    }
+    const live_call *w = NULL;
     const char *doing = "Working";
     if (!S.saved && S.reasoning.n) doing = "Thinking";
     if (!S.saved && (S.content.n || S.ncalls)) doing = "Writing";
-    for (int i = 0; i < S.ncalls; i++)
+    for (int i = 0; i < S.ncalls; i++) {
         if (!strcmp(S.calls[i].state, "running")) doing = "Running a tool";
-    buf_f(b, "<span class=\"spin\"></span>%s · ", doing);
+        if (!S.saved && !strcmp(S.calls[i].state, "writing")) w = &S.calls[i];
+    }
+    if (S.compacting) doing = "Compacting the context";
+    char name[160];
+    if (w && !strcmp(doing, "Writing") && call_path(buf_str(&w->args), name, sizeof(name))) {
+        buf_s(b, "Writing ");
+        buf_esc(b, name);
+        buf_s(b, " · ");
+        fmt_size(b, (double)w->args.n);
+        return;
+    }
+    buf_f(b, "%s · ", doing);
     fmt_secs(b, now_s() - S.started, false);
 }
 
@@ -64,6 +120,7 @@ void view_live(buf *b) {
         buf_s(b, "</div>");
     }
     if (S.busy && S.approval[0]) approval(b);
+    if (S.busy && S.question[0]) question(b);
     for (const jval *m = S.queued ? S.queued->child : NULL; m; m = m->next) {
         buf_s(b, "<div class=\"msg user queued\">");
         view_user(b, m);
@@ -99,16 +156,39 @@ static const jval *turn_plan(void) {
     for (const jval *m = S.msgs ? S.msgs->child : NULL; m; m = m->next) {
         const char *role = json_str(json_get(m, "role"), "");
         const jval *p = json_get(m, "plan");
-        if (!strcmp(role, "user") && !json_bool(json_get(m, "steer"), false) && !json_bool(json_get(m, "note"), false))
+        if (!strcmp(role, "user") && !json_bool(json_get(m, "steer"), false) && !json_bool(json_get(m, "note"), false) &&
+            (!json_bool(json_get(m, "compact"), false) || json_bool(json_get(m, "goal"), false)))
             plan = NULL;
         else if (!strcmp(role, "tool") && p && p->type == JARR) plan = p;
     }
     return plan;
 }
 
-// shown while the turn runs, and after it while steps are left
+// the session's long goal: its text, step and state, with what can be done to it
+static void goal_bar(buf *b) {
+    const char *state = json_str(json_get(S.goal, "state"), "");
+    const char *why = json_str(json_get(S.goal, "why"), "");
+    const bool running = !strcmp(state, "running"), done = !strcmp(state, "done");
+    buf_f(b, "<div class=\"goalbar %s\"><span class=\"gi\">◎</span><span class=\"gt\" title=\"", state);
+    buf_esc(b, json_str(json_get(S.goal, "text"), ""));
+    buf_s(b, "\">");
+    buf_esc(b, json_str(json_get(S.goal, "text"), ""));
+    buf_f(b, "</span><span class=\"gs\">step %d · %s", (int)json_num(json_get(S.goal, "step"), 0),
+          running ? "running" : done ? "reached" : "paused");
+    if (!running && !done && *why) {
+        buf_s(b, " · ");
+        buf_esc(b, why);
+    }
+    buf_s(b, "</span>");
+    if (running) buf_s(b, "<button class=\"btn\" data-a=\"goal\" data-v=\"pause\">Pause</button>");
+    else if (!done) buf_s(b, "<button class=\"btn\" data-a=\"goal\" data-v=\"resume\">Resume</button>");
+    buf_s(b, "<button class=\"btn\" data-a=\"goal\" data-v=\"drop\" title=\"Drop the goal\">✕</button></div>");
+}
+
+// the goal, then the plan: shown while the turn runs, and after it while steps are left
 void view_plan(buf *b) {
     if (S.view != V_CHAT || S.loading) return;
+    if (S.goal) goal_bar(b);
     const jval *plan = turn_plan();
     if (!plan || !plan->len) return;
     int done = 0;

@@ -81,6 +81,54 @@ static void rope(float *x, int pos) {
     }
 }
 
+// The model's 3D positions (mrope, interleaved sections 11 / 11 / 10): rotary pair i turns with the height position
+// when i % 3 == 1, with the width position when i % 3 == 2 (i < 30), else with the temporal one. Text has all three
+// equal, which is plain RoPE.
+static void rope3(float *x, const int32_t p[3]) {
+    if (p[0] == p[1] && p[1] == p[2]) { rope(x, p[0]); return; }
+    const int half = Q_ROT / 2;
+    if (!rope_inv[0])
+        for (int i = 0; i < half; i++) rope_inv[i] = (float)(1.0 / pow(Q_ROPE_THETA, (double)(2 * i) / Q_ROT));
+    for (int i = 0; i < half; i++) {
+        const int axis = i % 3 == 1 ? 1 : i % 3 == 2 && i < 30 ? 2 : 0;
+        const float a = (float)p[axis] * rope_inv[i];
+        const float c = cosf(a), s = sinf(a);
+        const float x1 = x[i], x2 = x[i + half];
+        x[i] = x1 * c - x2 * s;
+        x[i + half] = x2 * c + x1 * s;
+    }
+}
+
+void q_positions(const int32_t *hist, int from, int to, int32_t (*pos)[3]) {
+    int cur = 0, i = 0;
+    while (i < to) {
+        if (!q_is_image(hist[i])) {
+            if (i >= from) pos[i - from][0] = pos[i - from][1] = pos[i - from][2] = cur;
+            cur++;
+            i++;
+            continue;
+        }
+        // a picture: its tokens on its grid, row by row, from the position it starts at; text resumes after its longer side
+        const int rows = q_img_rows(hist[i]), cols = q_img_cols(hist[i]), s = i;
+        for (; i < to && i - s < rows * cols && q_is_image(hist[i]); i++)
+            if (i >= from) {
+                const int k = i - s;
+                pos[i - from][0] = cur;
+                pos[i - from][1] = cur + k / cols;
+                pos[i - from][2] = cur + k % cols;
+            }
+        cur += rows > cols ? rows : cols;
+    }
+}
+
+// positions of slots [p0 - 3, p0 + n) into e->rpos (a block of the index starts up to 3 slots before p0)
+static void fill_positions(asterism_engine *e, int p0, int n) {
+    e->rpos_base = p0 >= Q_IDX_BLOCK - 1 ? p0 - (Q_IDX_BLOCK - 1) : 0;
+    q_positions(e->hist, e->rpos_base, p0 + n, e->rpos);
+}
+
+static inline const int32_t *pos_at(const asterism_engine *e, int p) { return e->rpos[p - e->rpos_base]; }
+
 /* ------------------------------------------------------------------ */
 /* Matrices                                                            */
 /* ------------------------------------------------------------------ */
@@ -261,6 +309,8 @@ static void lin_mm(asterism_engine *e, const lin *W, const float *X, int ldx, in
     lin_mm_after(e, W, NULL, X, ldx, n, Y, ldy);
 }
 
+void q_lin_mm(asterism_engine *e, const lin *W, const float *X, int ldx, int n, float *Y, int ldy) { lin_mm(e, W, X, ldx, n, Y, ldy); }
+
 // Several matrices on the same input in one dispatch, for a few tokens: one wake-up of the pool instead of one per
 // matrix, and the small matrices stream at the big one's bandwidth. The input is quantized by the same dispatch:
 // its first tasks quantize slices of it in parallel (when the previous kernels' threads hold its cache lines, a
@@ -391,6 +441,12 @@ static void embed_row(asterism_engine *e, int tok, float *out) {
     asterism_dequantize_row(&row, 0, out);  // embeddings are never rotated
 }
 
+// the input of the token at slot p: its row of the table, or for an image token its picture's embedding
+static void embed_at(asterism_engine *e, int p, int tok, float *out) {
+    if (q_is_image(tok)) q_image_embedding(e, p, out);
+    else embed_row(e, tok, out);
+}
+
 /* ------------------------------------------------------------------ */
 /* Hyper-connections                                                   */
 /* ------------------------------------------------------------------ */
@@ -483,7 +539,7 @@ static void ple_gather_task(void *ctx, int64_t b, int64_t e_, int tid) {
     for (int64_t i = b; i < e_; i++) {
         const int t = (int)(i / Q_NG_HEADS), h = (int)(i % Q_NG_HEADS), p = j->p0 + t;
         const int32_t *hist = j->e->hist;
-        const int64_t t0 = hist[p], t1 = shifted(hist, p, 1), t2 = shifted(hist, p, 2);
+        const int64_t t0 = q_text_id(hist[p]), t1 = q_text_id(shifted(hist, p, 1)), t2 = q_text_id(shifted(hist, p, 2));
         // products stay below 2^63 (multipliers < 2^63 / vocab), so int64 is exact; ids are non-negative
         int64_t mixed = (t0 * P->mult[0]) ^ (t1 * P->mult[1]);
         if (h >= Q_NG_HEADS / 2) mixed ^= t2 * P->mult[2];
@@ -869,13 +925,13 @@ static void qsa_block(asterism_engine *e, q_layer *L, int ai, int n, int p0, con
             const float *src = qg + (size_t)t * Q_QPROJ + h * 2 * Q_HD;
             float *qh = q + ((size_t)t * Q_NH + h) * Q_HD;
             rmsnorm(qh, src, L->q_norm, Q_HD);
-            rope(qh, p);
+            rope3(qh, pos_at(e, p));
             memcpy(gate + ((size_t)t * Q_NH + h) * Q_HD, src + Q_HD, sizeof(float) * Q_HD);
         }
         float kk[Q_KV];
         for (int g = 0; g < Q_NKV; g++) {
             rmsnorm(kk + g * Q_HD, kv + (size_t)t * 2 * Q_KV + g * Q_HD, L->k_norm, Q_HD);
-            rope(kk + g * Q_HD, p);
+            rope3(kk + g * Q_HD, pos_at(e, p));
         }
         f32_to_f16(K + (size_t)p * Q_KV, kk, Q_KV);
         f32_to_f16(V + (size_t)p * Q_KV, kv + (size_t)t * 2 * Q_KV + Q_KV, Q_KV);
@@ -883,7 +939,7 @@ static void qsa_block(asterism_engine *e, q_layer *L, int ai, int n, int p0, con
         for (int h = 0; h < Q_IDX_NH; h++) {
             float *dst = iq + ((size_t)t * Q_IDX_NH + h) * Q_IDX_HD;
             rmsnorm(dst, it + h * Q_IDX_HD, L->iq_norm, Q_IDX_HD);
-            rope(dst, p);
+            rope3(dst, pos_at(e, p));
         }
         memcpy(IK + (size_t)p * Q_IDX_HD, it + Q_IDX_NH * Q_IDX_HD, sizeof(float) * Q_IDX_HD);
         if ((p + 1) % Q_IDX_BLOCK == 0) {       // a block completes: mean of raw keys, normalize, RoPE at its start
@@ -895,7 +951,7 @@ static void qsa_block(asterism_engine *e, q_layer *L, int ai, int n, int p0, con
                 pool[d] = s / Q_IDX_BLOCK;
             }
             rmsnorm(BK + (size_t)bi * Q_IDX_HD, pool, L->ik_norm, Q_IDX_HD);
-            rope(BK + (size_t)bi * Q_IDX_HD, bi * Q_IDX_BLOCK);
+            rope3(BK + (size_t)bi * Q_IDX_HD, pos_at(e, bi * Q_IDX_BLOCK));
         }
     }
     float *att = e->big;                        // [n][6144] (q | gate were copied out of big)
@@ -1355,6 +1411,7 @@ void q_scratch_alloc(asterism_engine *e) {
     for (int i = 0; i < nthr; i++) e->att_scr[i] = asterism_aligned(64, sizeof(float) * scr);
     e->att_sel = asterism_aligned(64, sizeof(int32_t) * T * Q_SEL_MAX);
     e->att_nsel = asterism_calloc(T, sizeof(int));
+    e->rpos = asterism_malloc(sizeof(int32_t[3]) * (T + Q_IDX_BLOCK));
     e->gemm_tb = asterism_calloc((size_t)nthr, sizeof(uint8_t *));
     e->gemm_tmp = asterism_calloc((size_t)nthr, sizeof(float *));
     for (int i = 0; i < nthr; i++) {
@@ -1377,7 +1434,7 @@ void q_scratch_free(asterism_engine *e) {
     const int nthr = tp_size(e->tp);
     for (int i = 0; i < nthr; i++) { asterism_aligned_free(e->att_scr[i]); asterism_aligned_free(e->gemm_tb[i]); asterism_aligned_free(e->gemm_tmp[i]); }
     free(e->att_scr); free(e->gemm_tb); free(e->gemm_tmp);
-    asterism_aligned_free(e->att_sel); free(e->att_nsel);
+    asterism_aligned_free(e->att_sel); free(e->att_nsel); free(e->rpos);
     asterism_xq_free(&e->gemm_x);
 }
 
@@ -1394,10 +1451,11 @@ void q_forward(asterism_engine *e, const int32_t *tokens, int n, const int *logi
     if (e->n_past + n > e->ctx) asterism_die("q_forward: context full (%d + %d > %d)", e->n_past, n, e->ctx);
     const int p0 = e->n_past;
     memcpy(e->hist + p0, tokens, sizeof(int32_t) * n);
+    fill_positions(e, p0, n);
     uint64_t t0 = diag_tsc();
     for (int t = 0; t < n; t++) {
         float x[Q_H];
-        embed_row(e, tokens[t], x);
+        embed_at(e, p0 + t, tokens[t], x);
         for (int s = 0; s < Q_HC; s++) memcpy(e->X + (size_t)t * Q_HCW + s * Q_H, x, sizeof(x));
     }
     diag_add(DG_EMBED, -1, t0, (uint64_t)n * Q_H, 0);
@@ -1726,9 +1784,10 @@ void q_mtp_forward(asterism_engine *e, const float *X, int ldx, const int32_t *n
     float *em = e->tmp2, *ef = e->y;
     for (int t = 0; t < n; t++) {
         float x[Q_H];
-        embed_row(e, next[t], x);
+        embed_at(e, p0 + t + 1, next[t], x);
         rmsnorm(em + (size_t)t * Q_H, x, M->norm_emb, Q_H);
     }
+    fill_positions(e, p0, n);
     lin_mm(e, &M->fc_emb, em, Q_H, n, ef, Q_H);
     for (int t = 0; t < n; t++)
         for (int s = 0; s < Q_HC; s++) {

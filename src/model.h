@@ -18,6 +18,29 @@
 #define Q_IM_END 248046
 #define Q_RMS_EPS 1e-6f
 
+// Vision: a ViT in a file of its own (src/vision.c) turns a picture into embeddings of image tokens
+#define Q_VISION_START 248053
+#define Q_VISION_END 248054
+#define Q_IMAGE_PAD 248056                 // the template's placeholder; the n-gram embedding reads it for every image token
+#define V_DEPTH 27
+#define V_H 1152
+#define V_NH 16
+#define V_HD 72
+#define V_FF 4304
+#define V_PATCH 16
+#define V_MERGE 2
+#define V_PIN (3 * 2 * V_PATCH * V_PATCH)  // 1536: channels x 2 frames x 16 x 16
+#define V_POS_SIDE 48                      // learned positions, 48 x 48, resampled to the grid
+#define V_MH (V_H * V_MERGE * V_MERGE)     // 4608: a 2 x 2 block of patches, merged into one token
+#define V_GRID_MAX 64                      // tokens per side of a picture
+
+// An image token: Q_VOCAB + (rows - 1) << 24 | (cols - 1) << 18 | 18 bits of the picture's hash (different for every
+// token of the picture). The ids tell pictures apart in prompt states; the grid gives the positions.
+static inline int q_is_image(int32_t t) { return t >= Q_VOCAB; }
+static inline int q_img_rows(int32_t t) { return ((t - Q_VOCAB) >> 24 & 63) + 1; }
+static inline int q_img_cols(int32_t t) { return ((t - Q_VOCAB) >> 18 & 63) + 1; }
+static inline int32_t q_text_id(int32_t t) { return t >= Q_VOCAB ? Q_IMAGE_PAD : t; }
+
 // layer kinds: Gated DeltaNet, except every 4th layer (QSA attention)
 static inline int q_is_attn(int l) { return l % 4 == 3; }
 #define Q_N_ATTN (Q_N_LAYER / 4)            // 12

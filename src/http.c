@@ -37,6 +37,7 @@ struct http_conn {
     bool close_after;
     bool dead;
     bool private_;   // answer without CORS headers
+    char extra[600];   // one more header line for the next answer, with its CRLF, or ""
     http_handler h;
     void *ud;
     char remote[64];
@@ -91,16 +92,20 @@ void http_conn_close_after(http_conn *c) { c->close_after = true; }
 
 void http_conn_private(http_conn *c) { c->private_ = true; }
 
+void http_conn_header(http_conn *c, const char *line) { snprintf(c->extra, sizeof(c->extra), "%s\r\n", line); }
+
 static const char *CORS =
     "Access-Control-Allow-Origin: *\r\n"
     "Access-Control-Allow-Headers: *\r\n"
     "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n";
 
 bool http_send(http_conn *c, int status, const char *ctype, const void *body, size_t len) {
-    char hdr[1024];
+    char hdr[1800];
     int n = snprintf(hdr, sizeof(hdr),
-                     "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\n%sConnection: %s\r\n\r\n",
-                     status, status_text(status), ctype, len, c->private_ ? "" : CORS, c->close_after ? "close" : "keep-alive");
+                     "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\n%s%sConnection: %s\r\n\r\n",
+                     status, status_text(status), ctype, len, c->private_ ? "" : CORS, c->extra,
+                     c->close_after ? "close" : "keep-alive");
+    c->extra[0] = 0;
     return http_write_raw(c, hdr, (size_t)n) && (len == 0 || http_write_raw(c, body, len));
 }
 

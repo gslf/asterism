@@ -8,7 +8,7 @@
 #include "net.h"
 #include "text/fmt.h"
 
-ui_state S = {.append_from = -1};
+ui_state S = {.append_from = -1, .diff_turn = -1, .reveal = -1, .edit_at = -1};
 
 double now_s(void) { return js_now() / 1000; }
 

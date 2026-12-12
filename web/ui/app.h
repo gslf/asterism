@@ -18,7 +18,7 @@
 #include "../../src/json.h"
 #include "text/buf.h"
 
-typedef enum { V_CHAT, V_ASTERS, V_SETTINGS, V_MONITOR } view_id;
+typedef enum { V_CHAT, V_ASTERS, V_SETTINGS, V_MONITOR, V_SEARCH } view_id;
 typedef enum { M_NONE, M_PROJECT, M_ASTER } modal_id;
 
 // regions of the page to draw again, in S.dirty
@@ -37,7 +37,8 @@ enum {
     R_CARD = 1 << 11,     // the model card in the sidebar
     R_MERR = 1 << 12,     // the error line of the open dialog
     R_PLAN = 1 << 13,     // the plan above the message box
-    R_ALL = (1 << 14) - 1,
+    R_FOUND = 1 << 14,    // the search results
+    R_ALL = (1 << 15) - 1,
 };
 
 // data to load again, in S.refetch
@@ -110,21 +111,42 @@ typedef struct {
     live_call calls[MAX_CALLS];
     int ncalls;
     bool saved;            // the reply is in the history now: only the states of its calls still change
+    bool compacting;       // the model is writing the summary that replaces the older messages
+    int read_done, read_total;   // the engine reading the prompt: tokens read of those to read (0 of 0: not told)
+    double read_secs, read_at;   // seconds it took so far, as the server said, and when it said it
+    int undo;              // the message that started the latest turn whose file changes can be undone, -1: none
+    jval *changes;         // the files each turn changed: {"<turn>": [{path, status, kind, added, removed, size}]}
+    int changes_ver;       // counts changes to it
+    jval *goal;            // the session's long goal: {text, state, step, why, notes}, or NULL
+    int diff_turn;         // the file whose diff is open: its turn (-1: none) and path
+    char diff_path[1024];
+    buf diff;              // that diff, once it came
+    char diff_err[200];
     char approval[24], approval_risk[8], approval_tool[64];
     int approval_i;
     buf approval_summary;
+    char question[24];     // a question of the model waiting for the answer (ask_user), "" when none
+    buf question_text;
+    jval *question_options;   // its options (array), or NULL
     jval *queued;          // the user's messages waiting for the turn's next step (array), or NULL
     char err[400];         // the last error of the open session
     // the next message
     pick picks[MAX_PICKS];
     int npicks;
     char *send_text;       // a message waiting for its session to be made
+    int edit_at;           // the message being edited in the box, -1: none
+    char *fill;            // text for the box once the session's view is drawn (a branch), or NULL
+    unsigned draft_sig;    // the message last read ahead (text and files), so it is not sent twice
     // the event stream: the last event applied, to everything and to the open session
     uint64_t glob_seq, cur_seq;
     bool stream_on;
     unsigned refetch;      // F_*
     toast toasts[MAX_TOASTS];
     int ntoasts, toast_ids;
+    // search: the words, the results (array; NULL while they come), the message to show once a session opens
+    char query[200];
+    jval *found;
+    int query_n, reveal;
     // the monitor's history
     float h_tps[HIST_N], h_hit[HIST_N], h_ssd[HIST_N];
     int nh;
@@ -172,7 +194,17 @@ void close_session(void);
 void live_clear(void);
 void session_send(const char *text);
 void session_stop(void);
-void session_approve(bool allow);
+void session_undo(void);
+void session_goal(const char *what);   // pause, resume or drop
+void session_draft(const char *text);  // the message being typed: the engine reads it ahead
+void session_edit(int k);              // edit message k in the box; -1 leaves
+void session_branch(int k);            // a new session with the messages before k
+void session_approve(int answer);   // 0 deny, 1 allow, 2 allow always (in the project)
+void session_answer(int option);    // the open question's option
+void question_clear(void);
+void session_diff(int turn, int i);   // open or close the diff of file i of a turn's changes
+void search_run(const char *query);
+void open_at(const char *id, int message);   // open a session and show one of its messages
 void session_set(const char *key, const char *value);   // mode or effort
 void session_delete(const char *id);
 void app_pick(int slot, const char *name, double size);
@@ -180,6 +212,7 @@ void pick_drop(const char *name);
 const char *cur_project(void);
 const char *cur_value(const char *key);   // mode, effort or title of the open session or draft
 int message_owner(int k);                // the assistant message whose call tool message k answers, or -1
+int changes_anchor(int turn);            // the message under which a turn's changed files are shown, or -1
 
 /* actions.c */
 void app_action(const char *name, const char *value, const char *fields);

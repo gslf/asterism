@@ -12,6 +12,8 @@
 // effort: NULL (template default: xhigh), "xhigh" | "high" | "max" -> xhigh, "medium", "low",
 // "none" | "minimal" | "off" -> thinking disabled. Returns malloc'ed prompt text.
 char *chat_render(const jval *messages, const jval *tools, const char *effort, bool add_generation_prompt);
+// a content part that is a picture ({"type": "image_url", ...}, {"image": ...} or {"type": "image", ...})
+bool chat_is_image(const jval *part);
 // true when the rendered generation prompt leaves the model inside a <think> block
 bool chat_thinking_enabled(const char *effort);
 

@@ -53,6 +53,7 @@ void jw_int(jw *w, int64_t v);
 void jw_bool(jw *w, bool v);
 void jw_null(jw *w);
 void jw_raw(jw *w, const char *raw);  // pre-serialized JSON value
+void jw_val(jw *w, const jval *v);    // a parsed value, written back
 // convenience: key + value
 void jw_kstr(jw *w, const char *k, const char *v);
 void jw_knum(jw *w, const char *k, double v);

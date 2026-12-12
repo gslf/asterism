@@ -15,11 +15,15 @@
 /tests/test_tokenizer
 /tests/test_agent
 /tests/test_ui
+/tests/test_vision
 /tests/bench_matvec
 /tools/bench_q38
 /tools/cachesim
 /tools/hwprobe
 __pycache__/
+
+# agent bench results (tests/agent_bench.py run)
+/bench-runs/
 
 # local editor / agent settings
 /.claude/

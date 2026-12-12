@@ -13,6 +13,7 @@
 #include "run.h"
 #include "schedule.h"
 #include "store.h"
+#include "telegram.h"
 
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;   // aster files
 static pthread_cond_t g_cv = PTHREAD_COND_INITIALIZER;     // wakes the scheduler after a change
@@ -40,6 +41,7 @@ void aster_json(jw *w, const aster *a) {
     jw_kstr(w, "schedule", a->schedule);
     jw_kstr(w, "check", a->check);
     jw_kstr(w, "when", a->when);
+    jw_kstr(w, "until", a->until);
     jw_kstr(w, "mode", a->mode);
     jw_kstr(w, "prompt", a->prompt ? a->prompt : "");
     jw_kbool(w, "enabled", a->enabled);
@@ -56,7 +58,7 @@ void aster_json(jw *w, const aster *a) {
 
 static void fields(aster *a, const jval *v) {
 #define S(f) do { const jval *x = json_get(v, #f); if (x && x->type == JSTR) snprintf(a->f, sizeof(a->f), "%s", x->str); } while (0)
-    S(name); S(project); S(schedule); S(check); S(when); S(mode); S(last_note); S(last_session);
+    S(name); S(project); S(schedule); S(check); S(when); S(until); S(mode); S(last_note); S(last_session);
 #undef S
     const jval *p = json_get(v, "prompt");
     if (p && p->type == JSTR) { free(a->prompt); a->prompt = strdup(p->str); }
@@ -195,6 +197,12 @@ static void update(const char *id, void (*change)(aster *cur, const aster *from)
 
 static void set_next(aster *cur, const aster *from) { cur->next_run = from->next_run; }
 
+static void set_done(aster *cur, const aster *from) {
+    cur->last_run = os_time();
+    cur->enabled = false;
+    snprintf(cur->last_note, sizeof(cur->last_note), "%s", from->last_note);
+}
+
 static void set_outcome(aster *cur, const aster *from) {
     cur->last_run = os_time();
     cur->check_hash = from->check_hash;
@@ -237,6 +245,39 @@ static void prune(const aster *a) {
     free(ss);
 }
 
+// a shell command in the aster's project folder
+static void run_check(const aster *a, const char *cmd, os_result *r) {
+    project p;
+    const char *cwd = store_project_get(a->project, &p) && p.folder[0] ? p.folder : os_home();
+    char *argv[] = {os_exists("/bin/bash") ? "/bin/bash" : "/bin/sh", "-c", (char *)cmd, NULL};
+    os_run(argv, cwd, NULL, 0, 120, 1 << 20, NULL, r);
+}
+
+// The until command succeeded: the aster is done. It turns off, and the user is told.
+static bool until_done(aster *a, const char *when_text) {
+    if (!a->until[0]) return false;
+    os_result r;
+    run_check(a, a->until, &r);
+    const bool done = r.status == 0 && !r.timed_out;
+    os_result_free(&r);
+    if (!done) return false;
+    snprintf(a->last_note, sizeof(a->last_note), "%s: done, its until command succeeded", when_text);
+    update(a->id, set_done, a);
+    char text[400];
+    snprintf(text, sizeof(text), "%.120s is done: %.200s succeeded", a->name, a->until);
+    jw w;
+    jw_init(&w);
+    jw_obj(&w);
+    jw_kstr(&w, "type", "notify");
+    jw_kstr(&w, "text", text);
+    jw_obj_end(&w);
+    ev_emit(NULL, w.buf);
+    jw_free(&w);
+    tg_notify(text);
+    ev_changed("asters");
+    return true;
+}
+
 static void *fire(void *arg) {
     char *id = arg;
     aster a;
@@ -251,12 +292,12 @@ static void *fire(void *arg) {
     if (a.last_session[0] && run_busy(a.last_session)) {
         snprintf(note, sizeof(note), "skipped at %s: the previous run is still busy", when_text);
         wake = false;
+    } else if (until_done(&a, when_text)) {
+        aster_clear(&a);
+        return NULL;
     } else if (a.check[0]) {
-        project p;
-        const char *cwd = store_project_get(a.project, &p) && p.folder[0] ? p.folder : os_home();
-        char *argv[] = {os_exists("/bin/bash") ? "/bin/bash" : "/bin/sh", "-c", a.check, NULL};
         os_result r;
-        os_run(argv, cwd, NULL, 0, 120, 1 << 20, NULL, &r);
+        run_check(&a, a.check, &r);
         const unsigned long long h = hash(r.out);
         const bool first = !a.check_hash;
         if (!strcmp(a.when, "fails")) wake = r.status != 0;
