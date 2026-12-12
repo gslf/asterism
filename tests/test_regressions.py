@@ -244,7 +244,7 @@ def main():
         check("top_k=1 keeps global maximum", int(values["winner"]), 9999)
         check("repeat penalty applies once per token ID", float(values["repeat_logit"]), 2.0)
 
-        h = build("head", HEAD, ["gpu.c", "quant.c", "threadpool.c", "util.c", "sampler.c"])
+        h = build("head", HEAD, ["gpu.c", "quant.c", "quant_vnni.c", "threadpool.c", "util.c", "sampler.c"])
         try:
             subprocess.run([h], check=True, capture_output=True, text=True, timeout=3)
         except subprocess.TimeoutExpired:

@@ -10,7 +10,7 @@
 //     (gate|up 1280x2560, down 2560x640) drawn from a large resident pool, union over the n tokens of a step
 //   - LM head screen (Q3L, 248320x2560); the exact rows of a few candidates are ignored
 //
-//   cc -O3 -march=native -std=gnu23 -fopenmp -o tools/bench_q38 tools/bench_q38.c src/quant.c src/threadpool.c src/util.c -lm
+//   cc -O3 -march=native -std=gnu23 -fopenmp -o tools/bench_q38 tools/bench_q38.c src/quant.c src/quant_vnni.c src/threadpool.c src/util.c -lm
 //   tools/bench_q38 NONEXPERT_TYPE EXPERT_TYPE [seconds]      e.g.  tools/bench_q38 q8g q3l 60
 #include <immintrin.h>
 #include <math.h>
