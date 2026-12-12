@@ -211,9 +211,11 @@ jobs:
           git fetch --force --depth=1 origin "+refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
           gh release create "$GITHUB_REF_NAME" --verify-tag --notes-from-tag --title "⁂ asterism ${GITHUB_REF_NAME#v}" dist/*
 
-  # the one-command install of the README, against the release just published
+  # the one-command install of the README, against the latest release: the one just published, or, run by hand,
+  # the one already there
   install-check:
     needs: release
+    if: always() && (needs.release.result == 'success' || github.event_name == 'workflow_dispatch')
     strategy:
       matrix:
         os: [ubuntu-24.04, windows-latest]
@@ -226,13 +228,15 @@ jobs:
       - name: Install on Linux
         if: runner.os == 'Linux'
         run: |
+          v=$(sed -n 's/^#define ASTERISM_VERSION "\(.*\)"$/\1/p' src/util.h)
           sh install.sh
-          ~/asterism/asterism 2>&1 | grep -q "asterism ${GITHUB_REF_NAME#v} "
+          ~/asterism/asterism 2>&1 | grep -q "asterism $v "
       - name: Install on Windows
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          $v = (Select-String -Path src\util.h -Pattern '^#define ASTERISM_VERSION "(.*)"$').Matches[0].Groups[1].Value
           Get-Content install.ps1 -Raw | Invoke-Expression
           $out = & "$HOME\asterism\asterism.exe" 2>&1 | Out-String
-          if ($out -notmatch "asterism $($env:GITHUB_REF_NAME.TrimStart('v')) ") { throw "wrong version: $out" }
-
+          if ($out -notmatch "asterism $([regex]::Escape($v)) ") { throw "wrong version: $out" }
+          exit 0
