@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 env:
-  # NVIDIA's compiler and runtime, for the CUDA module (developer.download.nvidia.com/compute/cuda/redist)
+  # NVIDIA's compiler, runtime and C++ headers, for the CUDA module (developer.download.nvidia.com/compute/cuda/redist)
   CUDA_REDIST: https://developer.download.nvidia.com/compute/cuda/redist
   ARCH: -march=x86-64-v3   # AVX2, FMA, F16C: what the engine needs, and no more
 
@@ -50,6 +50,7 @@ jobs:
           }
           get cuda_nvcc/linux-x86_64/cuda_nvcc-linux-x86_64-12.9.86-archive.tar.xz nvcc 7a1a5b652e5ef85c82b721d10672fc9a2dbaab44e9bd3c65a69517bf53998c35
           get cuda_cudart/linux-x86_64/cuda_cudart-linux-x86_64-12.9.79-archive.tar.xz cudart 1f6ad42d4f530b24bfa35894ccf6b7209d2354f59101fd62ec4a6192a184ce99
+          get cuda_cccl/linux-x86_64/cuda_cccl-linux-x86_64-12.9.27-archive.tar.xz cccl 8b1a5095669e94f2f9afd7715533314d418179e9452be61e2fde4c82a3e542aa
           [ -e /opt/cuda/lib64 ] || ln -s lib /opt/cuda/lib64
           echo /opt/cuda/bin >> "$GITHUB_PATH"
       - uses: actions/checkout@v7
@@ -145,11 +146,12 @@ jobs:
           New-Item -ItemType Directory C:\cuda | Out-Null
           Get-Part cuda_nvcc/windows-x86_64/cuda_nvcc-windows-x86_64-12.9.86-archive.zip nvcc 227B109663B5E57D2718BCABB24A4BA0D9D4E52D958E327DC476F7C28691BE85
           Get-Part cuda_cudart/windows-x86_64/cuda_cudart-windows-x86_64-12.9.79-archive.zip cudart 179E9C43B0735FFE67207B3DA556EB5A0C50F3047961882B7657D3B822D34EF8
+          Get-Part cuda_cccl/windows-x86_64/cuda_cccl-windows-x86_64-12.9.27-archive.zip cccl 17AAA7C6B8F94A417D8F3261780B7E34B9CBDFAB7513BCE86768623B06AA28B5
       - name: Build the CUDA module
         shell: cmd
         run: |
           for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
-          C:\cuda\bin\nvcc.exe -O3 -shared -arch=compute_75 -code=compute_75 -Xcompiler /MT src\cuda_head.cu -o build\asterism_cuda.dll
+          C:\cuda\bin\nvcc.exe -allow-unsupported-compiler -O3 -shared -arch=compute_75 -code=compute_75 -Xcompiler /MT src\cuda_head.cu -o build\asterism_cuda.dll
       - name: Pack
         run: |
           v=$(sed -n 's/^#define ASTERISM_VERSION "\(.*\)"$/\1/p' src/util.h)

@@ -14,47 +14,25 @@ On the reference laptop (Core Ultra 7 265U, 62 GB of RAM) it decodes 9.8 tokens/
 
 ## First run
 
-On Linux it takes four steps. You need an x86-64 CPU with AVX2, about 64 GB of RAM and about 130 GB of free disk.
+You need an x86-64 CPU with AVX2, about 64 GB of RAM and about 130 GB of free disk, on Linux or Windows 10/11.
 
-1. **Install the tools.** On Arch Linux (other distributions have packages with the same names):
+1. **Get the program.** Download the archive for your system from the [releases](https://github.com/gslf/asterism/releases) and unpack it. On Linux it needs `curl` and a C library 2.36 or newer (Debian 12, Ubuntu 24.04, Fedora 38).
 
-   ```sh
-   sudo pacman -S --needed gcc make clang lld liburing libpng libjpeg-turbo curl python
-   ```
-
-2. **Build** the engine and its web page, in this folder:
-
-   ```sh
-   make
-   ```
-
-3. **Download the model**, ready to use (124 GB, and 0.9 GB for the part that sees pictures). If the download stops, run the same commands again: they go on from where they were.
-
-   ```sh
-   mkdir -p models
-   for f in qwen3.8-flash-next-q4q8.asterism.gguf qwen3.8-flash-next-vision.asterism.gguf; do
-     curl -L -C - -o models/$f https://huggingface.co/gioeleslfierro/qwen3.8-flash-next-asterism/resolve/main/$f
-   done
-   ```
-
-   On a btrfs disk, run `chattr +C models` right after `mkdir`.
-
-   To build these files yourself from the official weights, see [Get the model and convert it](#get-the-model-and-convert-it).
-
-4. **Start it:**
+2. **Start it.** On Windows, open `start.cmd`. On Linux, in the unpacked folder:
 
    ```sh
    ./asterism serve
    ```
 
-   When it prints `serving on http://127.0.0.1:8080` (after about a minute), open <http://127.0.0.1:8080> in your browser. Press `Ctrl+C` to stop it.
+   The first start downloads the model (125 GB) into the `models` folder beside the program. If the download stops, start it again: it goes on from where it was.
 
-The sections below explain each part, Windows, and NVIDIA GPUs.
+3. **Use it.** When it prints `serving on http://127.0.0.1:8080` (about a minute after the download), open <http://127.0.0.1:8080> in your browser. Press `Ctrl+C` to stop it.
 
+To build the program yourself, see [Building and using](#building-and-using). To build the model files from the official weights, see [Get the model and convert it](#get-the-model-and-convert-it).
 
 ## Building and using
 
-Use an x86-64 CPU with AVX2, FMA and F16C. AVX-VNNI accelerates supported kernels when available. Allow about 64 GB of RAM for the reference configuration. Place the converted model at `models/qwen3.8-flash-next-q4q8.asterism.gguf` or pass `-m PATH`. [Get the model and convert it](#get-the-model-and-convert-it).
+Use an x86-64 CPU with AVX2, FMA and F16C. AVX-VNNI accelerates supported kernels when available. Allow about 64 GB of RAM for the reference configuration. The model is `models/qwen3.8-flash-next-q4q8.asterism.gguf` (`-m PATH` for another place). When it is missing, `serve`, `run` and `bench` download it from [Hugging Face](https://huggingface.co/gioeleslfierro/qwen3.8-flash-next-asterism); `asterism download` only downloads it.
 
 ### Windows 10 and 11
 
@@ -71,9 +49,10 @@ Windows uses overlapped SSD reads with I/O completion ports for expert streaming
 
 ### Linux
 
-Install GCC 15 or later (or Clang 19 with `make CC=clang-19`), liburing, libpng, libjpeg-turbo 3 and OpenMP. The web UI is C compiled to WebAssembly: it needs `clang` and `lld` (`wasm-ld`). The assistant uses `bash` and `curl`. The default build detects `nvcc` on `PATH`.
+Install GCC 15 or later (or Clang 19 with `make CC=clang-19`), liburing, libpng, libjpeg-turbo 3 and OpenMP. The web UI is C compiled to WebAssembly: it needs `clang` and `lld` (`wasm-ld`). The assistant uses `bash` and `curl`. The default build detects `nvcc` on `PATH`. On Arch Linux:
 
 ```sh
+sudo pacman -S --needed gcc make clang lld liburing libpng libjpeg-turbo curl python
 make
 ./asterism serve
 ```
