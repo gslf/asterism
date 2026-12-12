@@ -621,7 +621,7 @@ static void events(http_req *r, http_conn *c) {
 static long find_words(const char *text, char words[][64], int nw) {
     long first = -1;
     for (int i = 0; i < nw; i++) {
-        const char *at = strcasestr(text, words[i]);
+        const char *at = os_find_nocase(text, words[i]);
         if (!at) return -1;
         if (!i) first = at - text;
     }
