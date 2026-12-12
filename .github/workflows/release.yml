@@ -37,7 +37,7 @@ jobs:
       - name: Build libjpeg-turbo 3 (Debian 12 has 2)
         run: |
           git clone --depth 1 --branch 3.2.1 https://github.com/libjpeg-turbo/libjpeg-turbo /tmp/jpeg
-          cmake -S /tmp/jpeg -B /tmp/jpeg/build -DCMAKE_BUILD_TYPE=Release -DENABLE_SHARED=OFF \
+          cmake -S /tmp/jpeg -B /tmp/jpeg/build -DCMAKE_BUILD_TYPE=Release -DENABLE_SHARED=OFF -DWITH_SYSTEM_ZLIB=1 \
                 -DCMAKE_INSTALL_PREFIX=/usr/local -DCMAKE_INSTALL_LIBDIR=lib
           cmake --build /tmp/jpeg/build --parallel --target install
       - name: Get the CUDA compiler
@@ -108,8 +108,9 @@ jobs:
           cd asterism-*-linux-x64
           docker run --rm -v "$PWD:/a" -w /a debian:12 sh -c './asterism 2>&1 | grep -q "usage: asterism"'
 
+  # Windows Server 2022: its Visual Studio 2022 is the newest that CUDA 12 compiles with
   windows:
-    runs-on: windows-latest
+    runs-on: windows-2022
     timeout-minutes: 40
     defaults:
       run:
@@ -151,7 +152,7 @@ jobs:
         shell: cmd
         run: |
           for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
-          C:\cuda\bin\nvcc.exe -allow-unsupported-compiler -O3 -shared -arch=compute_75 -code=compute_75 -Xcompiler /MT src\cuda_head.cu -o build\asterism_cuda.dll
+          C:\cuda\bin\nvcc.exe -O3 -shared -arch=compute_75 -code=compute_75 -Xcompiler /MT src\cuda_head.cu -o build\asterism_cuda.dll
       - name: Pack
         run: |
           v=$(sed -n 's/^#define ASTERISM_VERSION "\(.*\)"$/\1/p' src/util.h)

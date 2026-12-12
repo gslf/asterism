@@ -8,7 +8,8 @@
 
 | File | Role |
 |---|---|
-| `main.c` | CLI: `serve`, `run`, `bench`, `convert`, `info`, `dump` |
+| `main.c` | CLI: `serve`, `run`, `bench`, `download`, `convert`, `info`, `dump` |
+| `fetch.c` | downloads the converted model from Hugging Face with `curl`: resumable, checked by size |
 | `convert.c`, `safetensors.c` | official FP8 checkpoint → ⁂ asterism GGUF; streams while the download is still running (reads the `hfget` journal) |
 | `quant.c` | LUT quants, Hadamard rotation, quantizer; matvec, batched, int8 GEMM and F16 GEMM kernels ([QUANTIZATION.md](QUANTIZATION.md)) |
 | `model_fwd.c` | forward pass: hyper-connections, n-gram embedding, Gated DeltaNet, QSA attention, MoE, MTP layer, two-stage head |
