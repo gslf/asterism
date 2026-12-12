@@ -11,7 +11,7 @@
 | `main.c` | CLI: `serve`, `run`, `bench`, `download`, `convert`, `info`, `dump` |
 | `fetch.c` | downloads the converted model from Hugging Face with `curl`: resumable, checked by size |
 | `convert.c`, `safetensors.c` | official FP8 checkpoint → ⁂ asterism GGUF; streams while the download is still running (reads the `hfget` journal) |
-| `quant.c` | LUT quants, Hadamard rotation, quantizer; matvec, batched, int8 GEMM and F16 GEMM kernels ([QUANTIZATION.md](QUANTIZATION.md)) |
+| `quant.c`, `quant_vnni.c` | LUT quants, Hadamard rotation, quantizer; matvec, batched, int8 GEMM and F16 GEMM kernels ([QUANTIZATION.md](QUANTIZATION.md)). A build without VNNI holds the int8 kernels twice and uses the AVX-VNNI ones when the CPU has it |
 | `model_fwd.c` | forward pass: hyper-connections, n-gram embedding, Gated DeltaNet, QSA attention, MoE, MTP layer, two-stage head |
 | `vision.c` | pictures: PNG/JPEG decoding, resizing, the vision encoder (27 ViT blocks, F16) and its merger; picture tokens and their embeddings ([below](#pictures)) |
 | `expert_cache.c` | io_uring + O_DIRECT expert cache with LRFU eviction ([STREAMING.md](STREAMING.md)) |

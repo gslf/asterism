@@ -6,7 +6,7 @@ CFLAGS  ?= -O3 $(ARCH) -std=gnu23 -fopenmp -Wall -Wextra -Wno-unused-parameter -
 LDLIBS  = -lm -lpthread -luring -ldl -lpng -lturbojpeg
 
 SRC = src/main.c src/engine.c src/model_fwd.c src/server.c src/http.c src/chat.c src/json.c src/gguf.c \
-      src/gpu.c src/quant.c src/tokenizer.c src/sampler.c src/threadpool.c src/expert_cache.c src/diag.c \
+      src/gpu.c src/quant.c src/quant_vnni.c src/tokenizer.c src/sampler.c src/threadpool.c src/expert_cache.c src/diag.c \
       src/safetensors.c src/convert.c src/util.c src/vision.c src/fetch.c $(AGENT)
 # the assistant: projects, sessions, tools, permissions, asters, Telegram, terminal client (src/agent)
 AGENT_CORE = $(filter-out src/agent/cli.c src/agent/agent.c src/agent/api.c,$(wildcard src/agent/*.c src/agent/tools/*.c))
@@ -61,7 +61,7 @@ test: asterism tests/test_quant tests/test_tokenizer tests/test_chat tests/test_
 	./tests/test_chat_parse
 	./tests/test_forward
 	./tests/test_kernels
-	./tests/test_kernels_avx2
+	ASTERISM_VNNI=0 ./tests/test_kernels_avx2
 	./tests/test_threadpool
 	python3 tests/test_regressions.py
 	python3 tests/code_eval.py --selftest
@@ -86,29 +86,29 @@ tests/test_chat: tests/test_chat.c src/chat.c src/json.c src/util.c
 tests/test_chat_parse: tests/test_chat_parse.c src/chat.c src/json.c src/util.c
 	$(CC) $(CFLAGS) -o $@ $^ -lm
 
-tests/test_quant: tests/test_quant.c src/quant.c src/util.c
+tests/test_quant: tests/test_quant.c src/quant.c src/quant_vnni.c src/util.c
 	$(CC) $(CFLAGS) -o $@ $^ -lm
 
-tests/test_kernels: tests/test_kernels.c src/quant.c src/util.c
+tests/test_kernels: tests/test_kernels.c src/quant.c src/quant_vnni.c src/util.c
 	$(CC) $(CFLAGS) -o $@ $^ -lm
 
-tests/test_kernels_avx2: tests/test_kernels.c src/quant.c src/util.c
+tests/test_kernels_avx2: tests/test_kernels.c src/quant.c src/quant_vnni.c src/util.c
 	$(CC) $(CFLAGS) -mno-avxvnni -mno-avx512vnni -o $@ $^ -lm
 
 tests/test_threadpool: tests/test_threadpool.c src/threadpool.c
 	$(CC) $(CFLAGS) -o $@ $^ -lpthread
 
-tests/test_forward: tests/test_forward.c src/gpu.c src/model_fwd.c src/quant.c src/threadpool.c src/util.c
-	$(CC) $(CFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ tests/test_forward.c src/gpu.c src/quant.c src/threadpool.c src/util.c -lm -lpthread -ldl
+tests/test_forward: tests/test_forward.c src/gpu.c src/model_fwd.c src/quant.c src/quant_vnni.c src/threadpool.c src/util.c
+	$(CC) $(CFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ tests/test_forward.c src/gpu.c src/quant.c src/quant_vnni.c src/threadpool.c src/util.c -lm -lpthread -ldl
 
 # the vision encoder on one picture, for tests/ref_vision.py (needs the converted vision weights)
-tests/test_vision: tests/test_vision.c src/vision.c src/gguf.c src/gpu.c src/model_fwd.c src/quant.c src/threadpool.c src/util.c $(HDR)
-	$(CC) $(CFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ tests/test_vision.c src/vision.c src/gguf.c src/gpu.c src/quant.c src/threadpool.c src/util.c -lm -lpthread -ldl -lpng -lturbojpeg
+tests/test_vision: tests/test_vision.c src/vision.c src/gguf.c src/gpu.c src/model_fwd.c src/quant.c src/quant_vnni.c src/threadpool.c src/util.c $(HDR)
+	$(CC) $(CFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ tests/test_vision.c src/vision.c src/gguf.c src/gpu.c src/quant.c src/quant_vnni.c src/threadpool.c src/util.c -lm -lpthread -ldl -lpng -lturbojpeg
 
 tests/test_tokenizer: tests/test_tokenizer.c src/tokenizer.c src/json.c src/util.c
 	$(CC) $(CFLAGS) -o $@ $^ -lm
 
-tests/bench_matvec: tests/bench_matvec.c src/quant.c src/threadpool.c src/util.c
+tests/bench_matvec: tests/bench_matvec.c src/quant.c src/quant_vnni.c src/threadpool.c src/util.c
 	$(CC) $(CFLAGS) -o $@ $^ -lm -lpthread
 
 clean:

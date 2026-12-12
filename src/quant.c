@@ -11,6 +11,22 @@
 
 #define QMAGIC 0x51545341u  // "ASTQ"
 
+// The int8 kernels use VNNI when the build has it. A build without it (a release: plain AVX2) compiles them twice:
+// here, and in quant_vnni.c for AVX-VNNI, which includes this file with QUANT_VNNI and takes the kernels alone.
+// The CPU picks the pair at run time (the end of this file).
+#if defined(QUANT_VNNI)
+#define asterism_matvec_rows asterism_matvec_rows_vnni
+#define asterism_matmul_rows asterism_matmul_rows_vnni
+#define asterism_gemm_rows asterism_gemm_rows_vnni
+#elif !defined(__AVXVNNI__) && !defined(__AVX512VNNI__)
+#define QUANT_DISPATCH
+#define asterism_matvec_rows asterism_matvec_rows_avx2
+#define asterism_matmul_rows asterism_matmul_rows_avx2
+#define asterism_gemm_rows asterism_gemm_rows_avx2
+#endif
+
+#ifndef QUANT_VNNI
+
 int asterism_qtype_bits(int type) {
     switch (type) {
     case ASTERISM_T_Q2L: return 2;
@@ -339,6 +355,8 @@ static void unpack_group_q3p(const uint8_t *q, const uint8_t *f, uint8_t *idx) {
     if (f) for (int i = 0; i < 64; i++) idx[i] |= (uint8_t)((f[i % 8] >> (i / 8)) & 1);
 }
 
+#endif  // !QUANT_VNNI
+
 static void unpack_group(int type, const uint8_t *src, uint8_t *idx) {
     switch (type) {
     case ASTERISM_T_Q4L:
@@ -363,6 +381,7 @@ static void unpack_group(int type, const uint8_t *src, uint8_t *idx) {
         break;
     }
 }
+#ifndef QUANT_VNNI
 
 // Weighted Lloyd-Max on (already rotated) rows, using a deterministic subsample of groups.
 // Output: levels in integer units (-63..63), sorted ascending.
@@ -670,11 +689,13 @@ void asterism_act_quantize_part(asterism_act *a, const float *x, int i0, int i1)
     act_quantize_groups(a, src, i0 / ASTERISM_GROUP, i1 / ASTERISM_GROUP);
 }
 
+#endif  // !QUANT_VNNI
+
 /* ------------------------------------------------------------------ */
 /* Matvec kernels                                                      */
 /* ------------------------------------------------------------------ */
 
-#if defined(__AVXVNNI__) || defined(__AVX512VNNI__)
+#if defined(__AVXVNNI__) || defined(__AVX512VNNI__) || defined(QUANT_VNNI)
 #define HAVE_VNNI 1
 static inline __m256i dot_u8s8(__m256i acc, __m256i u, __m256i s) {
 #if defined(__AVX512VNNI__) && defined(__AVX512VL__)
@@ -692,6 +713,7 @@ static inline __m256i dot_u8s8(__m256i acc, __m256i u, __m256i s) {
 }
 #endif
 
+#if !defined(QUANT_VNNI) && !defined(QUANT_DISPATCH)
 const char *asterism_kernel_isa(void) {
 #if defined(__AVX512VNNI__) && defined(__AVX512VL__)
     return "AVX2+AVX512-VNNI(ymm)";
@@ -701,6 +723,7 @@ const char *asterism_kernel_isa(void) {
     return "AVX2";
 #endif
 }
+#endif
 
 static inline float hsum8(__m256 v) {
     __m128 lo = _mm256_castps256_ps128(v), hi = _mm256_extractf128_ps(v, 1);
@@ -973,6 +996,7 @@ static inline __m256 q4n_scale8(const uint8_t *s) {  // 8 e4m3 scales (two group
     return _mm256_cvtph_ps(_mm_add_epi16(_mm_slli_epi16(v, 7), _mm_set1_epi16(0x2000)));
 }
 
+#ifndef QUANT_VNNI
 static void q4n_header(asterism_qhdr *h, int rows, int cols, float gscale) {
     memset(h, 0, sizeof(*h));
     h->magic = QMAGIC;
@@ -1061,6 +1085,7 @@ static double quantize_q4n(const float *W, int rows, int cols, void *out) {
     free(sc);
     return en > 0 ? err / en : 0;
 }
+#endif  // !QUANT_VNNI
 
 static void mv_q4n(const asterism_qmat *m, const asterism_act *a, float *y, int r0, int r1) {
     const __m256i lut = _mm256_broadcastsi128_si256(_mm_loadu_si128((const __m128i *)m->lut));
@@ -1248,6 +1273,7 @@ void asterism_matmul_rows(const asterism_qmat *m, const asterism_act *acts, int 
     }
 }
 
+#ifndef QUANT_VNNI
 /* ---- float matvecs (norms, small projections, routers) ---- */
 
 void asterism_matvec_f32_rows(const float *W, int cols, const float *x, float *y, int r0, int r1) {
@@ -1371,9 +1397,12 @@ void asterism_matmul_f16_rows(const uint16_t *W, int K, const float *X, int ldx,
 /* micro-kernel keeps 12 int32 accumulators in registers.               */
 /* ------------------------------------------------------------------ */
 
+#endif  // !QUANT_VNNI
+
 #define GT_ROWS 16
 #define GT_TOK 6
 
+#ifndef QUANT_VNNI
 void asterism_xq_alloc(asterism_xq *x, int n, int K) {
     memset(x, 0, sizeof(*x));
     x->cap = n;
@@ -1435,6 +1464,7 @@ size_t asterism_gemm_tilebuf_bytes(int K) {
     return (size_t)GT_ROWS * K + sizeof(float) * (size_t)GT_ROWS * nkb + sizeof(float) * ((size_t)K + 64) + 4096 +
            (size_t)GT_ROWS * 64 + (size_t)GT_ROWS * (K / ASTERISM_GROUP) * 2 * 4;
 }
+#endif  // !QUANT_VNNI
 
 // Decode rows [r, r+16) into packed u8 [K/4][16][4] (+128 offset) with scales [nkb][16].
 // 16x16 transpose of 32-bit elements: src rows of 64 bytes (16 dwords) -> dst[j] = column j (64 bytes)
@@ -1666,3 +1696,42 @@ void asterism_gemm_rows(const asterism_qmat *m, const asterism_xq *x, float *Y, 
         }
     }
 }
+
+#ifdef QUANT_DISPATCH
+#undef asterism_matvec_rows
+#undef asterism_matmul_rows
+#undef asterism_gemm_rows
+#include <cpuid.h>
+
+void asterism_matvec_rows_vnni(const asterism_qmat *m, const asterism_act *a, float *y, int r0, int r1);
+void asterism_matmul_rows_vnni(const asterism_qmat *m, const asterism_act *acts, int nt, float *Y, int ldy, int r0, int r1);
+void asterism_gemm_rows_vnni(const asterism_qmat *m, const asterism_xq *x, float *Y, int ldy, int r0, int r1, uint8_t *tilebuf);
+
+// whether the CPU has AVX-VNNI (ASTERISM_VNNI=0 turns it off)
+static int g_vnni = -1;
+static bool cpu_vnni(void) {
+    if (g_vnni < 0) {
+        unsigned a = 0, b, c, d;
+        const char *env = getenv("ASTERISM_VNNI");
+        g_vnni = !(env && !strcmp(env, "0")) && __get_cpuid_count(7, 1, &a, &b, &c, &d) && ((a >> 4) & 1);
+    }
+    return g_vnni;
+}
+
+const char *asterism_kernel_isa(void) { return cpu_vnni() ? "AVX2+AVX-VNNI" : "AVX2"; }
+
+void asterism_matvec_rows(const asterism_qmat *m, const asterism_act *a, float *y, int r0, int r1) {
+    if (cpu_vnni()) asterism_matvec_rows_vnni(m, a, y, r0, r1);
+    else asterism_matvec_rows_avx2(m, a, y, r0, r1);
+}
+
+void asterism_matmul_rows(const asterism_qmat *m, const asterism_act *acts, int nt, float *Y, int ldy, int r0, int r1) {
+    if (cpu_vnni()) asterism_matmul_rows_vnni(m, acts, nt, Y, ldy, r0, r1);
+    else asterism_matmul_rows_avx2(m, acts, nt, Y, ldy, r0, r1);
+}
+
+void asterism_gemm_rows(const asterism_qmat *m, const asterism_xq *x, float *Y, int ldy, int r0, int r1, uint8_t *tilebuf) {
+    if (cpu_vnni()) asterism_gemm_rows_vnni(m, x, Y, ldy, r0, r1, tilebuf);
+    else asterism_gemm_rows_avx2(m, x, Y, ldy, r0, r1, tilebuf);
+}
+#endif

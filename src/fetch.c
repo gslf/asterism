@@ -49,7 +49,19 @@ static int64_t disk_free(const char *dir) {
 // curl's exit code; 127 when it could not be started
 static int run_curl(char *const argv[]) {
 #ifdef _WIN32
-    const intptr_t rc = _spawnvp(_P_WAIT, "curl", (const char *const *)argv);
+    // Windows joins the arguments into one line: quote those with spaces (the path of the models folder)
+    static char quoted[2][4300];
+    const char *av[32];
+    int n = 0, q = 0;
+    for (; argv[n] && n < 31; n++) {
+        av[n] = argv[n];
+        if (strchr(argv[n], ' ') && q < 2) {
+            snprintf(quoted[q], sizeof(quoted[q]), "\"%s\"", argv[n]);
+            av[n] = quoted[q++];
+        }
+    }
+    av[n] = NULL;
+    const intptr_t rc = _spawnvp(_P_WAIT, "curl", av);
     return rc < 0 ? 127 : (int)rc;
 #else
     const pid_t pid = fork();

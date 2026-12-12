@@ -25,7 +25,10 @@
 
 void asterism_opts_default(asterism_opts *o) {
     memset(o, 0, sizeof(*o));
-    o->model_path = "models/qwen3.8-flash-next-q4q8.asterism.gguf";  // the recommended recipe (README)
+    // the recommended recipe (README), in the models folder beside the program
+    static char model[4200];
+    snprintf(model, sizeof(model), "%s/models/qwen3.8-flash-next-q4q8.asterism.gguf", asterism_exe_dir());
+    o->model_path = model;
     o->ctx = 32768;
     o->ram_reserve_gb = 0;    // auto: max(10 GB, 30% of RAM)
     o->cache_decay = 0.01f;

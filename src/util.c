@@ -99,6 +99,23 @@ char *asterism_read_file(const char *path, size_t *len) {
     return b;
 }
 
+const char *asterism_exe_dir(void) {
+    static char dir[4096];
+    if (dir[0]) return dir;
+#ifdef _WIN32
+    const DWORD n = GetModuleFileNameA(NULL, dir, sizeof(dir));
+    if (!n || n >= sizeof(dir)) dir[0] = 0;
+#else
+    const ssize_t n = readlink("/proc/self/exe", dir, sizeof(dir) - 1);
+    dir[n > 0 ? n : 0] = 0;
+#endif
+    char *slash = strrchr(dir, '/'), *back = strrchr(dir, '\\');
+    if (back > slash) slash = back;
+    if (slash) *slash = 0;
+    else strcpy(dir, ".");
+    return dir;
+}
+
 char *asterism_strdup(const char *s) {
     size_t n = strlen(s);
     char *d = asterism_malloc(n + 1);

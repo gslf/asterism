@@ -14,7 +14,7 @@ find_package(Threads REQUIRED)
 file(GLOB ASTERISM_AGENT CONFIGURE_DEPENDS src/agent/*.c src/agent/tools/*.c)
 add_library(asterism_core STATIC
     src/engine.c src/model_fwd.c src/server.c src/http.c src/chat.c src/json.c
-    src/gpu.c src/gguf.c src/quant.c src/tokenizer.c src/sampler.c src/threadpool.c
+    src/gpu.c src/gguf.c src/quant.c src/quant_vnni.c src/tokenizer.c src/sampler.c src/threadpool.c
     src/expert_cache.c src/diag.c src/safetensors.c src/convert.c src/util.c src/vision.c src/fetch.c ${ASTERISM_AGENT})
 # pictures: PNG and JPEG decoding for the vision encoder
 find_package(PNG REQUIRED)
@@ -123,4 +123,7 @@ if(BUILD_TESTING)
             add_test(NAME ${name} COMMAND test_${name})
         endif()
     endforeach()
+    # the same kernels without VNNI, on a CPU that has it
+    add_test(NAME kernels_avx2 COMMAND test_kernels)
+    set_tests_properties(kernels_avx2 PROPERTIES ENVIRONMENT "ASTERISM_VNNI=0")
 endif()

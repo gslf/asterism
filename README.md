@@ -12,27 +12,33 @@ Qwen3.8-Flash-Next is a hybrid model:
 On the reference laptop (Core Ultra 7 265U, 62 GB of RAM) it decodes 9.8 tokens/s, 12.0 with MTP speculative decoding (`asterism bench --tokens 160`, warm expert cache, greedy).
 
 
-## First run
+## Install
 
-You need an x86-64 CPU with AVX2, about 64 GB of RAM and about 130 GB of free disk, on Linux or Windows 10/11.
+One command installs the program and downloads the model (125 GB). You need an x86-64 CPU with AVX2, about 64 GB of RAM and about 130 GB of free disk.
 
-1. **Get the program.** Download the archive for your system from the [releases](https://github.com/gslf/asterism/releases) and unpack it. On Linux it needs `curl` and a C library 2.36 or newer (Debian 12, Ubuntu 24.04, Fedora 38).
+Linux:
 
-2. **Start it.** On Windows, open `start.cmd`. On Linux, in the unpacked folder:
+```sh
+curl -fsSL https://raw.githubusercontent.com/gslf/asterism/main/install.sh | sh
+```
 
-   ```sh
-   ./asterism serve
-   ```
+Windows 10 and 11, in PowerShell:
 
-   The first start downloads the model (125 GB) into the `models` folder beside the program. If the download stops, start it again: it goes on from where it was.
+```powershell
+irm https://raw.githubusercontent.com/gslf/asterism/main/install.ps1 | iex
+```
 
-3. **Use it.** When it prints `serving on http://127.0.0.1:8080` (about a minute after the download), open <http://127.0.0.1:8080> in your browser. Press `Ctrl+C` to stop it.
+It puts everything in the `asterism` folder of your home folder. If the download stops, run the command again: it goes on from where it was. The same command later updates the program and keeps the model.
 
-To build the program yourself, see [Building and using](#building-and-using). To build the model files from the official weights, see [Get the model and convert it](#get-the-model-and-convert-it).
+Then start it: `~/asterism/asterism serve` on Linux, `start.cmd` in that folder on Windows. When it prints `serving on http://127.0.0.1:8080` (after about a minute), open <http://127.0.0.1:8080> in your browser. Press `Ctrl+C` to stop it.
+
+- Linux needs `curl` and a C library 2.36 or newer (Debian 12, Ubuntu 24.04, Fedora 38).
+- To install by hand, take the archive from the [releases](https://github.com/gslf/asterism/releases), unpack it and run `asterism serve`: the first start downloads the model.
+- To build the program yourself, see [Building and using](#building-and-using). To build the model files from the official weights, see [Get the model and convert it](#get-the-model-and-convert-it).
 
 ## Building and using
 
-Use an x86-64 CPU with AVX2, FMA and F16C. AVX-VNNI accelerates supported kernels when available. Allow about 64 GB of RAM for the reference configuration. The model is `models/qwen3.8-flash-next-q4q8.asterism.gguf` (`-m PATH` for another place). When it is missing, `serve`, `run` and `bench` download it from [Hugging Face](https://huggingface.co/gioeleslfierro/qwen3.8-flash-next-asterism); `asterism download` only downloads it.
+Use an x86-64 CPU with AVX2, FMA and F16C. AVX-VNNI accelerates supported kernels when the CPU has it (`ASTERISM_VNNI=0` turns it off). Allow about 64 GB of RAM for the reference configuration. The model is `models/qwen3.8-flash-next-q4q8.asterism.gguf` beside the program (`-m PATH` for another place). When it is missing, `serve`, `run` and `bench` download it from [Hugging Face](https://huggingface.co/gioeleslfierro/qwen3.8-flash-next-asterism); `asterism download` only downloads it.
 
 ### Windows 10 and 11
 

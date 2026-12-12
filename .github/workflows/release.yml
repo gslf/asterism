@@ -1,6 +1,7 @@
 # A release: push an annotated tag vX.Y.Z whose message is the release notes. The checks run first, the tag must
 # match ASTERISM_VERSION (src/util.h), and the release holds the programs ready to run (Linux and Windows, x86-64)
-# and the sources. Run by hand, it builds the same archives and keeps them with the run, without a release.
+# and the sources. The install scripts (install.sh, install.ps1) take the archives from the latest release.
+# Run by hand, it builds the same archives and keeps them with the run, without a release.
 name: release
 
 on:
@@ -66,12 +67,11 @@ jobs:
           ./tests/test_chat_parse
           ./tests/test_forward
           ./tests/test_kernels
-          ./tests/test_kernels_avx2
+          ASTERISM_VNNI=0 ./tests/test_kernels_avx2
           ./tests/test_threadpool
       - name: Pack
         run: |
-          v=$(sed -n 's/^#define ASTERISM_VERSION "\(.*\)"$/\1/p' src/util.h)
-          d=asterism-$v-linux-x64
+          d=pack/asterism
           mkdir -p $d/licenses
           cp asterism libasterism_cuda.so README.md LICENSE $d/
           cp "$(gcc -print-file-name=libgomp.so.1)" $d/
@@ -81,11 +81,11 @@ jobs:
           cp /usr/share/doc/libgomp1/copyright $d/licenses/libgomp
           cp /tmp/jpeg/LICENSE.md $d/licenses/libjpeg-turbo
           cp /opt/cuda/LICENSE $d/licenses/cuda-runtime
-          tar -czf $d.tar.gz $d
+          tar -czf asterism-linux-x64.tar.gz -C pack asterism
       - uses: actions/upload-artifact@v7
         with:
           name: linux-x64
-          path: asterism-*.tar.gz
+          path: asterism-linux-x64.tar.gz
           if-no-files-found: error
 
   # the archive on systems that have none of the build's tools
@@ -99,13 +99,13 @@ jobs:
           name: linux-x64
       - name: Start it, without a model
         run: |
-          tar -xzf asterism-*.tar.gz && cd asterism-*-linux-x64
+          tar -xzf asterism-linux-x64.tar.gz && cd asterism
           ./asterism serve --model-url http://127.0.0.1:9/v1 --port 8099 --data "$RUNNER_TEMP/data" &
           for i in $(seq 30); do curl -fsS -o /dev/null http://127.0.0.1:8099/ && break; sleep 1; done
           curl -fsS http://127.0.0.1:8099/ | grep -qi '<html'
       - name: Debian 12
         run: |
-          cd asterism-*-linux-x64
+          cd asterism
           docker run --rm -v "$PWD:/a" -w /a debian:12 sh -c './asterism 2>&1 | grep -q "usage: asterism"'
 
   # Windows Server 2022: its Visual Studio 2022 is the newest that CUDA 12 compiles with
@@ -155,8 +155,7 @@ jobs:
           C:\cuda\bin\nvcc.exe -O3 -shared -arch=compute_75 -code=compute_75 -Xcompiler /MT src\cuda_head.cu -o build\asterism_cuda.dll
       - name: Pack
         run: |
-          v=$(sed -n 's/^#define ASTERISM_VERSION "\(.*\)"$/\1/p' src/util.h)
-          d=asterism-$v-windows-x64
+          d=asterism
           mkdir -p $d/licenses
           cp build/asterism.exe build/asterism_cuda.dll README.md LICENSE $d/
           printf '@echo off\r\ncd /d "%%~dp0"\r\nasterism.exe serve\r\npause\r\n' > $d/start.cmd
@@ -168,11 +167,10 @@ jobs:
             pacman -Qlq "$pkg" | grep '/share/licenses/.*[^/]$' | xargs -r cp -t "$d/licenses/${pkg#mingw-w64-clang-x86_64-}"
           done
           cp /c/cuda/LICENSE $d/licenses/cuda-runtime
-          echo "dir=$d" >> "$GITHUB_ENV"
       - name: Start it, without a model and without the build's tools
         shell: pwsh
         run: |
-          cd $env:dir
+          cd asterism
           $p = Start-Process .\asterism.exe -ArgumentList 'serve','--model-url','http://127.0.0.1:9/v1','--port','8099','--data',"$env:RUNNER_TEMP\data" -PassThru -NoNewWindow
           $ok = $false
           foreach ($i in 1..30) {
@@ -182,11 +180,11 @@ jobs:
           if (-not $ok) { throw 'the server did not answer' }
       - name: Zip
         shell: pwsh
-        run: Compress-Archive -Path $env:dir -DestinationPath "$env:dir.zip"
+        run: Compress-Archive -Path asterism -DestinationPath asterism-windows-x64.zip
       - uses: actions/upload-artifact@v7
         with:
           name: windows-x64
-          path: asterism-*.zip
+          path: asterism-windows-x64.zip
           if-no-files-found: error
 
   release:
@@ -212,3 +210,29 @@ jobs:
           (cd dist && sha256sum asterism-* > SHA256SUMS)
           git fetch --force --depth=1 origin "+refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
           gh release create "$GITHUB_REF_NAME" --verify-tag --notes-from-tag --title "⁂ asterism ${GITHUB_REF_NAME#v}" dist/*
+
+  # the one-command install of the README, against the release just published
+  install-check:
+    needs: release
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    env:
+      ASTERISM_NO_MODEL: 1
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sh install.sh
+          ~/asterism/asterism 2>&1 | grep -q "asterism ${GITHUB_REF_NAME#v} "
+      - name: Install on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Get-Content install.ps1 -Raw | Invoke-Expression
+          $out = & "$HOME\asterism\asterism.exe" 2>&1 | Out-String
+          if ($out -notmatch "asterism $($env:GITHUB_REF_NAME.TrimStart('v')) ") { throw "wrong version: $out" }
+
