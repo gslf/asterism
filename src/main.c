@@ -6,6 +6,7 @@
 //   asterism convert --src DIR --out FILE [--experts q3l] ...          official checkpoint -> ⁂ asterism GGUF
 //   asterism probe   [--ssd FILE]                                     measure RAM / SSD / VNNI limits
 //   asterism info    -m model.gguf                                    print GGUF metadata and tensor sizes
+//   asterism download                                                 the converted model, from Hugging Face
 #define _GNU_SOURCE
 #include <getopt.h>
 #include <stdio.h>
@@ -18,6 +19,7 @@
 #include "convert.h"
 #include "diag.h"
 #include "engine.h"
+#include "fetch.h"
 #include "gguf.h"
 #include "quant.h"
 #include "server.h"
@@ -40,6 +42,7 @@ static void usage(void) {
             "  chat     the assistant in the terminal (asterism chat --help)\n"
             "  run      plain chat with the engine in the terminal, no tools\n"
             "  bench    speed benchmark with per-stage breakdown\n"
+            "  download the converted model from Hugging Face (serve, run and bench do it when it is missing)\n"
             "  convert  official safetensors checkpoint -> ⁂ asterism GGUF\n"
             "  dump     teacher-forced logits for validation\n"
             "  info     show GGUF metadata and tensors\n\n"
@@ -150,11 +153,34 @@ static bool run_cb(void *ud, int token) {
     return true;
 }
 
+// The published model, when the path names it and it is not there (always: also what is missing beside it):
+// download it. false: it is not there, and why was printed.
+static bool model_ready(const char *path, bool always) {
+    const char *slash = strrchr(path, '/'), *back = strrchr(path, '\\');
+    if (back > slash) slash = back;
+    if (strcmp(slash ? slash + 1 : path, FETCH_MODEL_NAME)) return true;
+    FILE *f = always ? NULL : fopen(path, "rb");
+    if (f) { fclose(f); return true; }
+    char dir[4096], err[512];
+    snprintf(dir, sizeof(dir), "%.*s", slash ? (int)(slash - path) : 1, slash ? path : ".");
+    if (asterism_fetch_model(dir, err, sizeof(err))) return true;
+    fprintf(stderr, "asterism: %s\n", err);
+    return false;
+}
+
+static int cmd_download(int argc, char **argv) {
+    cli c;
+    memset(&c, 0, sizeof(c));
+    parse_common(argc, argv, &c);
+    return model_ready(c.eo.model_path, true) ? 0 : 1;
+}
+
 static int cmd_run(int argc, char **argv, bool bench) {
     cli c;
     memset(&c, 0, sizeof(c));
     parse_common(argc, argv, &c);
     char err[512];
+    if (!model_ready(c.eo.model_path, false)) return 1;
     asterism_engine *e = engine_open(&c.eo, err, sizeof(err));
     if (!e) { fprintf(stderr, "asterism: %s\n", err); return 1; }
     tokenizer *tok = engine_tokenizer(e);
@@ -254,6 +280,7 @@ static int cmd_serve(int argc, char **argv) {
     char err[512], self[300];
     asterism_engine *e = NULL;
     if (!c.model_url) {   // the agent talks to this server's own engine
+        if (!model_ready(c.eo.model_path, false)) return 1;
         e = engine_open(&c.eo, err, sizeof(err));
         if (!e) { fprintf(stderr, "asterism: %s\n", err); return 1; }
         snprintf(self, sizeof(self), "http://%s:%d/v1", strcmp(c.host, "0.0.0.0") ? c.host : "127.0.0.1", c.port);
@@ -406,6 +433,7 @@ int main(int argc, char **argv) {
     if (!strcmp(cmd, "chat")) return cli_main(argc, argv);
     if (!strcmp(cmd, "run")) return cmd_run(argc, argv, false);
     if (!strcmp(cmd, "bench")) return cmd_run(argc, argv, true);
+    if (!strcmp(cmd, "download")) return cmd_download(argc, argv);
     if (!strcmp(cmd, "convert")) return cmd_convert(argc, argv);
     if (!strcmp(cmd, "info")) return cmd_info(argc, argv);
     if (!strcmp(cmd, "dump")) return cmd_dump(argc, argv);

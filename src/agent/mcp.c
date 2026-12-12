@@ -6,7 +6,6 @@
 #include "mcp.h"
 
 #include <errno.h>
-#include <poll.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -157,8 +156,7 @@ static char *read_line(server *s, double deadline, volatile int *cancel, char *e
         }
         if (cancel && *cancel) { snprintf(err, errlen, "stopped by the user"); return NULL; }
         if (asterism_now() > deadline) { snprintf(err, errlen, "the server did not answer in time"); return NULL; }
-        struct pollfd pf = {.fd = s->from, .events = POLLIN};
-        if (poll(&pf, 1, 200) <= 0) continue;
+        if (!os_readable(s->from, 200)) continue;
         if (s->rn + 65536 > s->rcap) {
             if (s->rcap >= LINE_MAX_BYTES) { snprintf(err, errlen, "the server wrote a message too large"); return NULL; }
             s->rcap = s->rcap ? s->rcap * 2 : 65536;

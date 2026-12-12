@@ -7,7 +7,7 @@ LDLIBS  = -lm -lpthread -luring -ldl -lpng -lturbojpeg
 
 SRC = src/main.c src/engine.c src/model_fwd.c src/server.c src/http.c src/chat.c src/json.c src/gguf.c \
       src/gpu.c src/quant.c src/tokenizer.c src/sampler.c src/threadpool.c src/expert_cache.c src/diag.c \
-      src/safetensors.c src/convert.c src/util.c src/vision.c $(AGENT)
+      src/safetensors.c src/convert.c src/util.c src/vision.c src/fetch.c $(AGENT)
 # the assistant: projects, sessions, tools, permissions, asters, Telegram, terminal client (src/agent)
 AGENT_CORE = $(filter-out src/agent/cli.c src/agent/agent.c src/agent/api.c,$(wildcard src/agent/*.c src/agent/tools/*.c))
 AGENT = $(wildcard src/agent/*.c src/agent/tools/*.c)

@@ -74,6 +74,7 @@ int os_run_quiet(char *const argv[], const char *cwd, double timeout_s, size_t m
 }
 
 void os_stop(int pid) {}
+bool os_readable(int fd, int ms) { Sleep((DWORD)ms); return false; }   // nothing was started
 #else
 static void kill_group(pid_t pid) {
     kill(-pid, SIGTERM);
@@ -146,6 +147,11 @@ int os_start(char *const argv[], const char *cwd, char *const env_more[], const 
 }
 
 void os_stop(int pid) { kill_group(pid); }
+
+bool os_readable(int fd, int ms) {
+    struct pollfd pf = {.fd = fd, .events = POLLIN};
+    return poll(&pf, 1, ms) > 0;
+}
 
 int os_run_logged(char *const argv[], const char *cwd, const char *log, double timeout_s, volatile int *cancel,
                   int *status, bool *timed_out) {

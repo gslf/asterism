@@ -32,6 +32,7 @@ int os_run_logged(char *const argv[], const char *cwd, const char *log, double t
 // errlog (NULL: nowhere). env_more: more "NAME=value" (NULL-terminated, may be NULL). The pid, or -1.
 int os_start(char *const argv[], const char *cwd, char *const env_more[], const char *errlog, int *to, int *from);
 void os_stop(int pid);   // kill it and what it started, and reap it
+bool os_readable(int fd, int ms);   // whether fd (from os_start) has something to read within ms
 bool os_mkdirs(const char *path);              // like mkdir -p
 bool os_rmtree(const char *path);              // a file, or a folder and everything in it (links are not followed)
 bool os_copy(const char *from, const char *to);   // a file, or a folder and everything in it; links stay links

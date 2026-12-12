@@ -15,7 +15,7 @@ file(GLOB ASTERISM_AGENT CONFIGURE_DEPENDS src/agent/*.c src/agent/tools/*.c)
 add_library(asterism_core STATIC
     src/engine.c src/model_fwd.c src/server.c src/http.c src/chat.c src/json.c
     src/gpu.c src/gguf.c src/quant.c src/tokenizer.c src/sampler.c src/threadpool.c
-    src/expert_cache.c src/diag.c src/safetensors.c src/convert.c src/util.c src/vision.c ${ASTERISM_AGENT})
+    src/expert_cache.c src/diag.c src/safetensors.c src/convert.c src/util.c src/vision.c src/fetch.c ${ASTERISM_AGENT})
 # pictures: PNG and JPEG decoding for the vision encoder
 find_package(PNG REQUIRED)
 find_package(libjpeg-turbo 3 CONFIG REQUIRED)

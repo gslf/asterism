@@ -51,6 +51,6 @@ jobs:
       - name: Build
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_C_COMPILER=clang
-          cmake --build build --parallel
+          cmake --build build --parallel -- -k 0
       - name: Test
         run: ctest --test-dir build --output-on-failure
