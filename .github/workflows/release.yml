@@ -164,7 +164,8 @@ jobs:
           for dll in $(ldd build/asterism.exe | awk '$3 ~ /^\/clang64\// {print $3}'); do
             cp "$dll" $d/
             pkg=$(pacman -Qqo "$dll")
-            cp -r "/clang64/share/licenses/${pkg#mingw-w64-clang-x86_64-}" $d/licenses/ 2>/dev/null || echo "no license folder for $pkg"
+            mkdir -p "$d/licenses/${pkg#mingw-w64-clang-x86_64-}"
+            pacman -Qlq "$pkg" | grep '/share/licenses/.*[^/]$' | xargs -r cp -t "$d/licenses/${pkg#mingw-w64-clang-x86_64-}"
           done
           cp /c/cuda/LICENSE $d/licenses/cuda-runtime
           echo "dir=$d" >> "$GITHUB_ENV"
