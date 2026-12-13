@@ -1,0 +1,5 @@
+factor,base,experiment,speed_pct,wins,lo_pct,hi_pct,reads_pct,wait_delta_ms_token,steps_delta
+third,A,T,2.36,3,-4.22,7.7,-0.68,-0.021,-14
+third,P,Y,5.91,4,3.83,7.5,-1.08,-0.331,-14
+prefetch,A,P,2.01,3,-2.95,5.92,-39.98,-0.414,0
+prefetch,T,Y,5.55,3,-1.56,10.45,-40.22,-0.724,0

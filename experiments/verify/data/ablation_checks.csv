@@ -1,0 +1,55 @@
+rep,name,tokens,matched,text
+1,luna,64,True,"Ecco una spiegazione pensata per un adolescente, chiara, coinvolgente e con una dimostrazione pratica.
+
+***
+
+### 🌙 Perché vediamo sempre la stessa faccia della Luna?
+
+Immagina di guardare la Luna: vedi sempre gli stessi crateri, le stesse ""macchie"" (i mari lun"
+1,logs,64,True,"```python
+""""""
+Generator-based log parser that counts distinct users per date.
+
+This module provides a memory-efficient way to process large log files
+by reading them line by line using a generator, avoiding loading the
+entire file into memory.
+""""""
+
+from collections import defaultdict
+from typing import Generator, Dict"
+1,valigie,64,True,"Ecco la risoluzione del problema passo dopo passo, seguita da un metodo alternativo per la verifica.
+
+### Metodo 1: Calcolo diretto (Passo dopo passo)
+
+**Passaggio 1: Calcolare il costo totale degli adulti**
+Ci sono 7 adulti e il biglietto costa 18"
+1,ritorno,64,True,"Il legno sotto le sue dita era ancora vivo, anche se il tempo lo aveva reso grigio e fragile come ossa antiche. Elio non aveva bisogno di accendere la torcia; la sua memoria era una lampada più potente di qualsiasi fascio di luce artificiale. Si mosse con la cautela"
+1,lettura,4,True,C A C D
+1,sintesi,36,True,"La nebbia ritarda il volo per Bari alle 13:15 dal gate B7, anziché alle 11:30 dal gate A4."
+2,ritorno,64,True,"Il legno sotto le sue dita era ancora vivo, anche se il tempo lo aveva reso grigio e fragile come ossa antiche. Elio non aveva bisogno di accendere la torcia; la sua memoria era una lampada più potente di qualsiasi fascio di luce artificiale. Si mosse con la cautela"
+2,valigie,64,True,"Ecco la risoluzione del problema passo dopo passo, seguita da un metodo alternativo per la verifica.
+
+### Metodo 1: Calcolo diretto (Passo dopo passo)
+
+**Passaggio 1: Calcolare il costo totale degli adulti**
+Ci sono 7 adulti e il biglietto costa 18"
+2,logs,64,True,"```python
+""""""
+Generator-based log parser that counts distinct users per date.
+
+This module provides a memory-efficient way to process large log files
+by reading them line by line using a generator, avoiding loading the
+entire file into memory.
+""""""
+
+from collections import defaultdict
+from typing import Generator, Dict"
+2,luna,64,True,"Ecco una spiegazione pensata per un adolescente, chiara, coinvolgente e con una dimostrazione pratica.
+
+***
+
+### 🌙 Perché vediamo sempre la stessa faccia della Luna?
+
+Immagina di guardare la Luna: vedi sempre gli stessi crateri, le stesse ""macchie"" (i mari lun"
+2,lettura,4,True,C A C D
+2,sintesi,36,True,"La nebbia ritarda il volo per Bari alle 13:15 dal gate B7, anziché alle 11:30 dal gate A4."

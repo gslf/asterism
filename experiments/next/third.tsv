@@ -1,0 +1,10 @@
+mare	OPYYP	96	Un biologo sente un canto provenire da una grotta sommersa, ma i sensori non rilevano alcuna vibrazione. Scrivi l'inizio di un racconto in prima persona di almeno 150 parole, senza spiegare il mistero.
+python	OYPPY	96	Scrivi in Python un generatore che legga righe di log ordinate per orario e produca gruppi di eventi separati da almeno 5 minuti. Spiega come testarlo e mostra un esempio.
+budget	OYPPY	96	Una classe organizza una gita per 24 studenti. Il bus costa 300 euro più 5 euro per studente, il museo 7 euro a persona. Quattro studenti partecipano gratis e gli altri coprono tutte le spese. Calcola la quota e verifica il totale passo passo.
+sole	OPYYP	96	Spiega come mai vediamo il cielo blu e le nuvole bianche anche se la luce del sole arriva in entrambi i casi. Costruisci una spiegazione progressiva adatta a una classe di scuola media.
+business	OPYYP	96	Draft a clear, tactful email to a supplier whose delivery was late twice. Explain the effect on our small bakery, request concrete changes and propose a fair way to resolve the issue.
+sql	OYPPY	96	Progetta uno schema SQL per gestire libri, autori e prestiti in biblioteca. Scrivi le istruzioni per creare le tabelle con vincoli e una query per trovare i ritardi.
+orto	OPYYP	96	Vivo in una casa con un balcone molto ventoso esposto a ovest, ho solo tre vasi e poco tempo. Proponi un piano per coltivare erbe aromatiche, indicando le ragioni di ogni scelta.
+traduzione	OYPPY	96	Traduci in inglese questa frase in tre stili diversi e spiega le scelte linguistiche per ciascuna versione. «La città si svegliava lentamente e a ogni finestra pareva affacciarsi un ricordo diverso.»
+isole	OYPPY	96	Cinque città A B C D E sono collegate da strade bidirezionali. AB costa 5, AC costa 3, BD costa 7, CD costa 8, BC costa 1 e DE costa 4. Trova tutti i percorsi semplici da A a E e indica il più economico. Mostra i calcoli.
+linux	OPYYP	96	Explain to a junior developer why a program can use a lot of virtual memory yet have little resident memory. Walk through an example with memory-mapped files and lazy allocation.

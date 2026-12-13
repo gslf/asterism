@@ -1,0 +1,11 @@
+warm	0	16	Scrivi un breve racconto sul risveglio di una città di montagna.
+s01	01423	48	Perché un cucchiaio di metallo sembra più freddo di uno di legno nella stessa stanza? Spiega con un esperimento e un esempio quotidiano.
+s02	12034	48	In Python scrivi una funzione che trovi il primo carattere non ripetuto in una stringa in tempo lineare. Motiva la complessità e aggiungi tre test.
+s03	23140	48	Un autobus esce con 23 passeggeri. A ogni fermata ne scendono 4 e ne salgono 7, per 5 fermate. Calcola il numero finale e spiega tutti i passaggi in modo didattico.
+s04	34201	48	Scrivi una scena di 250 parole ambientata in un museo deserto, senza dire esplicitamente che è notte.
+s05	40312	48	Explain the difference between correlation and causation using two examples from sports. Explain how you would test your hypothesis.
+s06	32410	48	Un cliente segnala che l'app si chiude subito dopo l'accesso. Scrivi una risposta cortese e una procedura in cinque passaggi per raccogliere informazioni utili.
+s07	43021	48	Confronta due strategie per eliminare i duplicati in una tabella SQL con milioni di righe. Includi un esempio per ciascuna e discuti i costi.
+s08	04132	48	Organizza una visita a piedi di una giornata a Bologna per una famiglia con bambini. Indica per ciascuna tappa cosa osservare e un'alternativa per la pioggia.
+s09	10243	48	Spiega a chi ha appena iniziato a studiare algebra come si risolve il sistema 2x+y=11 e x-y=1. Mostra due metodi e verifica il risultato.
+s10	21304	48	Describe three ways a distributed database can handle a network partition. Give trade-offs and practical examples, in plain English.

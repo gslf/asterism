@@ -1,0 +1,64 @@
+--- a/bench_fwd.c
++++ b/bench_fwd.c
+@@ -17,6 +17,7 @@
+ #include "engine_internal.h"
+ #include "util.h"
+ #include "vmath.h"
++#include "variants.h"
+ 
+ /* ------------------------------------------------------------------ */
+ /* Small math                                                          */
+@@ -787,7 +788,13 @@
+     const lin *W[3] = {&L->dn_qkv, &L->dn_z, &abl};
+     float *Y[3] = {qkv, z, abm};
+     const int ldy[3] = {Q_DN_CONV, Q_DN_VAL, 2 * Q_DN_NV};
+-    if (!attention_input(e, &L->gpu_att_in, W, Y, 2, &abl, abm, xin, n))
++    if (mode == SVD && first[l].rows) {
++        W[1] = &first[l];
++        Y[1] = reduced;
++        const int stride[] = {Q_DN_CONV, RANK, 2 * Q_DN_NV};
++        lin_mm_group(e, W, Y, stride, 3, xin, Q_H, n);
++        lin_mm(e, &second[l], reduced, RANK, n, z, Q_DN_VAL);
++    } else if (!attention_input(e, &L->gpu_att_in, W, Y, 2, &abl, abm, xin, n))
+         lin_mm_group(e, W, Y, ldy, 3, xin, Q_H, n);
+     dn_job j = {e, L, li, n, qkv, cv, abm, g, beta, o, z};
+     tp_for(e->tp, (int64_t)n * Q_DN_NK, 1, dn_prep_task, &j);
+@@ -1171,7 +1178,18 @@
+             g_diag.pred_hits += (uint64_t)covered;
+             e->pred_valid[l] = false;
+         }
+-        for (int k = 0; k < Q_TOPK; k++) {
++        int keep = Q_TOPK;
++        if (mode == MOE && l < Q_N_LAYER) {
++            decisions++;
++            if (sensitivity[l] < 0.08f && w[8]+w[9] <= 0.15f*sum) keep = 8;
++            else if (w[9] <= (sensitivity[l]<0.15f ? 0.07f : 0.045f)*sum) keep = 9;
++            skipped += Q_TOPK-keep;
++            for (int k = keep; k < Q_TOPK; k++) {
++                sum -= w[k];
++                memset(e->moe_out + ((size_t)t * Q_TOPK+k)*Q_H, 0, Q_H*sizeof(float));
++            }
++        }
++        for (int k = 0; k < keep; k++) {
+             const int x = sel[k];
+             if (uid[x] < 0) { uid[x] = nu; units[nu].expert = x; units[nu].ntok = 0; nu++; }
+             unit *u = &units[uid[x]];
+@@ -1237,6 +1255,10 @@
+             topk_f32(lg, Q_N_EXPERT, Q_TOPK, ps);
+             for (int k = 0; k < Q_TOPK; k++) {
+                 if (e->gpu_experts && !e->cpu_decode_step && gpu_expert_cached(e->gpu_experts,(l+1)*Q_N_EXPERT+ps[k])) continue;
++                if (mode == IO && g_diag.phase == PH_VERIFY && !mask[l+1][k]) {
++                    filtered++;
++                    continue;
++                }
+                 ec_prefetch(e->ec, l + 1, ps[k], 0.5f, EC_FULL);
+             }
+             if (n == 1) { memcpy(e->pred[l + 1], ps, sizeof(ps)); e->pred_valid[l + 1] = true; g_diag.pred_total += Q_TOPK; }
+@@ -1490,6 +1512,7 @@
+         diag_add(DG_FFN_NORM, l, t0, q_lin_bytes(&L->mhc.down) + q_lin_bytes(&L->mhc.up), 0);
+         moe_block(e, L, l, n, e->xin, e->y);
+         hc_out(n, e->X, e->inj, e->y);
++        if (mode == PCA && basis[l][0][0] != 0) compress_boundary(l, n, e->X);
+         if (dump) { fwrite(e->X, sizeof(float), (size_t)n * Q_HCW, dump); fflush(dump); }
+     }
+     e->n_past += n;

@@ -1,0 +1,6 @@
+method,correct,lost,gained,matched_prompts,sql_cases,emitted
+base,28,0,0,12,4,167
+svd,27,1,0,10,4,167
+pca,27,1,0,8,4,177
+prefetch,28,0,0,12,4,167
+experts,27,1,0,10,4,170

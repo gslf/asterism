@@ -1,0 +1,389 @@
+series,name,method,tokens,exact,text
+speed,s01,base,48,1,"Il motivo per cui un cucchiaio di metallo sembra più freddo di uno di legno, anche se entrambi si trovano nella stessa stanza alla stessa temperatura, non dipende dalla loro temperatura reale, ma dalla **conducibilità termica**.
+
+### Sp"
+speed,s01,svd,48,0,"Il motivo per cui un cucchiaio di metallo sembra più freddo di uno di legno, anche se entrambi si trovano nella stessa stanza alla stessa temperatura, non dipende dalla loro temperatura reale, ma dalla **conducibilità termica**.
+
+### �"
+speed,s01,experts,48,0,"Il motivo per cui un cucchiaio di metallo sembra più freddo di uno di legno, anche se si trovano nella stessa stanza alla stessa temperatura, non dipende dalla loro temperatura reale, ma dalla **conducibilità termica**.
+
+### Spieg"
+speed,s01,pca,48,0,"Il motivo per cui un cucchiaio di metallo sembra più freddo di uno di legno, anche se entrambi si trovano nella stessa stanza e hanno la stessa temperatura reale, è dovuto alla **conducibilità termica**.
+
+### 🌡️"
+speed,s01,prefetch,48,1,"Il motivo per cui un cucchiaio di metallo sembra più freddo di uno di legno, anche se entrambi si trovano nella stessa stanza alla stessa temperatura, non dipende dalla loro temperatura reale, ma dalla **conducibilità termica**.
+
+### Sp"
+speed,s02,svd,48,1,"```python
+def first_non_repeating_char(s: str) -> str | None:
+    """"""
+    Trova il primo carattere non ripetuto in una stringa in tempo lineare.
+    
+    Args:
+        s"
+speed,s02,pca,48,1,"```python
+def first_non_repeating_char(s: str) -> str | None:
+    """"""
+    Trova il primo carattere non ripetuto in una stringa in tempo lineare.
+    
+    Args:
+        s"
+speed,s02,base,48,1,"```python
+def first_non_repeating_char(s: str) -> str | None:
+    """"""
+    Trova il primo carattere non ripetuto in una stringa in tempo lineare.
+    
+    Args:
+        s"
+speed,s02,prefetch,48,1,"```python
+def first_non_repeating_char(s: str) -> str | None:
+    """"""
+    Trova il primo carattere non ripetuto in una stringa in tempo lineare.
+    
+    Args:
+        s"
+speed,s02,experts,48,1,"```python
+def first_non_repeating_char(s: str) -> str | None:
+    """"""
+    Trova il primo carattere non ripetuto in una stringa in tempo lineare.
+    
+    Args:
+        s"
+speed,s03,pca,48,0,"Ecco la soluzione passo dopo passo, spiegata in modo chiaro e didattico.
+
+### 🚌 Dati del problema
+- **Passeggeri iniziali:** 23
+- **A ogni fermata:**
+  -"
+speed,s03,prefetch,48,1,"Ecco la soluzione passo dopo passo, spiegata in modo didattico e chiaro.
+
+### 🚌 Dati del problema
+- **Passeggeri iniziali:** 23
+- **A ogni fermata:**
+  -"
+speed,s03,svd,48,1,"Ecco la soluzione passo dopo passo, spiegata in modo didattico e chiaro.
+
+### 🚌 Dati del problema
+- **Passeggeri iniziali:** 23
+- **A ogni fermata:**
+  -"
+speed,s03,experts,48,1,"Ecco la soluzione passo dopo passo, spiegata in modo didattico e chiaro.
+
+### 🚌 Dati del problema
+- **Passeggeri iniziali:** 23
+- **A ogni fermata:**
+  -"
+speed,s03,base,48,1,"Ecco la soluzione passo dopo passo, spiegata in modo didattico e chiaro.
+
+### 🚌 Dati del problema
+- **Passeggeri iniziali:** 23
+- **A ogni fermata:**
+  -"
+speed,s04,prefetch,48,1,"Il silenzio nel grande salone non era vuoto; era denso, quasi solido, come se l’aria stessa si fosse cristallizzata sotto il peso dei secoli. Le luci di emergenza, fioche e ambrate, proiett"
+speed,s04,experts,48,0,"Il silenzio nel grande salone non era vuoto; era denso, quasi solido, come se l’aria stessa si fosse cristallizzata. Le luci di emergenza, basse e ambrate, proiettavano ombre lunghe e dist"
+speed,s04,pca,48,0,"Il silenzio nel grande atrio non era vuoto; era una presenza fisica, pesante come il velluto rosso che copriva le banchine di legno. Le luci di emergenza, ridotte a deboli aloni ambrati, pro"
+speed,s04,base,48,1,"Il silenzio nel grande salone non era vuoto; era denso, quasi solido, come se l’aria stessa si fosse cristallizzata sotto il peso dei secoli. Le luci di emergenza, fioche e ambrate, proiett"
+speed,s04,svd,48,0,"Il silenzio nel grande salone non era vuoto, ma denso, quasi solido. Le luci di emergenza, ridotte a fiochi bagliori ambrati, proiettavano ombre lunghe e distorte sulle pareti di m"
+speed,s05,experts,48,0,"The fundamental difference between **correlation** and **causation** lies in the nature of the relationship between two variables.
+
+*   **Correlation** describes a statistical relationship where two variables move together (positively or negatively). It"
+speed,s05,base,48,1,"### The Core Distinction
+
+**Correlation** describes a statistical relationship between two variables where they move together (either in the same direction or opposite directions). It indicates that when one variable changes, the other tends to change as well.
+
+"
+speed,s05,prefetch,48,1,"### The Core Distinction
+
+**Correlation** describes a statistical relationship between two variables where they move together (either in the same direction or opposite directions). It indicates that when one variable changes, the other tends to change as well.
+
+"
+speed,s05,svd,48,0,"The fundamental difference between correlation and causation is best summarized by the statistical adage: **""Correlation does not imply causation.""**
+
+*   **Correlation** is a statistical measure that describes the size and direction of a relationship between"
+speed,s05,pca,48,0,"The fundamental difference between **correlation** and **causation** is summarized by the phrase: *""Correlation does not imply causation.""*
+
+*   **Correlation** describes a statistical relationship between two variables where they change together"
+speed,s06,prefetch,48,1,"Ecco una proposta di risposta e una procedura strutturata per gestire la segnalazione del cliente.
+
+### Risposta al Cliente
+
+**Oggetto:** Re: Problema di chiusura improvvisa dell'app dopo l'accesso
+
+Gent"
+speed,s06,pca,48,0,"Ecco una proposta di risposta professionale e una procedura strutturata per diagnosticare il problema.
+
+### Risposta al Cliente
+
+**Oggetto:** Re: Problema di chiusura improvvisa dell'app dopo l'accesso
+
+Gentile"
+speed,s06,experts,48,0,"Ecco una proposta di risposta cortese e una procedura strutturata per diagnosticare il problema.
+
+### Risposta al Cliente
+
+**Oggetto:** Re: Problema di chiusura improvvisa dell'app dopo l'accesso
+
+Gent"
+speed,s06,svd,48,1,"Ecco una proposta di risposta e una procedura strutturata per gestire la segnalazione del cliente.
+
+### Risposta al Cliente
+
+**Oggetto:** Re: Problema di chiusura improvvisa dell'app dopo l'accesso
+
+Gent"
+speed,s06,base,48,1,"Ecco una proposta di risposta e una procedura strutturata per gestire la segnalazione del cliente.
+
+### Risposta al Cliente
+
+**Oggetto:** Re: Problema di chiusura improvvisa dell'app dopo l'accesso
+
+Gent"
+speed,s07,experts,48,0,"# Eliminazione dei Duplicati in Tabelle SQL con Milioni di Righe
+
+## Contesto e Sfide
+
+Eliminare duplicati da tabelle con milioni di righe richiede attenzione a:
+- **Performance** (tempo"
+speed,s07,prefetch,48,1,"# Eliminazione dei Duplicati in Tabelle SQL con Milioni di Righe
+
+## Contesto
+
+Supponiamo una tabella `orders` con milioni di righe, dove i duplicati sono definiti da una combinazione di colonne"
+speed,s07,base,48,1,"# Eliminazione dei Duplicati in Tabelle SQL con Milioni di Righe
+
+## Contesto
+
+Supponiamo una tabella `orders` con milioni di righe, dove i duplicati sono definiti da una combinazione di colonne"
+speed,s07,pca,48,0,"# Eliminazione dei Duplicati in Tabelle SQL con Milioni di Righe
+
+## Contesto
+
+Supponiamo una tabella `orders` con milioni di righe, dove i duplicati sono identificati da una combinazione di colonne"
+speed,s07,svd,48,0,"# Eliminazione dei Duplicati in Tabelle SQL con Milioni di Righe
+
+## Contesto
+
+Supponiamo una tabella `orders` con milioni di righe, dove i duplicati sono identificati da una combinazione di colonne"
+speed,s08,base,48,1,"Ecco una proposta di itinerario a piedi per una giornata a Bologna, pensata specificamente per una famiglia con bambini. L'obiettivo è bilanciare la cultura storica con l'interattività, evitando troppi musei statici"
+speed,s08,experts,48,0,"Ecco una proposta di itinerario a piedi per una giornata a Bologna, pensata specificamente per una famiglia con bambini. L'obiettivo è bilanciare la cultura con il gioco, mantenendo le distanze gestibili e includendo"
+speed,s08,svd,48,0,"Ecco una proposta di itinerario a piedi per una giornata a Bologna, pensata specificamente per essere coinvolgente per i bambini, gestibile in termini di distanze e ricca di curiosità. Bologna è una città molto ""camminabile"
+speed,s08,prefetch,48,1,"Ecco una proposta di itinerario a piedi per una giornata a Bologna, pensata specificamente per una famiglia con bambini. L'obiettivo è bilanciare la cultura storica con l'interattività, evitando troppi musei statici"
+speed,s08,pca,48,0,"Ecco una proposta di itinerario a piedi per una giornata a Bologna, pensata specificamente per essere coinvolgente per i bambini, evitando camminate troppo lunghe e includendo momenti di gioco e curiosità.
+
+### **Consigli Generali"
+speed,s09,svd,48,1,"Ciao! Benvenuto nel mondo dell'algebra. Risolvere un sistema di equazioni significa semplicemente trovare i valori di $x$ e $y$ che rendono vere **entrambe** le equazioni contemporaneamente.
+
+Il"
+speed,s09,base,48,1,"Ciao! Benvenuto nel mondo dell'algebra. Risolvere un sistema di equazioni significa semplicemente trovare i valori di $x$ e $y$ che rendono vere **entrambe** le equazioni contemporaneamente.
+
+Il"
+speed,s09,pca,48,0,"Ciao! Benvenuto nel mondo dell'algebra. Risolvere un sistema di equazioni significa semplicemente trovare i valori di $x$ e $y$ che rendono vere **tutte** le equazioni del sistema contemporaneamente.
+
+"
+speed,s09,experts,48,1,"Ciao! Benvenuto nel mondo dell'algebra. Risolvere un sistema di equazioni significa semplicemente trovare i valori di $x$ e $y$ che rendono vere **entrambe** le equazioni contemporaneamente.
+
+Il"
+speed,s09,prefetch,48,1,"Ciao! Benvenuto nel mondo dell'algebra. Risolvere un sistema di equazioni significa semplicemente trovare i valori di $x$ e $y$ che rendono vere **entrambe** le equazioni contemporaneamente.
+
+Il"
+speed,s10,pca,48,0,"When a distributed database loses connection between its nodes (a ""network partition""), it faces a fundamental trade-off known as the **CAP theorem**. It can only guarantee two of three properties at once: **Consistency** (everyone sees the same"
+speed,s10,svd,48,0,"When a distributed database loses connection between its nodes (a ""network partition""), it faces a fundamental choice known as the **CAP Theorem**. You can only guarantee two of these three things at once:
+1.  **Consistency:**"
+speed,s10,prefetch,48,1,"When a distributed database loses connection between its nodes (a ""network partition""), it faces a fundamental choice known as the **CAP Theorem**. You can only guarantee two of these three properties at once:
+
+1.  **Consistency:**"
+speed,s10,base,48,1,"When a distributed database loses connection between its nodes (a ""network partition""), it faces a fundamental choice known as the **CAP Theorem**. You can only guarantee two of these three properties at once:
+
+1.  **Consistency:**"
+speed,s10,experts,48,0,"When a distributed database loses connection between its nodes (a ""network partition""), it faces a fundamental choice known as the **CAP Theorem**. You can only guarantee two of three things: **Consistency** (everyone sees the same data),"
+quality,aritmetica,base,4,1,C B D A
+quality,aritmetica,svd,4,1,C B D A
+quality,aritmetica,experts,4,1,C B D A
+quality,aritmetica,pca,4,1,C B D A
+quality,aritmetica,prefetch,4,1,C B D A
+quality,deduzione,svd,4,1,B D A B
+quality,deduzione,pca,4,1,B D A B
+quality,deduzione,base,4,1,B D A B
+quality,deduzione,prefetch,4,1,B D A B
+quality,deduzione,experts,4,1,B D A B
+quality,python,pca,4,1,A A C B
+quality,python,prefetch,4,1,A A C B
+quality,python,svd,4,1,A A C B
+quality,python,experts,4,1,A A C B
+quality,python,base,4,1,A A C B
+quality,scienze,prefetch,4,1,A C D B
+quality,scienze,experts,4,1,A C D B
+quality,scienze,pca,4,1,A C D B
+quality,scienze,base,4,1,A C D B
+quality,scienze,svd,4,1,A C D B
+quality,inglese,experts,4,1,D B C A
+quality,inglese,base,4,1,D B C A
+quality,inglese,prefetch,4,1,D B C A
+quality,inglese,svd,4,1,D B C A
+quality,inglese,pca,4,1,D B C A
+quality,lettura,prefetch,4,1,C A C D
+quality,lettura,pca,4,0,C A C B
+quality,lettura,experts,4,0,C A C B
+quality,lettura,svd,4,0,C A C B
+quality,lettura,base,4,1,C A C D
+quality,probabilita,experts,4,1,C D A B
+quality,probabilita,prefetch,4,1,C D A B
+quality,probabilita,base,4,1,C D A B
+quality,probabilita,pca,4,1,C D A B
+quality,probabilita,svd,4,1,C D A B
+quality,dati,base,4,1,A B B C
+quality,dati,experts,4,1,A B B C
+quality,dati,svd,4,1,A B B C
+quality,dati,prefetch,4,1,A B B C
+quality,dati,pca,4,1,A B B C
+quality,riassunto,pca,28,1,"La gara del 12 maggio, spostata per pioggia dal Parco Nord al Palazzetto Blu, mantiene la partenza alle 9."
+quality,riassunto,svd,28,1,"La gara del 12 maggio, spostata per pioggia dal Parco Nord al Palazzetto Blu, mantiene la partenza alle 9."
+quality,riassunto,prefetch,28,1,"La gara del 12 maggio, spostata per pioggia dal Parco Nord al Palazzetto Blu, mantiene la partenza alle 9."
+quality,riassunto,base,28,1,"La gara del 12 maggio, spostata per pioggia dal Parco Nord al Palazzetto Blu, mantiene la partenza alle 9."
+quality,riassunto,experts,28,1,"La gara del 12 maggio, spostata per pioggia dal Parco Nord al Palazzetto Blu, mantiene la partenza alle 9."
+quality,sql,svd,42,1,"```sql
+SELECT cliente, SUM(importo) AS totale
+FROM vendite
+GROUP BY cliente
+HAVING SUM(importo) > 100
+ORDER BY totale DESC, cliente ASC;
+```"
+quality,sql,base,42,1,"```sql
+SELECT cliente, SUM(importo) AS totale
+FROM vendite
+GROUP BY cliente
+HAVING SUM(importo) > 100
+ORDER BY totale DESC, cliente ASC;
+```"
+quality,sql,pca,38,0,"```sql
+SELECT cliente, SUM(importo) AS totale FROM vendite GROUP BY cliente HAVING SUM(importo) > 100 ORDER BY totale DESC, cliente ASC;
+```"
+quality,sql,experts,42,1,"```sql
+SELECT cliente, SUM(importo) AS totale
+FROM vendite
+GROUP BY cliente
+HAVING SUM(importo) > 100
+ORDER BY totale DESC, cliente ASC;
+```"
+quality,sql,prefetch,42,1,"```sql
+SELECT cliente, SUM(importo) AS totale
+FROM vendite
+GROUP BY cliente
+HAVING SUM(importo) > 100
+ORDER BY totale DESC, cliente ASC;
+```"
+quality,sconto,base,33,1,80 + 20 = 100. Poi 100 - 20 = 80. Si paga 80 euro.
+quality,sconto,experts,36,0,"80 × 1,25 = 100; 100 × 0,80 = 80. Si paga 80 euro."
+quality,sconto,svd,33,0,80 + 20 = 100; 100 - 20 = 80. Si pagano 80 euro.
+quality,sconto,prefetch,33,1,80 + 20 = 100. Poi 100 - 20 = 80. Si paga 80 euro.
+quality,sconto,pca,45,0,"80 × 1,25 = 100; 100 × 0,80 = 80. Il prezzo finale è 80 euro, identico all'originale."
+quality,spiega,experts,32,1,"La luce viaggia molto più veloce del suono, quindi il lampo arriva ai tuoi occhi prima che il tuono raggiunga le tue orecchie."
+quality,spiega,prefetch,32,1,"La luce viaggia molto più veloce del suono, quindi il lampo arriva ai tuoi occhi prima che il tuono raggiunga le tue orecchie."
+quality,spiega,base,32,1,"La luce viaggia molto più veloce del suono, quindi il lampo arriva ai tuoi occhi prima che il tuono raggiunga le tue orecchie."
+quality,spiega,pca,34,0,"La luce viaggia molto più veloce del suono, quindi il lampo arriva ai tuoi occhi prima che il rumore del tuono raggiunga le tue orecchie."
+quality,spiega,svd,32,1,"La luce viaggia molto più veloce del suono, quindi il lampo arriva ai tuoi occhi prima che il tuono raggiunga le tue orecchie."
+restart,r01,base,48,1,"Immagina il lievito non come un ingrediente ""magico"", ma come un piccolo essere vivente (un fungo microscopico) che lavora per noi in cucina. Per capire perché il pane lievita, dobbiamo pensare a"
+restart,r02,base,48,1,"# Merging Overlapping Time Intervals
+
+## Algorithm Explanation
+
+The classic approach to merging overlapping intervals involves:
+
+1. **Sort** the intervals by their start time.
+2. **Iterate** through the sorted intervals, maintaining"
+restart,r03,base,48,1,"Ecco la spiegazione passo dopo passo per determinare quanti oggetti realizza l'artigiano e il tempo totale trascorso.
+
+### 1. Calcolo della velocità di produzione
+
+Per prima cosa, dobbiamo determinare quanti oggetti produce l'"
+restart,r04,base,48,1,"Il postino, un uomo di mezza età con la schiena curva e le scarpe consumate da chilometri di asfalto, si fermò di colpo. Il suo zaino, solitamente un peso familiare e prevedibile, oggi"
+restart,r01,svd,48,0,"Immagina il lievito come un piccolo, invisibile chef che lavora dentro la tua impasto. Per capire perché il pane lievita, dobbiamo guardare a cosa succede quando questo ""chef"" mangia e respira.
+
+Ecco una"
+restart,r02,svd,48,1,"# Merging Overlapping Time Intervals
+
+## Algorithm Explanation
+
+The classic approach to merging overlapping intervals involves:
+
+1. **Sort** the intervals by their start time.
+2. **Iterate** through the sorted intervals, maintaining"
+restart,r03,svd,48,0,"Ecco la spiegazione passo dopo passo per determinare quanti oggetti realizza l'artigiano e il tempo totale trascorso.
+
+### Passo 1: Calcolare la velocità di produzione
+Sappiamo che l'artigiano realizza"
+restart,r04,svd,48,0,"Il postino Gino, un uomo la cui vita era scandita dal ritmo monotono delle consegne e dal peso costante della borsa di cuoio, si fermò di colpo in mezzo alla strada. Il sole picchiava forte"
+restart,r01,pca,48,0,"Immagina il lievito come un piccolo essere vivente (un fungo microscopico) che vive nella tua farina. Quando impasti il pane, stai essenzialmente preparando una ""cena"" per questi piccoli organismi"
+restart,r02,pca,48,0,"# Merging Overlapping Time Intervals
+
+## Algorithm Explanation
+
+The classic approach to merging overlapping intervals involves three key steps:
+
+1. **Sort** the intervals by their start times. This ensures that when we process intervals sequentially, any"
+restart,r03,pca,48,0,"Ecco la soluzione passo dopo passo per determinare quanti oggetti realizza l'artigiano e il tempo totale trascorso.
+
+### **Passo 1: Calcolare la velocità di produzione dell'artigiano**
+
+Sappiamo che"
+restart,r04,pca,48,0,"Il sole di martedì mattina splendeva con una luminosità quasi offensiva, ma per Gino, il postino più anziano del distretto di Via dei Tigli, il mondo era improvvisamente diventato un luogo molto più complicato"
+restart,r01,prefetch,48,1,"Immagina il lievito non come un ingrediente ""magico"", ma come un piccolo essere vivente (un fungo microscopico) che lavora per noi in cucina. Per capire perché il pane lievita, dobbiamo pensare a"
+restart,r02,prefetch,48,1,"# Merging Overlapping Time Intervals
+
+## Algorithm Explanation
+
+The classic approach to merging overlapping intervals involves:
+
+1. **Sort** the intervals by their start time.
+2. **Iterate** through the sorted intervals, maintaining"
+restart,r03,prefetch,48,1,"Ecco la spiegazione passo dopo passo per determinare quanti oggetti realizza l'artigiano e il tempo totale trascorso.
+
+### 1. Calcolo della velocità di produzione
+
+Per prima cosa, dobbiamo determinare quanti oggetti produce l'"
+restart,r04,prefetch,48,1,"Il postino, un uomo di mezza età con la schiena curva e le scarpe consumate da chilometri di asfalto, si fermò di colpo. Il suo zaino, solitamente un peso familiare e prevedibile, oggi"
+restart,r01,experts,48,0,"Immagina il lievito non come un ingrediente chimico, ma come un piccolo essere vivente (un fungo microscopico) che vive nel tuo impasto. Per capire perché il pane lievita, dobbiamo pensare a questo"
+restart,r02,experts,48,1,"# Merging Overlapping Time Intervals
+
+## Algorithm Explanation
+
+The classic approach to merging overlapping intervals involves:
+
+1. **Sort** the intervals by their start time.
+2. **Iterate** through the sorted intervals, maintaining"
+restart,r03,experts,48,0,"Ecco la spiegazione passo dopo passo per risolvere il problema.
+
+### Passo 1: Calcolare la velocità di produzione dell'artigiano
+
+Sappiamo che l'artigiano realizza **12 oggetti in 3 ore"
+restart,r04,experts,48,0,"Il postino Gino, un uomo di mezza età con una schiena che scricchiolava più delle sue scarpe nuove, si fermò di colpo in mezzo alla strada. Il sole picchiava forte, ma non era"
+reverse,r01,base,48,1,"Immagina il lievito non come un ingrediente ""magico"", ma come un piccolo essere vivente (un fungo microscopico) che lavora per noi in cucina. Per capire perché il pane lievita, dobbiamo pensare a"
+reverse,r02,base,48,1,"# Merging Overlapping Time Intervals
+
+## Algorithm Explanation
+
+The classic approach to merging overlapping intervals involves:
+
+1. **Sort** the intervals by their start time.
+2. **Iterate** through the sorted intervals, maintaining"
+reverse,r03,base,48,1,"Ecco la spiegazione passo dopo passo per determinare quanti oggetti realizza l'artigiano e il tempo totale trascorso.
+
+### 1. Calcolo della velocità di produzione
+
+Per prima cosa, dobbiamo determinare quanti oggetti produce l'"
+reverse,r04,base,48,1,"Il postino, un uomo di mezza età con la schiena curva e le scarpe consumate da chilometri di asfalto, si fermò di colpo. Il suo zaino, solitamente un peso familiare e prevedibile, oggi"
+reverse,r01,prefetch,48,1,"Immagina il lievito non come un ingrediente ""magico"", ma come un piccolo essere vivente (un fungo microscopico) che lavora per noi in cucina. Per capire perché il pane lievita, dobbiamo pensare a"
+reverse,r02,prefetch,48,1,"# Merging Overlapping Time Intervals
+
+## Algorithm Explanation
+
+The classic approach to merging overlapping intervals involves:
+
+1. **Sort** the intervals by their start time.
+2. **Iterate** through the sorted intervals, maintaining"
+reverse,r03,prefetch,48,1,"Ecco la spiegazione passo dopo passo per determinare quanti oggetti realizza l'artigiano e il tempo totale trascorso.
+
+### 1. Calcolo della velocità di produzione
+
+Per prima cosa, dobbiamo determinare quanti oggetti produce l'"
+reverse,r04,prefetch,48,1,"Il postino, un uomo di mezza età con la schiena curva e le scarpe consumate da chilometri di asfalto, si fermò di colpo. Il suo zaino, solitamente un peso familiare e prevedibile, oggi"

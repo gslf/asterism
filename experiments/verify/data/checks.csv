@@ -1,0 +1,163 @@
+run,name,flags,checked,matched,text
+a1,luna,0,64,True,"Ecco una spiegazione pensata per un adolescente, chiara, coinvolgente e con una dimostrazione pratica.
+
+***
+
+### 🌙 Perché vediamo sempre la stessa faccia della Luna?
+
+Immagina di guardare la Luna: vedi sempre gli stessi crateri, le stesse ""macchie"" (i mari lun"
+a1,logs,0,64,True,"```python
+""""""
+Generator-based log parser that counts distinct users per date.
+
+This module provides a memory-efficient way to process large log files
+by reading them line by line using a generator, avoiding loading the
+entire file into memory.
+""""""
+
+from collections import defaultdict
+from typing import Generator, Dict"
+a1,valigie,0,64,True,"Ecco la risoluzione del problema passo dopo passo, seguita da un metodo alternativo per la verifica.
+
+### Metodo 1: Calcolo diretto (Passo dopo passo)
+
+**Passaggio 1: Calcolare il costo totale degli adulti**
+Ci sono 7 adulti e il biglietto costa 18"
+a1,ritorno,0,64,True,"Il legno sotto le sue dita era ancora vivo, anche se il tempo lo aveva reso grigio e fragile come ossa antiche. Elio non aveva bisogno di accendere la torcia; la sua memoria era una lampada più potente di qualsiasi fascio di luce artificiale. Si mosse con la cautela"
+a1,lettura,0,4,True,C A C D
+a1,sintesi,0,36,True,"La nebbia ritarda il volo per Bari alle 13:15 dal gate B7, anziché alle 11:30 dal gate A4."
+b1,luna,23,64,True,"Ecco una spiegazione pensata per un adolescente, chiara, coinvolgente e con una dimostrazione pratica.
+
+***
+
+### 🌙 Perché vediamo sempre la stessa faccia della Luna?
+
+Immagina di guardare la Luna: vedi sempre gli stessi crateri, le stesse ""macchie"" (i mari lun"
+b1,logs,23,64,True,"```python
+""""""
+Generator-based log parser that counts distinct users per date.
+
+This module provides a memory-efficient way to process large log files
+by reading them line by line using a generator, avoiding loading the
+entire file into memory.
+""""""
+
+from collections import defaultdict
+from typing import Generator, Dict"
+b1,valigie,23,64,True,"Ecco la risoluzione del problema passo dopo passo, seguita da un metodo alternativo per la verifica.
+
+### Metodo 1: Calcolo diretto (Passo dopo passo)
+
+**Passaggio 1: Calcolare il costo totale degli adulti**
+Ci sono 7 adulti e il biglietto costa 18"
+b1,ritorno,23,64,True,"Il legno sotto le sue dita era ancora vivo, anche se il tempo lo aveva reso grigio e fragile come ossa antiche. Elio non aveva bisogno di accendere la torcia; la sua memoria era una lampada più potente di qualsiasi fascio di luce artificiale. Si mosse con la cautela"
+b1,lettura,23,4,True,C A C D
+b1,sintesi,23,36,True,"La nebbia ritarda il volo per Bari alle 13:15 dal gate B7, anziché alle 11:30 dal gate A4."
+c1,luna,16,64,True,"Ecco una spiegazione pensata per un adolescente, chiara, coinvolgente e con una dimostrazione pratica.
+
+***
+
+### 🌙 Perché vediamo sempre la stessa faccia della Luna?
+
+Immagina di guardare la Luna: vedi sempre gli stessi crateri, le stesse ""macchie"" (i mari lun"
+c1,logs,16,64,True,"```python
+""""""
+Generator-based log parser that counts distinct users per date.
+
+This module provides a memory-efficient way to process large log files
+by reading them line by line using a generator, avoiding loading the
+entire file into memory.
+""""""
+
+from collections import defaultdict
+from typing import Generator, Dict"
+c1,valigie,16,64,True,"Ecco la risoluzione del problema passo dopo passo, seguita da un metodo alternativo per la verifica.
+
+### Metodo 1: Calcolo diretto (Passo dopo passo)
+
+**Passaggio 1: Calcolare il costo totale degli adulti**
+Ci sono 7 adulti e il biglietto costa 18"
+c1,ritorno,16,64,True,"Il legno sotto le sue dita era ancora vivo, anche se il tempo lo aveva reso grigio e fragile come ossa antiche. Elio non aveva bisogno di accendere la torcia; la sua memoria era una lampada più potente di qualsiasi fascio di luce artificiale. Si mosse con la cautela"
+c1,lettura,16,4,True,C A C D
+c1,sintesi,16,36,True,"La nebbia ritarda il volo per Bari alle 13:15 dal gate B7, anziché alle 11:30 dal gate A4."
+c2,ritorno,16,64,True,"Il legno sotto le sue dita era ancora vivo, anche se il tempo lo aveva reso grigio e fragile come ossa antiche. Elio non aveva bisogno di accendere la torcia; la sua memoria era una lampada più potente di qualsiasi fascio di luce artificiale. Si mosse con la cautela"
+c2,valigie,16,64,True,"Ecco la risoluzione del problema passo dopo passo, seguita da un metodo alternativo per la verifica.
+
+### Metodo 1: Calcolo diretto (Passo dopo passo)
+
+**Passaggio 1: Calcolare il costo totale degli adulti**
+Ci sono 7 adulti e il biglietto costa 18"
+c2,logs,16,64,True,"```python
+""""""
+Generator-based log parser that counts distinct users per date.
+
+This module provides a memory-efficient way to process large log files
+by reading them line by line using a generator, avoiding loading the
+entire file into memory.
+""""""
+
+from collections import defaultdict
+from typing import Generator, Dict"
+c2,luna,16,64,True,"Ecco una spiegazione pensata per un adolescente, chiara, coinvolgente e con una dimostrazione pratica.
+
+***
+
+### 🌙 Perché vediamo sempre la stessa faccia della Luna?
+
+Immagina di guardare la Luna: vedi sempre gli stessi crateri, le stesse ""macchie"" (i mari lun"
+c2,lettura,16,4,True,C A C D
+c2,sintesi,16,36,True,"La nebbia ritarda il volo per Bari alle 13:15 dal gate B7, anziché alle 11:30 dal gate A4."
+b2,ritorno,23,64,True,"Il legno sotto le sue dita era ancora vivo, anche se il tempo lo aveva reso grigio e fragile come ossa antiche. Elio non aveva bisogno di accendere la torcia; la sua memoria era una lampada più potente di qualsiasi fascio di luce artificiale. Si mosse con la cautela"
+b2,valigie,23,64,True,"Ecco la risoluzione del problema passo dopo passo, seguita da un metodo alternativo per la verifica.
+
+### Metodo 1: Calcolo diretto (Passo dopo passo)
+
+**Passaggio 1: Calcolare il costo totale degli adulti**
+Ci sono 7 adulti e il biglietto costa 18"
+b2,logs,23,64,True,"```python
+""""""
+Generator-based log parser that counts distinct users per date.
+
+This module provides a memory-efficient way to process large log files
+by reading them line by line using a generator, avoiding loading the
+entire file into memory.
+""""""
+
+from collections import defaultdict
+from typing import Generator, Dict"
+b2,luna,23,64,True,"Ecco una spiegazione pensata per un adolescente, chiara, coinvolgente e con una dimostrazione pratica.
+
+***
+
+### 🌙 Perché vediamo sempre la stessa faccia della Luna?
+
+Immagina di guardare la Luna: vedi sempre gli stessi crateri, le stesse ""macchie"" (i mari lun"
+b2,lettura,23,4,True,C A C D
+b2,sintesi,23,36,True,"La nebbia ritarda il volo per Bari alle 13:15 dal gate B7, anziché alle 11:30 dal gate A4."
+a2,ritorno,0,64,True,"Il legno sotto le sue dita era ancora vivo, anche se il tempo lo aveva reso grigio e fragile come ossa antiche. Elio non aveva bisogno di accendere la torcia; la sua memoria era una lampada più potente di qualsiasi fascio di luce artificiale. Si mosse con la cautela"
+a2,valigie,0,64,True,"Ecco la risoluzione del problema passo dopo passo, seguita da un metodo alternativo per la verifica.
+
+### Metodo 1: Calcolo diretto (Passo dopo passo)
+
+**Passaggio 1: Calcolare il costo totale degli adulti**
+Ci sono 7 adulti e il biglietto costa 18"
+a2,logs,0,64,True,"```python
+""""""
+Generator-based log parser that counts distinct users per date.
+
+This module provides a memory-efficient way to process large log files
+by reading them line by line using a generator, avoiding loading the
+entire file into memory.
+""""""
+
+from collections import defaultdict
+from typing import Generator, Dict"
+a2,luna,0,64,True,"Ecco una spiegazione pensata per un adolescente, chiara, coinvolgente e con una dimostrazione pratica.
+
+***
+
+### 🌙 Perché vediamo sempre la stessa faccia della Luna?
+
+Immagina di guardare la Luna: vedi sempre gli stessi crateri, le stesse ""macchie"" (i mari lun"
+a2,lettura,0,4,True,C A C D
+a2,sintesi,0,36,True,"La nebbia ritarda il volo per Bari alle 13:15 dal gate B7, anziché alle 11:30 dal gate A4."

@@ -1,0 +1,37 @@
+study,name,tokens,finish,matched,output
+screen,acqua,48,length,9,"Ciao! È un'ottima domanda. Quello che vedi non è acqua che ""suda"" dalla bottiglia, ma un fenomeno fisico molto comune chiamato **condensa**.
+
+Ecco la spiegazione semplice, un esperimento facile"
+screen,ricerca,48,length,9,"```python
+from datetime import datetime, timedelta
+from typing import List, Tuple, Optional
+
+
+def find_first_free_slot(
+    busy_intervals: List[Tuple[datetime, datetime]],
+    day_start: datetime,
+    day"
+screen,spesa,48,length,9,"Ecco la spiegazione dettagliata, passo dopo passo, per risolvere il problema.
+
+### **Passaggio 1: Calcolare l'incasso totale lordo**
+
+Per trovare l'incasso totale, dobbiamo calcolare quanto"
+screen,racconto,48,length,9,"Il caffè nella tazza di ceramica scheggiata era ormai freddo, una pellicola oleosa che galleggiava sulla superficie scura, ma Elias non si mosse per riscaldarlo. Il silenzio del faro sul"
+screen,english,48,length,9,"It is counter-intuitive, but adding an index can indeed degrade query performance. While indexes are designed to speed up `SELECT` operations, they introduce overhead in other areas and can sometimes lead the database optimizer to make suboptimal decisions."
+screen,progetto,48,length,9,Gestire un team distribuito geograficamente richiede un cambio di mentalità: passare da una comunicazione **sincrona** (tutti online nello stesso momento) a una comunicazione **asincrona** (ognuno risponde quando
+confirm,viaggio,80,length,4,"Ecco una proposta di itinerario pensata specificamente per le esigenze di tuo padre: **minimo sforzo fisico, massimo comfort e accessibilità**. L'idea è sfruttare i mezzi pubblici (tram e bus) per coprire le distanze, evitando lunghe camminate, e concentrarsi su luoghi dove si può stare seduti, godersi l'atmosfera o fare brevi spostamenti interni.
+
+"
+confirm,debug,80,length,4,"Il problema risiede nel modo in cui `dict.fromkeys` inizializza i valori del dizionario. Quando si passa una lista vuota `[]` come valore di default, **tutte le chiavi puntano allo stesso oggetto lista in memoria**. Di conseguenza, quando si aggiunge una parola a una lista, essa viene aggiunta a tutte le liste associate alle chiavi, poiché sono tutte riferimenti"
+confirm,vento,80,length,4,"Le tue dita, callose e precise, scivolano lungo la curva del legno d’acero, cercando la crepa invisibile che ha alterato il timbro di quel violino del Settecento. Il silenzio del laboratorio è rotto solo dal fruscio della carta vetrata fine e dal respiro controllato del tuo torace. Quando il coperchio si solleva"
+confirm,treni,80,length,4,"Ecco la risoluzione passo dopo passo del problema.
+
+### 1. Dati del problema
+
+*   **Treno 1 (T1):**
+    *   Ora di partenza: $8:00$
+    *   Velocità ($v_1$): $70 \text{ km/h}$
+*   **Treno 2 (T2):**
+   "
+quality,lettura,4,stop,5,C A C D
+quality,sintesi,36,stop,5,"La nebbia ritarda il volo per Bari alle 13:15 dal gate B7, anziché alle 11:30 dal gate A4."

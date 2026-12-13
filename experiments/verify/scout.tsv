@@ -1,0 +1,5 @@
+sale	01237	48	Spiega a un ragazzo perché il sale messo per strada può sciogliere il ghiaccio. Dai un esempio e indica i limiti del fenomeno.
+treno	12370	48	Un treno parte alle 8:47, fa due soste di 9 minuti ciascuna e viaggia per 125 minuti al netto delle soste. Spiega in dettaglio come trovare l'orario d'arrivo.
+coda	23701	48	Write a Python class for a fixed-size sliding window that returns the mean in constant time. Explain how it handles partial windows and give tests.
+storia	37012	48	Scrivi un racconto di almeno duecento parole ambientato in una piccola città costiera. Una bibliotecaria riceve un libro che nessuno ha mai preso in prestito.
+cloud	70123	48	Explain the difference between a process and a thread to a junior engineer. Use a short analogy and describe two examples where sharing memory can cause trouble.

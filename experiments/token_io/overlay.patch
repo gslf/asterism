@@ -1,0 +1,212 @@
+--- a/engine_internal.h
++++ b/engine_internal.h
+@@ -20,6 +20,7 @@
+     const uint16_t *h;       // F16
+     const float *f;          // F32
+     int imx;                 // importance-matrix collection: entry index + 1 (0 = off)
++    struct frames *frames;
+ } lin;
+ 
+ // Importance matrix (ASTERISM_IMATRIX=file): mean squared input of every column of every matrix, for the quantizer.
+@@ -71,7 +72,7 @@
+     q_layer L;
+ } q_mtp;
+ 
+-#define Q_SPEC_MAX 3         // draft tokens per speculative step
++#define Q_SPEC_MAX 16         // draft tokens per speculative step
+ 
+ // Recurrent and attention state of one sequence.
+ typedef struct {
+--- a/engine.c
++++ b/engine.c
+@@ -1,6 +1,7 @@
+ // Engine lifecycle (load, memory budgeting, expert cache) and the generation loop.
+ #define _GNU_SOURCE
+ #include "engine_internal.h"
++#include "lab.h"
+ 
+ #include <dirent.h>
+ #include <fcntl.h>
+@@ -1354,7 +1355,8 @@
+         e->state = "idle";
+         return 0;
+     }
+-    int rows[Q_SPEC_MAX + 1] = {0, 1, 2, 3};
++    int rows[Q_SPEC_MAX + 1];
++    for (int i = 0; i <= Q_SPEC_MAX; i++) rows[i] = i;
+     forward_tracked(e, prompt + n_prompt - 1, 1, rows, 1, logits);
+     g_diag.tokens_prefilled++;
+     g_diag.phase_tokens[PH_PREFILL]++;
+@@ -1369,6 +1371,7 @@
+     res->finish_reason = "length";
+     int hf = e->n_past > 256 ? e->n_past - 256 : 0;
+     uint64_t ts = diag_tsc();
++    check_scores(0, logits);
+     int tok = sampler_sample(&smp, logits, e->hist + hf, e->n_past - hf);
+     diag_add(DG_SAMPLE, -1, ts, 0, 0);
+     res->ttft = asterism_now() - t0;
+@@ -1383,12 +1386,20 @@
+         const int P = e->n_past;
+         if (P + 1 >= e->ctx) { res->finish_reason = "length"; break; }
+         int k = K;
++        enum source src = MTP;
++        int32_t vt[Q_SPEC_MAX + 1] = {tok};
++        if (mode == ADAPTIVE && K && P + 1 < e->ctx && e->mtp_valid == P - m) {
++            int length = propose(e,P,n_prompt,tok,vt+1,&src);
++            if (length) k = length;
++            else if (res->drafted >= 3 && res->accepted * 5 >= res->drafted * 4)
++                k = res->accepted == res->drafted ? 3 : 2;
++            if (k >= e->ctx - P) k = e->ctx - P - 1;
++        }
+         if (k > g->max_tokens - res->gen_tokens) k = g->max_tokens - res->gen_tokens;
+         if (P + k + 1 >= e->ctx) k = 0;
+         if (use_mtp(e) && e->mtp_valid != P - m) k = 0;
+         double placement_start = placement_begin(e, k);
+-        int32_t vt[Q_SPEC_MAX + 1];
+-        vt[0] = tok;
++
+         // MTP slots P - m .. P - 1 now have their next tokens (the last one is tok); the last row drafts d0,
+         // chained MTP steps on the MTP's own residual draft d1, d2
+         if (use_mtp(e) && e->mtp_valid == P - m) {
+@@ -1396,9 +1407,13 @@
+             for (int i = 0; i < m - 1; i++) nxt[i] = e->hist[P - m + 1 + i];
+             nxt[m - 1] = tok;
+             const int lr = m - 1, r0 = 0;
+-            q_mtp_forward(e, e->X, Q_HCW, nxt, m, P - m, &lr, k > 0, qlog);
++            q_mtp_forward(e, e->X, Q_HCW, nxt, m, P - m, &lr, k > 0 && src == MTP, qlog);
+             e->mtp_valid = P;
+             for (int i = 0; i < k; i++) {
++                if (src != MTP) {
++                    qd[(size_t)i * Q_VOCAB + vt[i+1]] = 1.0f;
++                    continue;
++                }
+                 if (i > 0) q_mtp_forward(e, e->X2 + (size_t)(i == 1 ? m - 1 : 0) * Q_HCW,
+                                          Q_HCW, &vt[i], 1, P - 1 + i, &r0, 1, qlog + (size_t)i * Q_VOCAB);
+                 memcpy(e->hist + P, vt, sizeof(int32_t) * (size_t)(i + 1));  // penalties see the drafted prefix
+@@ -1435,6 +1450,7 @@
+             const int *ix;
+             const float *pr;
+             ts = diag_tsc();
++            check_scores(res->gen_tokens + a, logits + (size_t)a * Q_VOCAB);
+             const int c = sampler_dist(&smp, logits + (size_t)a * Q_VOCAB, e->hist + P + a + 1 - hn, hn, &ix, &pr);
+             if (a == k) {                       // nothing (left) to check: sample from the target distribution
+                 const double r = sampler_rand_f(&smp);
+@@ -1455,6 +1471,9 @@
+             g_diag.tokens_drafted += (uint64_t)k;
+             g_diag.tokens_accepted += (uint64_t)a;
+             g_diag.verify_steps++;
++            metrics.proposed[src] += k;
++            metrics.accepted[src] += a;
++            if (k > metrics.longest) metrics.longest = k;
+             res->drafted += k;
+             res->accepted += a;
+         }
+--- a/model_fwd.c
++++ b/model_fwd.c
+@@ -15,6 +15,7 @@
+ #include "diag.h"
+ #include "gpu.h"
+ #include "engine_internal.h"
++#include "lab.h"
+ #include "util.h"
+ #include "vmath.h"
+ 
+@@ -168,11 +169,20 @@
+         }
+         return;
+     }
++    if (mode == PACKED && W->frames && (g_diag.phase == PH_VERIFY || g_diag.phase == PH_DECODE)) {
++        asterism_qmat block;
++        unpack_rows(W, r0, r1, tid, &block);
++        if (j->n == 1) asterism_matvec_rows(&block, j->acts, j->Y+r0, 0, block.rows);
++        else asterism_matmul_rows(&block, j->acts, j->n, j->Y+r0, j->ldy, 0, block.rows);
++        return;
++    }
+     if (j->n == 1) asterism_matvec_rows(&W->q, j->acts, j->Y, r0, r1);
+     else asterism_matmul_rows(&W->q, j->acts, j->n, j->Y, j->ldy, r0, r1);
+ }
+ 
+-#define GEMM_MIN_T 12
++// Large prefill GEMM requantizes groups of 256. The verifier must use
++// exactly the same 64-weight kernel as the reference decode.
++#define GEMM_MIN_T (g_diag.phase == PH_VERIFY ? Q_SPEC_MAX + 2 : 12)
+ 
+ typedef struct { asterism_xq *x; const float *X; int ldx; float **tmp; } xq_job;
+ static void xq_task(void *ctx, int64_t b, int64_t e_, int tid) {
+@@ -777,6 +787,8 @@
+     lin_mm(e, w, x, w->cols, n, y, w->rows);
+ }
+ 
++#include "cache.inc"
++
+ static void dn_block(asterism_engine *e, int l, int n, const float *xin, float *y) {
+     q_layer *L = &e->L[l];
+     const int li = q_dn_index(l);
+@@ -787,8 +799,11 @@
+     const lin *W[3] = {&L->dn_qkv, &L->dn_z, &abl};
+     float *Y[3] = {qkv, z, abm};
+     const int ldy[3] = {Q_DN_CONV, Q_DN_VAL, 2 * Q_DN_NV};
+-    if (!attention_input(e, &L->gpu_att_in, W, Y, 2, &abl, abm, xin, n))
++    if (!l && mode == CACHE && g_diag.phase == PH_VERIFY) cached_input(e, n, W, Y, ldy);
++    else if (!attention_input(e, &L->gpu_att_in, W, Y, 2, &abl, abm, xin, n))
+         lin_mm_group(e, W, Y, ldy, 3, xin, Q_H, n);
++    if (!l && (g_diag.phase == PH_VERIFY || g_diag.phase == PH_DECODE))
++        metrics.initial_ms += asterism_now() * 1000;
+     dn_job j = {e, L, li, n, qkv, cv, abm, g, beta, o, z};
+     tp_for(e->tp, (int64_t)n * Q_DN_NK, 1, dn_prep_task, &j);
+     tp_for(e->tp, Q_DN_NV, 1, dn_scan_task, &j);
+@@ -999,11 +1014,12 @@
+ /* Decode / verify (n <= 8 tokens): the resident experts of a layer are computed together, in three dispatches over
+  * (expert, 64-row chunk) items, instead of two small dispatches per expert. Per row the arithmetic is the same as
+  * expert_compute's, so the results are identical. */
+-#define EB_MAX 80                                // experts x tokens of one batch (10 experts x 8 tokens)
++#define EB_TOKENS (Q_SPEC_MAX + 1)
++#define EB_MAX (Q_TOPK * EB_TOKENS)
+ typedef struct {
+     const unit *u;
+     lin gu, dn;
+-    asterism_act ga[8], da[8];                        // per token: the quantized input of gate|up, of down
++    asterism_act ga[EB_TOKENS], da[EB_TOKENS];                        // per token: the quantized input of gate|up, of down
+     float *GU;                                   // [ntok][2 FF]
+     float *D;                                    // [ntok][H]
+ } ebatch_item;
+@@ -1247,7 +1263,7 @@
+     if (!shared_gpu) shared_down(e,L,GU,n,D);
+     diag_add(DG_SHARED, l, t0, shared_gpu ? 0 : q_lin_bytes(&L->sh_down), 0);
+     t0 = diag_tsc();
+-    const bool batch = n <= 8 && nu <= EB_MAX && !e->imx_exp && e->expert_type != ASTERISM_T_F16 && e->expert_type != ASTERISM_T_F32;
++    const bool batch = (n <= 8 || (g_diag.phase == PH_VERIFY && n <= EB_TOKENS)) && nu <= EB_MAX && !e->imx_exp && e->expert_type != ASTERISM_T_F16 && e->expert_type != ASTERISM_T_F32;
+     const unit *bu[EB_MAX];
+     const uint8_t *bb[EB_MAX];
+     int nb = 0;
+@@ -1398,8 +1414,8 @@
+     e->eb_d = asterism_aligned(64, sizeof(float) * EB_MAX * Q_H);
+     e->eb_acts = asterism_calloc(EB_MAX, sizeof(asterism_act));
+     for (int i = 0; i < EB_MAX; i++) asterism_act_alloc(&e->eb_acts[i], Q_FF);
+-    e->eb_xa = asterism_calloc(8, sizeof(asterism_act));
+-    for (int i = 0; i < 8; i++) asterism_act_alloc(&e->eb_xa[i], Q_H);
++    e->eb_xa = asterism_calloc(EB_TOKENS, sizeof(asterism_act));
++    for (int i = 0; i < EB_TOKENS; i++) asterism_act_alloc(&e->eb_xa[i], Q_H);
+     e->ex_gu = asterism_aligned(64, sizeof(float) * T * 2 * Q_FF);
+     e->ex_d = asterism_aligned(64, sizeof(float) * T * Q_H);
+     e->units = asterism_calloc(Q_N_EXPERT, sizeof(unit));
+@@ -1426,7 +1442,7 @@
+     asterism_aligned_free(e->X); asterism_aligned_free(e->X2); asterism_aligned_free(e->Xn); asterism_aligned_free(e->xin); asterism_aligned_free(e->y); asterism_aligned_free(e->inj); asterism_aligned_free(e->tmp); asterism_aligned_free(e->tmp2); asterism_aligned_free(e->big);
+     asterism_aligned_free(e->ex_x); asterism_aligned_free(e->ex_gu); asterism_aligned_free(e->ex_d); free(e->units); asterism_aligned_free(e->moe_out);
+     for (int i = 0; i < EB_MAX; i++) asterism_act_free(&e->eb_acts[i]);
+-    for (int i = 0; i < 8; i++) asterism_act_free(&e->eb_xa[i]);
++    for (int i = 0; i < EB_TOKENS; i++) asterism_act_free(&e->eb_xa[i]);
+     free(e->eb_items); asterism_aligned_free(e->eb_gu); asterism_aligned_free(e->eb_d); free(e->eb_acts); free(e->eb_xa);
+     asterism_aligned_free(e->dn_ab); asterism_aligned_free(e->dn_g); asterism_aligned_free(e->dn_beta);
+     for (int i = 0; i < Q_MAX_T; i++) asterism_act_free(&e->acts[i]);
+@@ -1474,7 +1490,9 @@
+             diag_add(DG_OTHER, l, t0, q_lin_bytes(&e->ple.key) + q_lin_bytes(&e->ple.value), 0);
+         }
+         t0 = diag_tsc();
+-        hc_in(e, &L->ahc, n, e->X, e->xin, e->inj);
++        if (!l && (g_diag.phase == PH_VERIFY || g_diag.phase == PH_DECODE))
++            metrics.initial_ms -= asterism_now() * 1000;
++        if (l || mode != CACHE || g_diag.phase != PH_VERIFY) hc_in(e, &L->ahc, n, e->X, e->xin, e->inj);
+         diag_add(DG_ATTN_NORM, l, t0, q_lin_bytes(&L->ahc.down) + q_lin_bytes(&L->ahc.up), 0);
+         t0 = diag_tsc();
+         if (q_is_attn(l)) {

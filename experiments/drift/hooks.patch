@@ -1,0 +1,94 @@
+--- a/model_fwd.c
++++ b/model_fwd.c
+@@ -17,6 +17,7 @@
+ #include "engine_internal.h"
+ #include "util.h"
+ #include "vmath.h"
++#include "observe.h"
+ 
+ /* ------------------------------------------------------------------ */
+ /* Small math                                                          */
+@@ -400,6 +401,7 @@
+         g.start[i + 1] = g.start[i] + (W[i]->rows + g.rows[i] - 1) / g.rows[i];
+     }
+     tp_for(e->tp, g.nq + g.start[nw], 1, mmg_task, &g);
++    if (tracing) for (int i=0;i<nw;i++) see_matrix(e,W[i],X,Y[i]);
+ }
+ 
+ static void lin_mm_group(asterism_engine *e, const lin *const *W, float *const *Y, const int *ldy, int nw, const float *X, int ldx,
+@@ -504,6 +506,7 @@
+     for (int i = 0; i < n * Q_HC_RANK; i++) d[i] = siluf(d[i] / Q_HC);
+     lin_mm(e, &w->up, d, Q_HC_RANK, n, m, Q_HCW);
+     tp_for(e->tp, n, 1, hc_mix_task, &j);
++    if (tracing && inj) see_gate(m);
+ }
+ 
+ // X_s += inj_s * y
+@@ -792,6 +795,7 @@
+     dn_job j = {e, L, li, n, qkv, cv, abm, g, beta, o, z};
+     tp_for(e->tp, (int64_t)n * Q_DN_NK, 1, dn_prep_task, &j);
+     tp_for(e->tp, Q_DN_NV, 1, dn_scan_task, &j);
++    if (tracing) see_state(e,li);
+     tp_for(e->tp, (int64_t)n * Q_DN_NV, 2, dn_out_task, &j);
+     // conv state: the last 3 raw inputs (part of the old state when the chunk is short); speculative snapshots
+     // take the state after each draft position
+@@ -1107,6 +1111,10 @@
+     tp_for(e->tp, j.nq + (int64_t)ni * (2 * Q_FF / EB_CHUNK), 1, eb_gu_task, &j);
+     tp_for(e->tp, ni, 1, eb_act_task, &j);
+     tp_for(e->tp, (int64_t)ni * (Q_H / EB_CHUNK), 2, eb_down_task, &j);
++    if (tracing) for (int i=0;i<ni;i++) {
++        const ebatch_item *x = it+i;
++        see_expert(x->u->expert, xin, x->GU, x->D, x->ga, x->da);
++    }
+ }
+ 
+ // l: expert cache layer (0..47, n_layer for the MTP layer)
+@@ -1162,6 +1170,7 @@
+             sum += w[k];
+         }
+         diag_routing(l, sel, w, Q_TOPK, e->n_past + t);
++        if (tracing) see_router(e,sel,w,sum);
+         if (n == 1 && e->pred_valid[l]) {         // how well the previous layer's lookahead predicted this routing
+             int covered = 0;
+             for (int k = 0; k < Q_TOPK; k++)
+@@ -1235,6 +1244,7 @@
+             const float *lg = lg2 + (size_t)t * Q_N_EXPERT;
+             int32_t ps[Q_TOPK];
+             topk_f32(lg, Q_N_EXPERT, Q_TOPK, ps);
++            if (tracing) see_prediction(e,l+1,ps);
+             for (int k = 0; k < Q_TOPK; k++) {
+                 if (e->gpu_experts && !e->cpu_decode_step && gpu_expert_cached(e->gpu_experts,(l+1)*Q_N_EXPERT+ps[k])) continue;
+                 ec_prefetch(e->ec, l + 1, ps[k], 0.5f, EC_FULL);
+@@ -1450,6 +1460,8 @@
+     if (n > Q_MAX_T) asterism_die("q_forward: %d tokens > %d", n, Q_MAX_T);
+     if (e->n_past + n > e->ctx) asterism_die("q_forward: context full (%d + %d > %d)", e->n_past, n, e->ctx);
+     const int p0 = e->n_past;
++    tracing = g_diag.phase == PH_DECODE && n == 1;
++    if (tracing) start_position(tokens[0]);
+     memcpy(e->hist + p0, tokens, sizeof(int32_t) * n);
+     fill_positions(e, p0, n);
+     uint64_t t0 = diag_tsc();
+@@ -1468,6 +1480,7 @@
+     }
+     for (int l = 0; l < e->n_layer; l++) {
+         q_layer *L = &e->L[l];
++        if (tracing) start_layer(l);
+         if (l == Q_PLE_LAYER && e->ple.present) {
+             t0 = diag_tsc();
+             ple_forward(e, n, p0, e->X);
+@@ -1490,6 +1503,7 @@
+         diag_add(DG_FFN_NORM, l, t0, q_lin_bytes(&L->mhc.down) + q_lin_bytes(&L->mhc.up), 0);
+         moe_block(e, L, l, n, e->xin, e->y);
+         hc_out(n, e->X, e->inj, e->y);
++        if (tracing) see_residual(e);
+         if (dump) { fwrite(e->X, sizeof(float), (size_t)n * Q_HCW, dump); fflush(dump); }
+     }
+     e->n_past += n;
+@@ -1497,6 +1511,7 @@
+     if (e->ec) ec_tick(e->ec, n);
+     if (n_logits <= 0) return;
+     q_head(e, &e->mixer, e->X, n, logits_rows, n_logits, out_logits);
++    tracing = false;
+ }
+ 
+ #define HEAD_MIN_CAND 32

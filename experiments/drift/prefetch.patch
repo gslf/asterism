@@ -1,0 +1,13 @@
+--- a/test_fwd.c
++++ b/test_fwd.c
+@@ -1235,7 +1235,9 @@
+             const float *lg = lg2 + (size_t)t * Q_N_EXPERT;
+             int32_t ps[Q_TOPK];
+             topk_f32(lg, Q_N_EXPERT, Q_TOPK, ps);
+-            for (int k = 0; k < Q_TOPK; k++) {
++            extern int forecast_limit;
++            int budget = g_diag.phase == PH_VERIFY ? forecast_limit : Q_TOPK;
++            for (int k = 0; k < budget; k++) {
+                 if (e->gpu_experts && !e->cpu_decode_step && gpu_expert_cached(e->gpu_experts,(l+1)*Q_N_EXPERT+ps[k])) continue;
+                 ec_prefetch(e->ec, l + 1, ps[k], 0.5f, EC_FULL);
+             }

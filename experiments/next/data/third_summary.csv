@@ -1,0 +1,2 @@
+tokens_per_round,two_tps,three_tps,change_pct,first_pct,second_pct,lo_pct,hi_pct,wins,median_pct,paired_p,third_ok,third,two_steps,three_steps,latency_pct,verified_positions,enable
+960,11.302482033596192,11.452713694502709,1.3291917692057176,0.8008081780600529,1.8658383603008755,-1.61,4.14,8,1.757068741628054,0.40625,102.0,146.0,410.0,371.0,-0.8594278326349403,3840,False
