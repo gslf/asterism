@@ -1,11 +1,86 @@
 #include <assert.h>
 #include "../src/model_fwd.c"
 
+// The projection must match the full head on every retained row, even when
+// the prompt contains image markers and the recent-ID ring wraps.
+static void test_draft_screen(asterism_engine *e) {
+    enum { C = 64, T = ASTERISM_T_Q4L };
+    const int32_t ids[] = {-1, 0, Q_DRAFT_BASE - 1, Q_DRAFT_BASE, Q_VOCAB - 1,
+                           Q_VOCAB, Q_VOCAB + 10, Q_DRAFT_BASE};
+    float *weights = malloc(sizeof(float) * Q_VOCAB * C), x[C];
+    for (int i = 0; i < Q_VOCAB * C; i++) weights[i] = (i % 71 - 35) * 0.001f;
+    for (int i = 0; i < C; i++) x[i] = cosf(i);
+    void *data = asterism_aligned(64, asterism_qmat_bytes(T, Q_VOCAB, C));
+    asterism_quant_params params = {.type = T, .rot_block = C, .rot_seed = 42, .threads = 1};
+    asterism_quantize(weights, Q_VOCAB, C, &params, data);
+    free(weights);
+    assert(q_bind_lin(&e->head_screen, T, Q_VOCAB, C, data));
+    float *full = malloc(sizeof(float) * Q_VOCAB), *small = malloc(sizeof(float) * Q_VOCAB);
+    lin_mm(e, &e->head_screen, x, C, 1, full, Q_VOCAB);
+    q_draft_vocab *v = e->draft_vocab = calloc(1, sizeof(*v));
+    assert(draft_screen(e, x, small) == Q_DRAFT_BASE);
+    q_draft_remember(v, ids, sizeof(ids) / sizeof(*ids));
+    assert(v->count == 3);
+    for (int pass = 0; pass < 2; pass++) {
+        assert(draft_screen(e, x, small) == Q_DRAFT_BASE + 2);
+        for (int i = 0; i < Q_VOCAB; i++)
+            assert(small[i] == (i <= Q_DRAFT_BASE || i == Q_VOCAB - 1 ? full[i] : -INFINITY));
+    }
+    const int32_t id = Q_DRAFT_BASE + 123;
+    for (int i = 0; i < Q_DRAFT_RECENT; i++) q_draft_remember(v, &id, 1);
+    assert(draft_screen(e, x, small) == Q_DRAFT_BASE + 1);
+    assert(small[id] == full[id] && small[Q_VOCAB - 1] == -INFINITY);
+    free(full); free(small); free(v);
+    e->draft_vocab = NULL;
+    asterism_aligned_free(data);
+    e->head_screen = (lin){0};
+}
+
+// Compare every rollback position against the same recurrence run in place.
+// One head is enough to check both the buffer order and the computed values.
+static void test_snapshots(asterism_engine *e) {
+    enum { N = Q_SPEC_MAX + 1, H = Q_DN_DK * Q_DN_DV };
+    static float s[N][H], expected[N][H], cv[N * Q_DN_CONV], g[N * Q_DN_NV], beta[N * Q_DN_NV];
+    static float out[N * Q_DN_VAL], ref[N * Q_DN_VAL], conv[N], ple[N];
+    uint16_t key;
+    for (int i = 0; i < N * Q_DN_CONV; i++) cv[i] = sinf(i * 0.007f) * 0.1f;
+    for (int i = 0; i < N * Q_DN_NV; i++) { g[i] = -0.07f; beta[i] = 0.9f; }
+    dn_job job = {.e=e, .cv=cv, .g=g, .beta=beta};
+    for (int n = 1; n <= N; n++) {
+        e->st.S = expected[n - 1];
+        job.n = n; job.o = ref;
+        dn_scan_task(&job, 0, 1, 0);
+    }
+    for (int k = 1; k < N; k++) for (int keep = 0; keep <= k; keep++) {
+        memset(s[0], 0, sizeof(s[0]));
+        e->st = (q_state){.S=s[0], .conv=&conv[k], .ple_conv=&ple[k], .k=&key};
+        for (int i = 0; i < k; i++)
+            e->snap[i] = (q_state){.S=s[i+1], .conv=&conv[i], .ple_conv=&ple[i]};
+        e->snap_n = k;
+        job.n = k + 1; job.o = out;
+        dn_scan_task(&job, 0, 1, 0);
+        finish_snapshots(e);
+        assert(!memcmp(out, ref, sizeof(float) * job.n * Q_DN_VAL));
+        if (keep < k) q_rewind_rec(&e->st, &e->snap[keep]);
+        assert(!memcmp(e->st.S, expected[keep], sizeof(s[0])));
+        assert(e->st.k == &key && e->st.conv == &conv[keep] && e->st.ple_conv == &ple[keep]);
+        for (int i = 0; i < k; i++) {
+            assert(e->snap[i].S != e->st.S);
+            for (int j = 0; j < i; j++) assert(e->snap[i].S != e->snap[j].S);
+        }
+    }
+    e->st = (q_state){0};
+    memset(e->snap, 0, sizeof(e->snap));
+    e->snap_n = 0;
+}
+
 int main(void) {
     enum { R = 64, C = 256, N = 17 };
     asterism_engine *e = calloc(1, sizeof(*e));
     e->tp = tp_create(2, NULL);
     q_scratch_alloc(e);
+    test_draft_screen(e);
+    test_snapshots(e);
     float W[R * C], X[N * C], a[N * R], b[N * R];
     for (int i = 0; i < R * C; i++) W[i] = sinf(i * 0.17f) * 0.03f;
     for (int i = 0; i < N * C; i++) X[i] = cosf(i * 0.13f);
@@ -74,5 +149,5 @@ int main(void) {
     q_scratch_free(e);
     tp_destroy(e->tp);
     free(e);
-    puts("Projection reuse and grouped dispatch: identical outputs, including rotation changes");
+    puts("Draft screening, snapshots, projection reuse and grouped dispatch: identical outputs, including rotation changes");
 }

@@ -678,23 +678,28 @@ static void dn_scan_task(void *ctx, int64_t b, int64_t e_, int tid) {
     asterism_engine *e = j->e;
     const size_t hs = (size_t)Q_DN_DK * Q_DN_DV;
     for (int64_t h = b; h < e_; h++) {
-        float *S = e->st.S + ((size_t)j->li * Q_DN_NV + h) * hs;
+        const size_t offset = ((size_t)j->li * Q_DN_NV + h) * hs;
+        float *S = e->st.S + offset;
         const int kh = (int)h / (Q_DN_NV / Q_DN_NK);
         for (int t = 0; t < j->n; t++) {
             const float *cv = j->cv + (size_t)t * Q_DN_CONV;
             const float *q = cv + kh * Q_DN_DK, *k = cv + Q_DN_KEY + kh * Q_DN_DK, *v = cv + 2 * Q_DN_KEY + h * Q_DN_DV;
             const __m256 dv = _mm256_set1_ps(expf(j->g[t * Q_DN_NV + h]));
             const float beta = j->beta[t * Q_DN_NV + h];
+            // After the first token, leave each verified state intact and write
+            // the next one directly into a spare buffer. Prefill stays in place.
+            float *target = t && e->snap_n ? e->snap[t - 1].S + offset : S;
             float kv[Q_DN_DV] = {0}, d[Q_DN_DV], o[Q_DN_DV] = {0};
             for (int r = 0; r < Q_DN_DK; r++) {
                 float *Sr = S + (size_t)r * Q_DN_DV;
                 const __m256 kr = _mm256_set1_ps(k[r]);
                 for (int c = 0; c < Q_DN_DV; c += 8) {
                     const __m256 sv = _mm256_mul_ps(_mm256_loadu_ps(Sr + c), dv);
-                    _mm256_storeu_ps(Sr + c, sv);
+                    _mm256_storeu_ps(target + (size_t)r * Q_DN_DV + c, sv);
                     _mm256_storeu_ps(kv + c, _mm256_fmadd_ps(sv, kr, _mm256_loadu_ps(kv + c)));
                 }
             }
+            S = target;
             for (int c = 0; c < Q_DN_DV; c++) d[c] = (v[c] - kv[c]) * beta;
             for (int r = 0; r < Q_DN_DK; r++) {
                 float *Sr = S + (size_t)r * Q_DN_DV;
@@ -706,8 +711,6 @@ static void dn_scan_task(void *ctx, int64_t b, int64_t e_, int tid) {
                 }
             }
             memcpy(j->o + (size_t)t * Q_DN_VAL + h * Q_DN_DV, o, sizeof(o));
-            if (t < e->snap_n)                  // speculative verify: this head's state after draft position t
-                memcpy(e->snap[t].S + ((size_t)j->li * Q_DN_NV + h) * hs, S, sizeof(float) * hs);
         }
     }
 }
@@ -1231,11 +1234,24 @@ static void moe_block(asterism_engine *e, const q_layer *L, int l, int n, const 
     diag_add(DG_SHARED, l, t0, (shared_gpu ? 0 : q_lin_bytes(&L->sh_gu)) + (look ? q_lin_bytes(&e->L[l + 1].router) : 0), 0);
     if (look) {
         const uint64_t tl = diag_tsc();
+        // Destination layer, bit k = predict router rank k+1. Keep ranks whose
+        // smoothed hit rate on absent experts reached 32% (20 prior samples
+        // per rank). Only speculative reads are filtered, never demand loads.
+        static const uint16_t ranks[Q_N_LAYER] = {
+            0x000, 0x001, 0x00f, 0x007, 0x01f, 0x01f, 0x07f, 0x1ff,
+            0x07f, 0x0df, 0x07f, 0x01f, 0x01f, 0x07f, 0x00f, 0x00b,
+            0x01f, 0x07f, 0x00b, 0x01f, 0x05f, 0x01f, 0x01f, 0x003,
+            0x03f, 0x0ff, 0x05f, 0x07f, 0x00f, 0x0ff, 0x02f, 0x003,
+            0x007, 0x0ff, 0x00f, 0x057, 0x00f, 0x02f, 0x01f, 0x001,
+            0x0bf, 0x00f, 0x00f, 0x01f, 0x007, 0x00f, 0x00b, 0x027,
+        };
+        const unsigned mask = e->snap_n && q_cpu_screen(e) ? ranks[l + 1] : (1u << Q_TOPK) - 1;
         for (int t = 0; t < n; t++) {
             const float *lg = lg2 + (size_t)t * Q_N_EXPERT;
             int32_t ps[Q_TOPK];
             topk_f32(lg, Q_N_EXPERT, Q_TOPK, ps);
             for (int k = 0; k < Q_TOPK; k++) {
+                if (!(mask & (1u << k))) continue;
                 if (e->gpu_experts && !e->cpu_decode_step && gpu_expert_cached(e->gpu_experts,(l+1)*Q_N_EXPERT+ps[k])) continue;
                 ec_prefetch(e->ec, l + 1, ps[k], 0.5f, EC_FULL);
             }
@@ -1446,7 +1462,20 @@ void q_state_reset(asterism_engine *e) {
     e->mtp_valid = 0;
 }
 
+// All heads finished. S buffers hold [after token, after draft 1, ...].
+// Put the last one in st and align the others with the convolution checkpoints.
+static void finish_snapshots(asterism_engine *e) {
+    float *p = e->st.S;
+    for (int i = 0; i < e->snap_n; i++) {
+        float *next = e->snap[i].S;
+        e->snap[i].S = p;
+        p = next;
+    }
+    e->st.S = p;
+}
+
 void q_forward(asterism_engine *e, const int32_t *tokens, int n, const int *logits_rows, int n_logits, float *out_logits) {
+    if (e->snap_n && (e->snap_n != n - 1 || e->snap_n > Q_SPEC_MAX)) asterism_die("invalid verify batch");
     if (n > Q_MAX_T) asterism_die("q_forward: %d tokens > %d", n, Q_MAX_T);
     if (e->n_past + n > e->ctx) asterism_die("q_forward: context full (%d + %d > %d)", e->n_past, n, e->ctx);
     const int p0 = e->n_past;
@@ -1492,6 +1521,7 @@ void q_forward(asterism_engine *e, const int32_t *tokens, int n, const int *logi
         hc_out(n, e->X, e->inj, e->y);
         if (dump) { fwrite(e->X, sizeof(float), (size_t)n * Q_HCW, dump); fflush(dump); }
     }
+    if (e->snap_n) finish_snapshots(e);
     e->n_past += n;
     memcpy(e->x_last, e->X + (size_t)(n - 1) * Q_HCW, sizeof(float) * Q_HCW);
     if (e->ec) ec_tick(e->ec, n);
@@ -1530,7 +1560,7 @@ static void head_rows_task(void *ctx, int64_t b, int64_t e_, int tid) {
 
 // Rescore nearby candidates; bounded retries and a rank fallback handle ties.
 #define HEAD_MARGIN 3.5f
-static void head_rescore(asterism_engine *e, const float *x, float *lg) {
+static void head_rescore(asterism_engine *e, const float *x, float *lg, q_draft_vocab *remember) {
     float mx = -INFINITY;
     for (int v = 0; v < Q_VOCAB; v++) mx = lg[v] > mx ? lg[v] : mx;
     int32_t *cand = asterism_malloc(sizeof(int32_t) * HEAD_MAX_CAND);
@@ -1587,6 +1617,7 @@ static void head_rescore(asterism_engine *e, const float *x, float *lg) {
     for (int k = 0; k < nc; k++) lg[cand[k]] = ex[k];
     e->head_rows++;
     e->head_cands += (uint64_t)nc;
+    if (remember) q_draft_remember(remember, cand, nc);
     free(ex);
     free(cand);
 }
@@ -1731,6 +1762,49 @@ static void head_project(asterism_engine *e, const lin *w, const float *x, int n
     lin_mm(e, w, x, w->cols, n, y, w->rows);
 }
 
+void q_draft_remember(q_draft_vocab *v, const int32_t *ids, int n) {
+    for (int i = 0; i < n; i++) {
+        const int id = ids[i];
+        if (id < Q_DRAFT_BASE || id >= Q_VOCAB) continue;  // skip image markers too
+        v->ring[v->next] = id;
+        v->next = (v->next + 1) % Q_DRAFT_RECENT;
+        if (v->count < Q_DRAFT_RECENT) v->count++;
+    }
+}
+
+typedef struct { asterism_engine *e; float *scores; } draft_job;
+
+static void draft_rows_task(void *ctx, int64_t b, int64_t end, int tid) {
+    draft_job *j = ctx;
+    for (int i = (int)b; i < end; i++) {
+        const int row = j->e->draft_vocab->unique[i];
+        asterism_matvec_rows(&j->e->head_screen.q, j->e->acts, j->scores, row, row + 1);
+    }
+}
+
+// One Q4L projection for the contiguous range. Reuse its quantized activation
+// for the sparse rows and keep the original token IDs throughout resampling.
+static int draft_screen(asterism_engine *e, const float *x, float *scores) {
+    lin base = e->head_screen;
+    base.rows = base.q.rows = Q_DRAFT_BASE;
+    lin_mm(e, &base, x, base.cols, 1, scores, Q_VOCAB);
+    for (int i = Q_DRAFT_BASE; i < Q_VOCAB; i++) scores[i] = -INFINITY;
+
+    q_draft_vocab *v = e->draft_vocab;
+    int n = 0;
+    for (int i = 0; i < v->count; i++) {
+        const int id = v->ring[i];
+        if (!v->seen[id]) {
+            v->seen[id] = true;
+            v->unique[n++] = id;
+        }
+    }
+    draft_job j = {e, scores};
+    if (n) tp_for(e->tp, n, 16, draft_rows_task, &j);
+    for (int i = 0; i < n; i++) v->seen[v->unique[i]] = false;
+    return Q_DRAFT_BASE + n;
+}
+
 // final mixer (no other norm) of residual rows X, then the LM head on the requested rows
 void q_head(asterism_engine *e, const hcw *mixer, const float *X, int n, const int *logits_rows, int n_logits, float *out_logits) {
     uint64_t t0 = diag_tsc();
@@ -1742,11 +1816,16 @@ void q_head(asterism_engine *e, const hcw *mixer, const float *X, int n, const i
         diag_add(DG_LM_HEAD, -1, t0, q_lin_bytes(&e->head), 2ull * n_logits * Q_VOCAB * Q_H);
         return;
     }
-    head_project(e, &e->head_screen, rows, n_logits, out_logits);
+    const bool draft = mixer == &e->mtp.mixer;
+    int screened = Q_VOCAB;
+    if (draft && e->draft_vocab && n_logits == 1) screened = draft_screen(e, rows, out_logits);
+    else head_project(e, &e->head_screen, rows, n_logits, out_logits);
     const uint64_t c0 = e->head_cands;
-    for (int i = 0; i < n_logits; i++) head_rescore(e, rows + (size_t)i * Q_H, out_logits + (size_t)i * Q_VOCAB);
-    diag_add(DG_LM_HEAD, -1, t0, q_lin_bytes(&e->head_screen) + (e->head_cands - c0) * (uint64_t)asterism_mat_bytes(e->head.type, 1, Q_H),
-             2ull * n_logits * Q_VOCAB * Q_H);
+    for (int i = 0; i < n_logits; i++)
+        head_rescore(e, rows + (size_t)i * Q_H, out_logits + (size_t)i * Q_VOCAB, draft ? NULL : e->draft_vocab);
+    diag_add(DG_LM_HEAD, -1, t0, asterism_mat_bytes(e->head_screen.type, screened, Q_H) +
+             (e->head_cands - c0) * (uint64_t)asterism_mat_bytes(e->head.type, 1, Q_H),
+             2ull * n_logits * screened * Q_H);
 }
 
 /* ------------------------------------------------------------------ */

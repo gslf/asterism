@@ -57,7 +57,7 @@ static void usage(void) {
             "                          for serve, the default of API requests that set none\n"
             "      --temp T            sampling temperature for run (default 1.0, the model's own)\n"
             "      --no-spec           disable MTP speculative decoding\n"
-            "      --spec-k N          tokens drafted per step by the MTP layer (1-3, default 1)\n"
+            "      --spec-k N          fix drafts per step (1-3, default automatic)\n"
             "      --exact-head        full exact LM head in RAM instead of screen + exact candidates (validation)\n"
             "      --lookahead N       decode: prefetch the experts the next layer's router predicts (1 on, 0 off)\n"
             "      --sqpoll CPU        io_uring submission thread on CPU (default: a low-power core; -1 off)\n"
@@ -123,7 +123,13 @@ static void parse_common(int argc, char **argv, cli *c) {
         case 1013: c->temp = (float)atof(optarg); break;
         case 1015: c->eo.cache_decay = (float)atof(optarg); break;
         case 1018: c->eo.sqpoll_cpu = atoi(optarg); break;
-        case 1021: c->eo.spec_k = atoi(optarg); break;
+        case 1021:
+            if (optarg[0] < '1' || optarg[0] > '3' || optarg[1]) {
+                fprintf(stderr, "--spec-k expects 1, 2 or 3\n");
+                exit(1);
+            }
+            c->eo.spec_k = optarg[0] - '0';
+            break;
         case 1022: c->eo.exact_head = true; break;
         case 1023: c->eo.lookahead = atoi(optarg); break;
         case 1024: c->eo.ram_reserve_gb = atof(optarg); break;

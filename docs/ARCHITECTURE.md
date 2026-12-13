@@ -51,7 +51,7 @@ The model is larger than the RAM, so each kind of data lives where its use pays 
    4. *Hyper-connection out:* the block's output is added to each stream with its own weight.
    5. *MoE block:* the router picks 10 of 512 experts. Experts already in RAM run first, the others as they arrive from the SSD. The shared expert is always used.
 3. **Head.** The 4 streams are folded into one, the LM head gives the scores and a token is sampled.
-4. **Draft.** The MTP layer drafts the next token; the next step checks it.
+4. **Draft.** The MTP layer proposes one or more tokens for the main model to check together.
 
 ## One prefill chunk
 
@@ -68,7 +68,7 @@ The attention caches hold one entry per position, so going back means dropping e
 - **prefix snapshots:** at the end of a long system block, for later requests with the same instructions and tools ([API.md](API.md#prefix-reuse));
 - **states on disk:** so a restart or a second conversation does not read a prompt again ([API.md](API.md#states-on-disk));
 - **reading ahead:** while idle after a reply, the engine reads that reply as the client will send it back ([API.md](API.md#reading-ahead-while-idle));
-- **speculative snapshots:** during a check of drafts, so a rejected draft costs a copy.
+- **speculative snapshots:** each verified position keeps its own DeltaNet buffer. A rejection swaps the recurrent buffers back to the last accepted position.
 
 ## Pictures
 

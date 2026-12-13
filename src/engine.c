@@ -34,7 +34,7 @@ void asterism_opts_default(asterism_opts *o) {
     o->cache_decay = 0.01f;
     o->sqpoll_cpu = -2;       // auto: a low-power E-core
     o->spec = true;
-    o->spec_k = 1;
+    o->spec_k = 0;           // automatic for greedy CPU decoding
     o->lookahead = 1;
     o->prefix_cache = 2;      // agent harnesses: one opening for tool calls, one spare
     o->read_ahead = true;
@@ -1193,6 +1193,20 @@ static bool is_stop(const gen_opts *g, int tok) {
 
 static bool use_mtp(const asterism_engine *e) { return e->mtp.present && e->opt.spec; }
 
+static int fixed_drafts(const asterism_engine *e) {
+    if (!use_mtp(e)) return 0;
+    return e->opt.spec_k < 1 ? 1 : e->opt.spec_k > Q_SPEC_MAX ? Q_SPEC_MAX : e->opt.spec_k;
+}
+
+// Greedy sampler_dist has already applied penalties and selected the best ID.
+static float draft_margin(float *scores, int best) {
+    const float top = scores[best];
+    scores[best] = -INFINITY;
+    const float next = scores[argmax_f32(scores, Q_VOCAB)];
+    scores[best] = top;
+    return top - next;
+}
+
 // After a main forward of positions [p0, p0 + n) (rows in e->X): fill the MTP slots [p0 - 1, p0 + n - 1), whose
 // next tokens are now known. x_prev is the final residual of position p0 - 1. The MTP cache stays one slot
 // behind the main one: the last slot waits for the next token.
@@ -1312,7 +1326,6 @@ int engine_generate(asterism_engine *e, const int32_t *prompt, int n_prompt, con
     e->pf_from = e->n_past;
     e->pf_total = n_prompt - e->n_past;
     diag_set_phase(PH_PREFILL);
-    const int K = g->spec && use_mtp(e) ? (e->opt.spec_k < 1 ? 1 : e->opt.spec_k > Q_SPEC_MAX ? Q_SPEC_MAX : e->opt.spec_k) : 0;
     float *logits = asterism_malloc(sizeof(float) * (size_t)(Q_SPEC_MAX + 1) * Q_VOCAB);
     float *qlog = asterism_malloc(sizeof(float) * (size_t)Q_SPEC_MAX * Q_VOCAB);
     float *pd = asterism_calloc(Q_VOCAB, sizeof(float)), *qd = asterism_calloc((size_t)Q_SPEC_MAX * Q_VOCAB, sizeof(float));
@@ -1353,6 +1366,13 @@ int engine_generate(asterism_engine *e, const int32_t *prompt, int n_prompt, con
         free(qd);
         e->state = "idle";
         return 0;
+    }
+    // Keep the original draft distribution and RNG schedule for sampling, GPU and explicit depths.
+    const bool adaptive = g->spec && use_mtp(e) && !e->opt.spec_k && g->sp.temperature <= 0 && q_cpu_screen(e);
+    const int K = adaptive ? 2 : g->spec ? fixed_drafts(e) : 0;
+    if (adaptive) {
+        e->draft_vocab = asterism_calloc(1, sizeof(*e->draft_vocab));
+        q_draft_remember(e->draft_vocab, prompt, n_prompt);
     }
     int rows[Q_SPEC_MAX + 1] = {0, 1, 2, 3};
     forward_tracked(e, prompt + n_prompt - 1, 1, rows, 1, logits);
@@ -1413,6 +1433,7 @@ int engine_generate(asterism_engine *e, const int32_t *prompt, int n_prompt, con
                 int d = ix[c - 1];
                 for (int j = 0; j < c; j++) { acc += pr[j]; if (r < acc) { d = ix[j]; break; } }
                 vt[i + 1] = d;
+                if (adaptive && i == 0 && k > 1 && draft_margin(qlog, d) < 1.8f) k = 1;
             }
         } else {
             if (use_mtp(e) && e->mtp_valid >= 0) {
@@ -1469,7 +1490,7 @@ int engine_generate(asterism_engine *e, const int32_t *prompt, int n_prompt, con
             if (res->gen_tokens >= g->max_tokens) { res->finish_reason = "length"; keep_i = i; stop = true; break; }
         }
         if (keep_i < k) {                       // rewind the recurrent state to just after vt[keep_i]
-            rec_copy(&e->st, &e->snap[keep_i]);
+            q_rewind_rec(&e->st, &e->snap[keep_i]);
             e->n_past = P + keep_i + 1;
             memcpy(e->x_last, e->X + (size_t)keep_i * Q_HCW, sizeof(float) * Q_HCW);
         }
@@ -1487,6 +1508,8 @@ int engine_generate(asterism_engine *e, const int32_t *prompt, int n_prompt, con
     res->t_decode = asterism_now() - td;
     g_diag.decode_tps_last = res->t_decode > 0 ? res->gen_tokens / res->t_decode : 0;
     diag_set_phase(PH_DECODE);
+    free(e->draft_vocab);
+    e->draft_vocab = NULL;
     sampler_free(&smp);
     free(logits);
     free(qlog);
@@ -1542,7 +1565,7 @@ float *engine_eval_snapshots(asterism_engine *e, const int32_t *tokens, int n, i
         e->snap_n = 0;
         const int keep = two ? 1 : 0;
         for (int i = 0; i <= keep; i++) memcpy(out + (size_t)(p - from + i) * Q_VOCAB, lg + (size_t)i * Q_VOCAB, sizeof(float) * Q_VOCAB);
-        rec_copy(&e->st, &e->snap[keep]);
+        q_rewind_rec(&e->st, &e->snap[keep]);
         e->n_past = p + keep + 1;
         memcpy(e->x_last, e->X + (size_t)keep * Q_HCW, sizeof(float) * Q_HCW);
         p += keep + 1;
@@ -1607,7 +1630,7 @@ void engine_diag_json(asterism_engine *e, jw *w) {
     jw_kint(w, "cuda_expert_routes", e->gpu_routes);
     jw_kint(w, "cpu_expert_routes", e->cpu_routes);
     jw_kint(w, "cuda_projections", (e->gpu_head != NULL) + (e->gpu_candidates != NULL));
-    const int drafts = e->opt.spec && e->mtp.present ? (e->opt.spec_k < 1 ? 1 : e->opt.spec_k > Q_SPEC_MAX ? Q_SPEC_MAX : e->opt.spec_k) : 0;
+    const int drafts = fixed_drafts(e);
     const char *placement = !e->gpu_head && !e->gpu_experts ? "cpu" : !e->placement[drafts].decided
         ? "calibrating" : e->placement[drafts].prefer_cpu ? "cpu" : "hybrid";
     jw_kstr(w, "decode_backend", placement);

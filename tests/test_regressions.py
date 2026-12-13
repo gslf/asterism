@@ -61,10 +61,12 @@ int main(void) {
     e->head_fd = open("/dev/zero", O_RDONLY);
     if (e->head_fd < 0) return 2;
     for (int i = 1; i < Q_VOCAB; i++) l[i] = -2;
-    head_rescore(e, x, l);
+    head_rescore(e, x, l, NULL);
     for (int i = 0; i < Q_VOCAB; i++) l[i] = 0;
     l[Q_VOCAB - 1] = 0.001f;
-    head_rescore(e, x, l);
+    static q_draft_vocab recent;
+    head_rescore(e, x, l, &recent);
+    assert(recent.count == 1 && recent.ring[0] == Q_VOCAB - 1);
     assert(l[Q_VOCAB - 1] == 0);
     assert(e->head_cands <= 2 * HEAD_MAX_CAND);
     puts("returned");

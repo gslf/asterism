@@ -73,6 +73,17 @@ typedef struct {
 
 #define Q_SPEC_MAX 3         // draft tokens per speculative step
 
+// Only the auxiliary projection can skip rows. Keep the high IDs from the prompt
+// and recent main-head candidates in a request-local ring, including duplicates.
+enum { Q_DRAFT_BASE = 65536, Q_DRAFT_RECENT = 4096 };
+typedef struct {
+    int next, count;
+    int32_t ring[Q_DRAFT_RECENT], unique[Q_DRAFT_RECENT];
+    bool seen[Q_VOCAB];
+} q_draft_vocab;
+
+void q_draft_remember(q_draft_vocab *v, const int32_t *ids, int n);
+
 // Recurrent and attention state of one sequence.
 typedef struct {
     float *S;                // [Q_N_DN][Q_DN_NV][DK][DV] DeltaNet states
@@ -202,6 +213,7 @@ struct asterism_engine {
     float *cm_x;             // the final residual of position cm_pos - 1
     q_state snap[Q_SPEC_MAX];  // recurrent state after token t of a verify batch, for t < snap_n
     int snap_n;
+    q_draft_vocab *draft_vocab; // non-NULL only during adaptive greedy decoding
     float *x_last;           // final residual (after layer 47) of position n_past - 1, 4H
     int mtp_valid;           // MTP cache slots [0, mtp_valid) are filled
     q_psnap psnap[Q_PSNAP_MAX];  // saved openings (opt.prefix_cache slots used)
@@ -262,6 +274,21 @@ struct asterism_engine {
     char model_name[64];
     const char *chat_template;
 };
+
+static inline bool q_cpu_screen(const asterism_engine *e) {
+    return e->two_stage && e->head_screen.type == ASTERISM_T_Q4L && e->n_layer == Q_N_LAYER &&
+           !e->gpu_head && !e->gpu_candidates && !e->gpu_experts && !e->imx_path;
+}
+
+// Rewind only the recurrent components. KV and index caches stay in place.
+static inline void q_rewind_rec(q_state *live, q_state *saved) {
+    float *p = live->S;
+    live->S = saved->S; saved->S = p;
+    p = live->conv;
+    live->conv = saved->conv; saved->conv = p;
+    p = live->ple_conv;
+    live->ple_conv = saved->ple_conv; saved->ple_conv = p;
+}
 
 void q_forward(asterism_engine *e, const int32_t *tokens, int n, const int *logits_rows, int n_logits, float *out_logits);
 void q_scratch_alloc(asterism_engine *e);

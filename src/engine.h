@@ -20,7 +20,7 @@ typedef struct {
     float cache_decay;          // LRFU decay per token (half-life 1/decay tokens)
     bool mlock;
     bool spec;                  // MTP speculative decoding (when the model has the MTP layer)
-    int spec_k;                 // draft tokens per step (1..3)
+    int spec_k;                 // 0 = automatic, 1..3 = fixed draft count
     bool exact_head;            // ignore the screening head: full exact LM head in RAM (validation)
     int lookahead;              // decode: prefetch the experts the next layer's router predicts (0 = off)
     int prefix_cache;           // saved prompt openings (system block with the tools) reused across requests (0 = off)

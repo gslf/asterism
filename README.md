@@ -128,7 +128,7 @@ The engine sizes its expert cache automatically and leaves max(10 GB, 30% of RAM
 - **OpenAI-compatible API**: chat (reasoning, tools, streaming), completions. [docs/API.md](docs/API.md)
 - **Precision and speed.** [Weight formats and calibration](docs/QUANTIZATION.md).
 - **SSD expert streaming.** One 4 KiB-aligned blob per expert, Linux `io_uring` + `O_DIRECT` or Windows I/O completion ports, an LRFU cache, router lookahead prefetch, and missing experts computed in arrival order. [docs/STREAMING.md](docs/STREAMING.md)
-- **MTP speculative decoding** with exact speculative sampling. The 113 MB recurrent state is snapshotted during verification, so a rejected draft costs a copy. [docs/SPECULATIVE.md](docs/SPECULATIVE.md)
+- **MTP speculative decoding** with exact speculative sampling. Greedy CPU decoding with a Q4L screening head adapts the draft length. Rejection swaps buffers to restore the 113 MB recurrent state. [docs/SPECULATIVE.md](docs/SPECULATIVE.md)
 
 
 

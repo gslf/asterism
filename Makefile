@@ -98,8 +98,12 @@ tests/test_kernels_avx2: tests/test_kernels.c src/quant.c src/quant_vnni.c src/u
 tests/test_threadpool: tests/test_threadpool.c src/threadpool.c
 	$(CC) $(CFLAGS) -o $@ $^ -lpthread
 
-tests/test_forward: tests/test_forward.c src/gpu.c src/model_fwd.c src/quant.c src/quant_vnni.c src/threadpool.c src/util.c
+tests/test_forward: tests/test_forward.c $(HDR) src/gpu.c src/model_fwd.c src/quant.c src/quant_vnni.c src/threadpool.c src/util.c
 	$(CC) $(CFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ tests/test_forward.c src/gpu.c src/quant.c src/quant_vnni.c src/threadpool.c src/util.c -lm -lpthread -ldl
+
+# Optional real-model checks (see tests/test_spec.c).
+build/test_spec: tests/test_spec.c $(addprefix build/,engine.o model_fwd.o chat.o json.o gguf.o gpu.o quant.o quant_vnni.o tokenizer.o sampler.o threadpool.o expert_cache.o diag.o util.o vision.o)
+	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS)
 
 # the vision encoder on one picture, for tests/ref_vision.py (needs the converted vision weights)
 tests/test_vision: tests/test_vision.c src/vision.c src/gguf.c src/gpu.c src/model_fwd.c src/quant.c src/quant_vnni.c src/threadpool.c src/util.c $(HDR)
