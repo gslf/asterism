@@ -225,17 +225,29 @@ jobs:
       ASTERISM_NO_MODEL: 1
     steps:
       - uses: actions/checkout@v7
+      # A manual build does not publish. Both installers fetch the latest
+      # published release, which can still be older than the checkout.
+      - name: Identify the release the installers should fetch
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          fi
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "EXPECTED_VERSION=${tag#v}" >> "$GITHUB_ENV"
       - name: Install on Linux
         if: runner.os == 'Linux'
         run: |
-          v=$(sed -n 's/^#define ASTERISM_VERSION "\(.*\)"$/\1/p' src/util.h)
           sh install.sh
-          ~/asterism/asterism 2>&1 | grep -q "asterism $v "
+          ~/asterism/asterism 2>&1 | grep -Fq "asterism $EXPECTED_VERSION "
       - name: Install on Windows
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $v = (Select-String -Path src\util.h -Pattern '^#define ASTERISM_VERSION "(.*)"$').Matches[0].Groups[1].Value
+          $v = $env:EXPECTED_VERSION
           Get-Content install.ps1 -Raw | Invoke-Expression
           $out = & "$HOME\asterism\asterism.exe" 2>&1 | Out-String
           if ($out -notmatch "asterism $([regex]::Escape($v)) ") { throw "wrong version: $out" }
