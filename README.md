@@ -1,6 +1,6 @@
 # ⁂ asterism
 
-**A single-model inference engine in C for Qwen3.8-Flash-Next (125B parameters, 6B active), with SSD expert streaming on Linux and native Windows.** On NVIDIA systems it can split work across the CPU and GPU, keeping frequently used experts and dense projections in VRAM.
+**Inference engine & harness in C for Qwen3.8-Flash-Next (125B parameters, 6B active), with SSD expert streaming.** On NVIDIA systems it can split work across the CPU and GPU, keeping frequently used experts and dense projections in VRAM.
 
 Qwen3.8-Flash-Next is a hybrid model:
 - 48 layers: 36 Gated DeltaNet (linear attention with a recurrent state) and 12 sparse QSA attention layers;
@@ -9,7 +9,7 @@ Qwen3.8-Flash-Next is a hybrid model:
 - a 51 GB hashed n-gram embedding;
 - an MTP layer for speculative decoding.
 
-On the reference laptop (Core Ultra 7 265U, 62 GB of RAM) it decodes 9.8 tokens/s, 12.0 with MTP speculative decoding (`asterism bench --tokens 160`, warm expert cache, greedy).
+On the reference machine (Core Ultra 7 265U, 62 GB of RAM) it decodes 9.8 tokens/s, 12.0 with MTP speculative decoding (`asterism bench --tokens 160`, warm expert cache, greedy).
 
 
 ## Install
@@ -115,7 +115,7 @@ curl http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/jso
 
 ### Memory
 
-The engine sizes its expert cache automatically and leaves max(10 GB, 30% of RAM) to the rest of the system. If the minimum cache does not fit, startup stops with a clear error. On the 62 GB reference laptop that gives the cache about 35 GiB (57% of the experts) and the whole engine about 42 GB.
+The engine sizes its expert cache automatically and leaves max(10 GB, 30% of RAM) to the rest of the system. If the minimum cache does not fit, startup stops with a clear error. On the 62 GB reference machine that gives the cache about 35 GiB (57% of the experts) and the whole engine about 42 GB.
 
 - **`Killed` at start-up, or a sluggish desktop**, means the system ran short of memory: close other large programs, or give the engine less with `--cache 30G` or a larger `--ram-reserve`.
 - **On a machine doing nothing else**, `--ram-reserve 8` leaves more room to the cache, which is faster.
@@ -123,13 +123,9 @@ The engine sizes its expert cache automatically and leaves max(10 GB, 30% of RAM
 
 
 ## References
-
-- **Recent improvements.** [Speed and reliability](docs/ANALISI-2026-10-25.md). Decoding is 9-12% faster since the kernels prefetch the next rows and the matrices that share an input run as one dispatch ([QUANTIZATION.md](docs/QUANTIZATION.md#why-decoding-is-cheap), [ARCHITECTURE.md](docs/ARCHITECTURE.md#threading)).
-
 - **Architecture overview.** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 - **Diagnostics.** [docs/DIAGNOSTICS.md](docs/DIAGNOSTICS.md)
 - **OpenAI-compatible API**: chat (reasoning, tools, streaming), completions. [docs/API.md](docs/API.md)
-- **The model.** [How it works](docs/MODEL.md). Quantized weights and the fast output screen are approximations; validation compares their predictions with the reference model.
 - **Precision and speed.** [Weight formats and calibration](docs/QUANTIZATION.md).
 - **SSD expert streaming.** One 4 KiB-aligned blob per expert, Linux `io_uring` + `O_DIRECT` or Windows I/O completion ports, an LRFU cache, router lookahead prefetch, and missing experts computed in arrival order. [docs/STREAMING.md](docs/STREAMING.md)
 - **MTP speculative decoding** with exact speculative sampling. The 113 MB recurrent state is snapshotted during verification, so a rejected draft costs a copy. [docs/SPECULATIVE.md](docs/SPECULATIVE.md)
