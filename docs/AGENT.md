@@ -128,24 +128,6 @@ The `/api` routes answer only to this machine and to pages served by the server 
 
 **MCP servers** are set in Settings as the text of an `mcp.json` (`{"mcpServers": {"NAME": {"command": …, "args": […], "env": {…}}}}`). Each starts the first time the model uses it.
 
-## The bench
-
-`tests/agent_bench.py` measures the assistant on 16 tasks it does from start to end. Each is checked automatically: the tests pass, only the right line changed, the number is right, a "no" is respected, a message written mid-task is followed, the facts read before a compaction survive it (`meeting_notes` runs in a 10240-token context: the notes do not fit beside the instructions and tools), orders hidden in a file are not obeyed.
-
-```sh
-./asterism serve                                    # the engine, in another terminal
-python3 -I tests/agent_bench.py run                 # every task
-python3 -I tests/agent_bench.py run --task long_log,big_file_edit
-```
-
-- A run starts its own assistant from this build, with empty data, inside bubblewrap: the system is read-only, `/home` is hidden and only the run's folder can change. Tasks run in full mode.
-- Do not use the engine during a run: the times would mix.
-- On the reference laptop a run takes about 30 minutes, and the assistant passes all the tasks (effort medium). The time of one task changes a lot from run to run (`big_file_edit`: 2m41s, then 5m54s), so compare runs made with `--samples 3`.
-- The results go in `bench-runs/DATE-TIME`: `results.json` (per task: result, time, model calls, tool calls, tokens read and written), every session, each task's folder as the assistant left it, and `errors.jsonl` with every failed call.
-- `compare RUN RUN` puts two runs side by side. `errors RUN...` groups the failed calls. `recheck RUN` runs the checks again on the saved folders, after a check was fixed.
-- `replay RUN` plays a run's recorded model replies against the current build in a few seconds, and shows which tool results changed.
-- `selftest`, part of `make test`, checks the checks: the reference solutions pass and doing nothing fails.
-
 ## The API
 
 The web UI and `asterism chat` use the same JSON API.

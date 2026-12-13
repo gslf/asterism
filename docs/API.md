@@ -31,9 +31,9 @@ The model's output is parsed into OpenAI fields:
 - the rest becomes `content`;
 - `<tool_call><function=NAME><parameter=K>V</parameter>…</function></tool_call>` blocks become `tool_calls`. Each parameter is converted to the JSON type its schema declares.
 
-The prompt is rendered by a C port of the official `chat_template.jinja`. It is byte-identical to the Jinja reference on the test suite in `tests/chat_parity.py`. Earlier assistant turns keep their reasoning, as the template does by default.
+The prompt is built by a C version of the model's chat template, so the engine needs no other runtime. Earlier assistant turns keep their reasoning.
 
-Every response, streamed or not, ends with a `timings` object (an ⁂ asterism extension, llama.cpp style):
+Every response, streamed or not, ends with a `timings` object (an ⁂ asterism extension):
 
 ```json
 "timings": {"prompt_n": 1203, "prompt_cached": 1180, "prompt_per_second": 41.2,
@@ -43,23 +43,24 @@ Every response, streamed or not, ends with a `timings` object (an ⁂ asterism e
 
 ### Prefix reuse
 
-The engine keeps the state of the previous request. Chat clients resend the whole history, so the new request usually extends the old one; then only the new tokens are processed.
+Reading a prompt is the slow part of a request, and chat clients resend the whole conversation every time. The engine keeps the state of the previous request, so when the new one extends it only the new tokens are read. `timings.prompt_cached` shows how many prompt tokens were reused.
 
-The attention caches are positional and are simply truncated. The recurrent DeltaNet state cannot be rewound token by token. It is therefore checkpointed before the last prompt token of every request, and a request that diverges after that point restarts from the checkpoint. It is also checkpointed at the start of the last message: a client that rewrites a trailing status message every round, while the rest only grows, restarts there.
+The model's memory cannot go back token by token, so the engine keeps copies of it at the points where conversations usually change:
+- **before the last prompt token** of every request;
+- **at the start of the last message**, for a client that rewrites a status message at the end every round;
+- **at the end of the system block**, when it is 512 tokens or more. Agent harnesses send the same instructions and tools every time with a different rest. `--prefix-cache N` keeps the last N such openings (default 2, 0 off; up to 12288 tokens each, about 35 KB per token plus 113 MB).
 
-Agent harnesses send the same opening every time (instructions and tools in the system block) with a different rest, and often requests of another shape in between. So the state at the end of the system block is also saved when that block is 512 tokens or more: a later request with the same block starts after it. `--prefix-cache N` keeps the last N such openings (default 2, 0 off; up to 12288 tokens each, about 35 KB per token plus 113 MB). `timings.prompt_cached` shows how many prompt tokens were reused.
+A request that differs anywhere else is read from the start.
 
-Any other divergence recomputes the prompt.
-
-`developer` messages are system instructions: the first message is rendered as the system block, a later one as a system block where it stands (the official template accepts only a leading `system`).
+`developer` messages are system instructions.
 
 ### States on disk
 
-Reading a prompt is the slow part of a request, and what is kept in RAM is lost at a restart or when another conversation takes the engine. So states are also saved as files (`--state-dir`, default `~/.cache/asterism/state`; `off` disables):
+What is kept in RAM is lost at a restart or when another conversation takes the engine. So states are also saved as files (`--state-dir`, default `~/.cache/asterism/state`; `off` disables):
 - every opening saved by the prefix cache;
 - the conversation in progress, at the start of its last message, when a request for another conversation arrives and when the server stops.
 
-A request that cannot continue from RAM takes the longest saved state that is a prefix of its prompt. A harness that sends a growing conversation with a short changing message at the end resumes exactly where it stopped, after a restart too. A state takes 113 MB plus about 35 KB per token. `--state-space GB` (default 16) bounds the total; the least recently used files are deleted. Files belong to one model file and are checked token by token when loaded. `tests/state_disk.py` checks that the texts do not change.
+A request that cannot continue from RAM takes the longest saved state that is a prefix of its prompt. A harness that sends a growing conversation with a short changing message at the end resumes exactly where it stopped, after a restart too. A state takes 113 MB plus about 35 KB per token. `--state-space GB` (default 16) bounds the total; the least recently used files are deleted. A state is used only with the model file that made it.
 
 ### Reading ahead while idle
 
@@ -76,7 +77,7 @@ With the vision file beside the model (`asterism convert --vision`, see the [REA
 
 - PNG and JPEG only, and only as `data:` URLs: the engine fetches nothing.
 - A picture is scaled to at most 1024×640 pixels (keeping its shape) and costs one token per 32×32 pixels, up to 640.
-- Reading one takes about 10 s on the reference laptop: 7 s for the encoder, the rest for its tokens. The same picture in a later request is not read again.
+- Reading one takes about 10 seconds. The same picture in a later request is not read again.
 - Without the vision file, a request with a picture fails with a 400.
 
 ## `POST /v1/messages`

@@ -25,7 +25,7 @@
 
 #define FETCH_REPO "https://huggingface.co/gioeleslfierro/qwen3.8-flash-next-asterism/resolve/main/"
 
-// the published files (docs/MODEL.md): the sizes tell a whole file from a cut one
+// the published files: the sizes tell a whole file from a cut one
 static const struct { const char *name; int64_t bytes; bool needed; } FILES[] = {
     {"qwen3.8-flash-next-vision.asterism.gguf", 904753152ll, false},   // pictures; the engine runs without it
     {FETCH_MODEL_NAME, 123643334656ll, true},

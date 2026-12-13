@@ -62,12 +62,12 @@ The engine sizes its expert cache automatically and leaves max(10 GB, 30% of RAM
 
 ## References
 
-- **Recent improvements.** [Speed and reliability](docs/ANALISI-2026-10-25.md). Decoding is 9-12% faster since the kernels prefetch the next rows and the matrices that share an input run as one dispatch ([QUANTIZATION.md](docs/QUANTIZATION.md#why-decoding-is-cheap), [ARCHITECTURE.md](docs/ARCHITECTURE.md#threading)).
+- **Recent improvements.** Decoding is 9-12% faster since the kernels prefetch the next rows and the matrices that share an input run as one dispatch ([QUANTIZATION.md](docs/QUANTIZATION.md#why-decoding-is-cheap), [ARCHITECTURE.md](docs/ARCHITECTURE.md#threading)).
 
 - **Architecture overview.** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 - **Diagnostics.** [docs/DIAGNOSTICS.md](docs/DIAGNOSTICS.md)
 - **OpenAI-compatible API**: chat (reasoning, tools, streaming), completions. [docs/API.md](docs/API.md)
-- **The model.** [How it works](docs/MODEL.md). Quantized weights and the fast output screen are approximations; validation compares their predictions with the reference model.
+- **The model.** Quantized weights and the fast output screen are approximations; validation compares their predictions with the reference model.
 - **Precision and speed.** [Weight formats and calibration](docs/QUANTIZATION.md).
 - **SSD expert streaming.** One 4 KiB-aligned blob per expert, `io_uring` + `O_DIRECT`, an LRFU cache, router lookahead prefetch, and missing experts computed in arrival order. [docs/STREAMING.md](docs/STREAMING.md)
 - **MTP speculative decoding** with exact speculative sampling. The 113 MB recurrent state is snapshotted during verification, so a rejected draft costs a copy. [docs/SPECULATIVE.md](docs/SPECULATIVE.md)
@@ -205,7 +205,7 @@ Weights are stored in groups of 64. In the quantized formats, each group shares 
 
 **Learned levels.** A 4-bit weight can take 16 values. Instead of spacing them evenly, the converter chooses them for each tensor, to fit how its weights are actually distributed: more levels where weights are frequent, fewer at the extremes.
 
-**Importance.** Not all inputs matter equally. The engine can run the model on a sample text and record how strongly each input is used; the converter then spends more precision where it matters (an *importance matrix*). This adds no work during generation. An experimental 8-bit scale refinement was removed after it worsened answers: see the [comparison](ANALISI-2026-10-25.md).
+**Importance.** Not all inputs matter equally. The engine can run the model on a sample text and record how strongly each input is used; the converter then spends more precision where it matters (an *importance matrix*). This adds no work during generation.
 
 ## Why decoding is cheap
 

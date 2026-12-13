@@ -3,7 +3,7 @@
 
 Three requests on /v1/completions (greedy, seeded), reading `timings` and the cache counters of /v1/diag:
   warm    short prompt, 64 tokens       decode speed with the warm-start hot set
-  long    fresh 3892-token prompt       prefill speed, then decode speed right after it
+  long    fresh 3.9k-token prompt       prefill speed, then decode speed right after it
   append  the same prompt + ~40 tokens  prefill of a short append (resumes at the checkpoint)
   rewarm  the first request again       is the decode hot set still there? (compare SSD GB and tok/s with warm)
 The generated texts are saved, so two runs can be compared for identity (--compare A.json B.json).

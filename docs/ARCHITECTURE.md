@@ -2,94 +2,85 @@
 
 [README](../README.md)
 
-⁂ asterism is a single-model engine. The model's shapes are compile-time constants (`src/model.h`), checked against the GGUF at load. Kernels, memory layout and scheduling are written for this model and for CPUs. The model itself is described in [MODEL.md](MODEL.md).
+⁂ asterism runs one model only. The model's shapes are constants in the code (`src/model.h`), checked against the model file at load. This lets the kernels, the memory layout and the scheduling be written for exactly this model, with nothing generic in between.
 
 ## Source map
 
 | File | Role |
 |---|---|
-| `main.c` | CLI: `serve`, `run`, `bench`, `download`, `convert`, `info`, `dump` |
-| `fetch.c` | downloads the converted model from Hugging Face with `curl`: resumable, checked by size |
-| `convert.c`, `safetensors.c` | official FP8 checkpoint → ⁂ asterism GGUF; streams while the download is still running (reads the `hfget` journal) |
-| `quant.c`, `quant_vnni.c` | LUT quants, Hadamard rotation, quantizer; matvec, batched, int8 GEMM and F16 GEMM kernels ([QUANTIZATION.md](QUANTIZATION.md)). A build without VNNI holds the int8 kernels twice and uses the AVX-VNNI ones when the CPU has it |
-| `model_fwd.c` | forward pass: hyper-connections, n-gram embedding, Gated DeltaNet, QSA attention, MoE, MTP layer, two-stage head |
-| `vision.c` | pictures: PNG/JPEG decoding, resizing, the vision encoder (27 ViT blocks, F16) and its merger; picture tokens and their embeddings ([below](#pictures)) |
-| `expert_cache.c` | io_uring + O_DIRECT expert cache with LRFU eviction ([STREAMING.md](STREAMING.md)) |
-| `engine.c` | loading, memory budget, sequence state and checkpoints, generation and speculative loops ([SPECULATIVE.md](SPECULATIVE.md)) |
-| `threadpool.c` | hybrid-CPU thread pool |
-| `diag.c` | stage / phase / roofline counters, Perfetto traces, Prometheus ([DIAGNOSTICS.md](DIAGNOSTICS.md)) |
-| `tokenizer.c` | NFC + Qwen pre-tokenizer split + byte-level BPE |
-| `chat.c` | C port of the chat template; reasoning / content / tool-call stream parser |
-| `server.c`, `http.c` | OpenAI-compatible and Anthropic-style APIs, SSE, web UI ([API.md](API.md)) |
+| `main.c` | the commands: `serve`, `run`, `bench`, `download`, `convert`, `info`, `dump` |
+| `fetch.c` | downloads the converted model from Hugging Face; it resumes a download that stopped |
+| `convert.c`, `safetensors.c` | official weights → the ⁂ asterism model file |
+| `quant.c`, `quant_vnni.c` | weight formats and the kernels that multiply them ([QUANTIZATION.md](QUANTIZATION.md)) |
+| `model_fwd.c` | the forward pass: every block of the model |
+| `vision.c` | pictures: decoding, resizing and the vision encoder ([below](#pictures)) |
+| `expert_cache.c` | the experts in RAM and their reads from the SSD ([STREAMING.md](STREAMING.md)) |
+| `engine.c` | loading, memory budget, sequence state, generation and speculative decoding ([SPECULATIVE.md](SPECULATIVE.md)) |
+| `gpu.c`, `cuda_head.cu` | the optional CUDA module |
+| `threadpool.c` | the thread pool |
+| `diag.c` | counters and traces ([DIAGNOSTICS.md](DIAGNOSTICS.md)) |
+| `tokenizer.c`, `chat.c` | text to tokens; the chat template and the parser of the model's output |
+| `server.c`, `http.c` | the HTTP APIs and the web UI ([API.md](API.md)) |
 | `gguf.c`, `json.c`, `sampler.c`, `util.c` | infrastructure |
-| `agent/` | the assistant ([AGENT.md](AGENT.md)): `run.c` the turn loop, `prompt.c` the request to the model and context compaction, `undo.c` the files kept for undo, `changes.c` + `diff.c` what each turn changed, `sandbox.c` + `tools/judge.c` where commands run and which only read, `jobs.c` background commands, `goal.c` long goals, `memory.c` + `diary.c` + `skills.c` what later sessions know, `night.c` the night work, `mcp.c` MCP servers, `allow.c` calls allowed for good, `model.c` the model client, `store.c` projects and sessions on disk, `api.c` the `/api` routes, `events.c` live events, `asters.c` + `schedule.c` scheduled agents, `telegram*.c` the bot, `cli.c` `asterism chat`, `os.c` running programs and paths, `hclient.c` a small HTTP client |
-| `agent/tools/` | the tools, one table in `registry.c`; each file holds a few tools |
-| `../web/ui/` | the web UI in C, compiled to WebAssembly; `web/app.js` only passes DOM events, requests and timers between the browser and it |
+| `agent/` | the assistant ([AGENT.md](AGENT.md)); `agent/tools/` holds its tools |
+| `../web/ui/` | the web UI, written in C and compiled to WebAssembly |
 
 ## Memory tiers
 
-What lives where, from the fastest tier to the slowest:
+The model is larger than the RAM, so each kind of data lives where its use pays for it.
 
-| Tier | Data | How it is held |
+| Tier | Data | Why there |
 |---|---|---|
-| RAM | dense weights, read for every token | one anonymous arena, loaded once, never paged out |
-| RAM | expert cache: the experts in use | huge-page arena with LRFU eviction, as many experts as the memory budget allows |
-| RAM | recurrent state | the DeltaNet state (113 MB, f32), its checkpoint, the speculative snapshots and the prefix snapshots |
-| RAM | attention caches | K/V in f16 and the indexer keys, for 13 QSA layers (12 + the MTP layer); pages are touched only as the context grows |
-| SSD | the other experts | one 4 KiB-aligned blob per expert, one `O_DIRECT` read per miss |
-| SSD | n-gram table (48 GiB) | memory-mapped; 16 random rows of 160 bytes per token, the hot ones stay in the page cache |
-| SSD | embeddings and exact LM-head rows | read with `pread` per token, through the page cache |
+| RAM | dense weights | every token reads all of them |
+| RAM | expert cache | the experts in use; as many as the memory budget allows |
+| RAM | recurrent state (113 MB) and its copies | read and written at every token |
+| RAM | attention caches | they grow with the context; memory is used only as it grows |
+| SSD | the other experts | a token uses 10 of 512 per layer; one read brings a whole expert |
+| SSD | n-gram table (48 GiB) | a token reads 16 small rows; the system keeps the frequent ones in memory |
+| SSD | embeddings and exact LM-head rows | a few rows per token |
 
 ## One decode step
 
-1. **Embedding.** Read the token's row and copy it into the 4 residual streams.
+1. **Embedding.** The token's row is copied into the 4 residual streams.
 2. **For each of the 48 layers:**
-   1. *Layer 1 only:* the n-gram embedding. 16 hashed rows go through the key and value projections, are gated by the residual, and pass through a dilated convolution.
-   2. *Hyper-connection in:* group RMSNorm of the 4 streams, then a low-rank mix gives the block's input (one stream wide) and the injection weights.
+   1. *Layer 1 only:* the n-gram embedding, 16 hashed rows gated by the residual.
+   2. *Hyper-connection in:* the 4 streams are mixed into the block's input.
    3. *Mixer block*, one of two kinds:
-      - **Gated DeltaNet** (36 layers): q/k/v and z projections, a short convolution, then a delta-rule update of each head's 128 × 128 state;
-      - **QSA attention** (12 layers): q/k/v and indexer projections, the top-512 blocks of 4 tokens plus the unfinished block, then gated grouped-query attention.
-   4. *Hyper-connection out:* each residual stream adds the block output times its injection weight.
-   5. *MoE block*, inside its own hyper-connection: the router picks 10 of 512 experts (softmax); resident experts run first, missing ones as they arrive from the SSD; the shared expert adds its output through a sigmoid gate.
-3. **Head.** The final mixer folds the 4 streams into one; the LM head (exact, or screen plus exact candidates) gives the logits; a token is sampled.
-4. **Draft.** The MTP layer drafts the next token(s); the next step verifies them in a single pass.
+      - **Gated DeltaNet** (36 layers): a fixed-size memory updated at every token;
+      - **QSA attention** (12 layers): attention over the 512 most relevant blocks of 4 tokens.
+   4. *Hyper-connection out:* the block's output is added to each stream with its own weight.
+   5. *MoE block:* the router picks 10 of 512 experts. Experts already in RAM run first, the others as they arrive from the SSD. The shared expert is always used.
+3. **Head.** The 4 streams are folded into one, the LM head gives the scores and a token is sampled.
+4. **Draft.** The MTP layer drafts the next token; the next step checks it.
 
-## One prefill chunk (up to 512 tokens)
+## One prefill chunk
 
-Same layer structure, batched. Projections use the F16 GEMM (exact recipe) or the int8 VNNI GEMM (quantized recipes). Tokens are grouped by expert, so every needed expert is read once per chunk and applied to all of its tokens. The DeltaNet recurrence advances token by token inside the chunk, parallel over its 48 heads. The n-gram rows of the whole chunk are gathered in parallel, so their page faults overlap on the SSD.
+A prompt is read in chunks of up to 512 tokens, with the same layers. Two things change:
+
+- **Tokens are grouped by expert.** Each expert is read once per chunk and applied to all its tokens, so the SSD is asked once.
+- **Weights are multiplied by many tokens at once**, with a kernel made for that ([QUANTIZATION.md](QUANTIZATION.md#prompts-use-a-different-kernel)).
 
 ## Sequence state
 
-The attention caches are positional. The DeltaNet state, its short convolutions and the n-gram convolution history are not, they summarize the whole prefix. Six mechanisms keep this cheap:
-- **checkpoints:** before the last prompt token of each request, and at the start of its last message, so a resent conversation that diverges after either point does not recompute the prompt;
-- **prefix snapshots:** the state and attention entries at the end of a long system block, so a later request with the same instructions and tools starts after them ([API.md](API.md#prefix-reuse));
-- **states on disk:** the openings, and the conversation in progress when the engine leaves it or stops, so a restart or a second conversation does not read a prompt again ([API.md](API.md#states-on-disk));
-- **reading ahead:** while idle after a reply, the engine reads that reply as the client will send it back ([API.md](API.md#reading-ahead-while-idle));
-- **speculative snapshots:** after each draft position of a verify pass, so a rejected draft costs a copy;
-- **MTP cache:** filled one position behind the main model.
+The attention caches hold one entry per position, so going back means dropping entries. The DeltaNet memory is a summary of everything read so far and cannot go back. Reading a prompt again is slow, so the engine keeps copies of the state at the points where a conversation is likely to continue:
 
+- **checkpoints:** before the last prompt token of each request and at the start of its last message, for a conversation resent with a different ending;
+- **prefix snapshots:** at the end of a long system block, for later requests with the same instructions and tools ([API.md](API.md#prefix-reuse));
+- **states on disk:** so a restart or a second conversation does not read a prompt again ([API.md](API.md#states-on-disk));
+- **reading ahead:** while idle after a reply, the engine reads that reply as the client will send it back ([API.md](API.md#reading-ahead-while-idle));
+- **speculative snapshots:** during a check of drafts, so a rejected draft costs a copy.
 
 ## Pictures
 
-A picture becomes one token per 32 × 32 pixels, at most 640 (1024 × 640 pixels, its shape kept, sides rounded to 32). Each token's id carries the picture's grid and a hash of its bytes, so a prompt with the same picture matches the same states and checkpoints. The server keeps up to 16 pictures; the encoder runs only when one of a picture's tokens is first read, so a prompt resumed from a state does not read it again.
+A picture becomes one token per 32 × 32 pixels, at most 640. A larger picture is scaled down to 1024 × 640, keeping its shape.
 
-The encoder follows the official code: 16 × 16 patches, learned positions interpolated to the grid, 2D rotary positions, full attention within the picture, then 2 × 2 patches merged into one token. Its weights stay F16: with Q8 the embeddings were 10% off. The model places picture tokens with 3D positions (time, row, column). `tests/ref_vision.py` compares the encoder with the official code: relative error 2e-5.
+- **Each token carries a hash of the picture.** A prompt with the same picture then matches the saved states, and the picture is not read again.
+- **The encoder runs only when a picture's tokens are first read**, because it is the slow part.
+- **The encoder's weights stay at 16 bits**: smaller formats change what it sees.
 
 ## Threading
 
-`tp_for` hands out chunks of rows through an atomic cursor, so fast P-cores simply take more chunks than E-cores and there are no stragglers.
-- **One dispatch per input.** In decode and verify, the matrices that share an input run as one dispatch: q|k|v, z and a|b of a DeltaNet layer; q, k|v and the indexer of a QSA layer; the n-gram key and value; the shared expert's gate|up with the next layer's router. That dispatch also quantizes the input: its first chunks quantize slices of it in parallel, the others wait for them, then compute rows. The routed experts' input is quantized the same way, by the dispatch of their gate|up rows. A single thread quantizing alone would fetch, one by one, the cache lines the previous kernel's threads just wrote.
-- **Placement.** Workers are pinned, one per physical P or E core. SMT siblings and the low-power E-cores are left to the HTTP server and I/O completion.
-- **Idle waiting.** Idle workers wait with `UMONITOR/UMWAIT` (WAITPKG) before falling back to a futex. On a laptop this keeps the turbo budget for the cores doing work.
-
-## Correctness strategy
-
-- **Reference.** `tests/ref_qwen38.py` runs the official transformers implementation (`qwen4_exp`) on the official FP8 checkpoint, one layer at a time in float32. Two modules are replaced by lazy loaders with the same math: the n-gram table, so only the rows a prompt needs are read, and the routed experts, so only the experts the router picks are loaded.
-- **Layer by layer.** `ASTERISM_DUMP_HIDDEN=file asterism dump` writes the engine's 4H residual after every layer. `tests/compare_hidden.py` compares it with the reference's `--dump-hidden`. A bug shows up as a jump at the layer that has it.
-- **Logits.** `tests/compare_logits.py` gives KL, cosine, top-1 and top-5 agreement.
-- **Byte-exact parity tests:**
-  - tokenizer vs HF `tokenizers` (`tests/tokenizer_parity.py`);
-  - chat template vs Jinja (`tests/chat_parity.py`).
-- **Code quality.** `tests/code_eval.py` gives the served model C and JavaScript tasks with hidden tests. Its `--selftest` checks the tests against reference solutions.
-- **Vision.** `tests/test_vision` writes the engine's picture embeddings; `tests/ref_vision.py` compares them, and the resize, with the official code.
-- **The assistant.** `tests/agent_bench.py` runs whole assistant tasks and measures results, time and tokens ([AGENT.md](AGENT.md#the-bench)).
+- **Work is handed out in small chunks.** The CPU has fast and slow cores; each takes a new chunk when it is done, so fast cores do more and none is waited for.
+- **One dispatch per input.** Matrices that read the same input run together, and the same dispatch prepares that input. Starting the threads once costs less than starting them for each matrix.
+- **One worker per physical core, pinned.** The second thread of a core adds nothing to this work. The low-power cores are left to the server and to disk I/O.
+- **Idle workers wait without spinning**, so on a laptop the turbo budget goes to the cores doing work.

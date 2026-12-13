@@ -1,4 +1,4 @@
-// Qwen3.8-Flash-Next: fixed shapes and the ⁂ asterism GGUF tensor layout (see docs/MODEL.md).
+// Qwen3.8-Flash-Next: fixed shapes and the ⁂ asterism GGUF tensor layout.
 // The engine is specialized for exactly this model; shapes are compile-time constants and
 // are verified against the GGUF metadata at load time.
 #ifndef ASTERISM_MODEL_H

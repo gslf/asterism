@@ -1,4 +1,4 @@
-// Forward pass of Qwen3.8-Flash-Next (docs/MODEL.md gives the math; every block below follows it line by line).
+// Forward pass of Qwen3.8-Flash-Next.
 //
 // One code path serves decode (n = 1) and prefill chunks (n <= Q_MAX_T). Weights are `lin` matrices in any
 // storage type; activations stay f32 between operators. Recurrent parts (Gated DeltaNet, its short convolution,

@@ -2,58 +2,42 @@
 
 [README](../README.md)
 
-The routed experts of Qwen3.8-Flash-Next are 121B of its 125B parameters (plus 2.5B in the MTP layer): 512 experts in each of 48 layers, top-10 per token. Stored as Q8G that is 125 GB of 4.8 MiB blobs, as Q4L 64 GB.
+The experts are 121 of the model's 125 billion parameters: 512 in each of 48 layers, and a token uses 10 per layer. They do not fit in RAM, so the engine keeps the ones in use in a cache and reads the others from the SSD when a token needs them.
 
-The converter writes each expert as one contiguous **blob**, the gate|up matrix (1280 × 2560) followed by the down matrix (2560 × 640). Its size depends on the format:
+## One blob per expert
 
-| Format | F16 | Q8G | Q4L | Q3L |
-|---|---:|---:|---:|---:|
-| Blob size | 9.4 MiB | 4.8 MiB | 2.5 MiB | 1.9 MiB |
+The converter writes each expert as one contiguous block of 2.5 MiB, padded to 4 KiB.
 
-- Each blob is padded to 4 KiB, and the GGUF alignment is 4 KiB, so every blob can be read with a single `O_DIRECT` request straight into its cache slot.
-- Large reads are where the drive delivers its bandwidth.
-- *LLM in a flash* (Apple, 2024) calls this row-column bundling. ds4, flash-moe and SSD-LLaMA all converge on the same layout.
+- **One read brings a whole expert**, straight into its place in the cache. A drive is at its fastest on large reads.
+- **The reads bypass the system's file cache** (`O_DIRECT`). The engine has its own cache; a second copy would waste RAM.
 
-The model directory should be `chattr +C` on btrfs (no copy-on-write, no compression), otherwise O_DIRECT falls back to buffered I/O.
+On btrfs the model folder must have copy-on-write and compression off (`chattr +C`), or these reads do not work. The download does it for a new folder.
 
 ## The cache
 
-- **Arena.** One anonymous, huge-page-advised arena divided into fixed slots of one blob each. The budget is automatic: the engine's whole footprint stays within `MemTotal − reserve` (and within what is free), or `--cache 40G`. The reserve (`--ram-reserve`, default max(10 GB, 30% of RAM)) keeps the desktop and the page cache out of swap.
-- **One cache for all layers.** The 48 layers and the MTP layer (index 48) share the slots.
-- **I/O.** Linux uses `io_uring` with a registered file and uses fixed buffers when `RLIMIT_MEMLOCK` allows. Optional SQPOLL can be pinned to a low-power core. Windows submits overlapped reads and receives completions through an I/O completion port.
-- **Two queues.** *Demand* reads (a layer is waiting) are always submitted before *prefetch* reads.
-- **Eviction (LRFU).** Each expert keeps a decayed-frequency score `crf = crf·2^(−λΔt) + w`, where `w` is an access weight and `Δt` counts tokens processed by the main model. λ moves it between LFU and LRU. Scores survive eviction, so frequency is remembered. Default `λ = 0.01` (half-life 100 tokens).
-- **Victim choice.** As in Redis's approximated LRU, a victim is chosen by sampling 24 random slots and evicting the lowest score, without maintaining an ordered structure. Prefetched-but-unused blobs are discounted.
-- **Pinning.** Slots in use by the current layer are pinned and never evicted.
-- **Warm start.** The scores are saved at exit (`~/.cache/asterism/<model>.<size>.scores`) and the highest-scoring experts are preloaded at the next start (`--hotlist`).
-- **VRAM.** On compatible CUDA systems, a second cache holds complete Q4L experts. At startup, the engine first allocates the GPU workspaces and supported layer weights and loads the CUDA kernels. It sizes the expert cache from the remaining free device memory, rounded down to whole experts and capped at the number in the model. If the driver refuses that allocation, it retries with fewer slots. The startup log reports the allocated slot count and GiB. The capacity stays fixed for the session. Startup fills it from the score-ranked warm set. When that set exceeds the host budget, RAM slots duplicated in VRAM can hold the next experts in score order. A prompt can also seed free slots from the experts selected most often in each layer. A bounded transfer budget limits the delay to the first token. During generation, frequency-based admission brings newly popular experts onto the GPU. A GPU hit updates the saved expert score.
-- **Accounting.** Host-cache hit rates cover requests sent to the host cache. The separate CPU and CUDA expert-route counters count assignments per token.
+- **Size.** Automatic: the whole engine stays within the RAM minus a reserve (`--ram-reserve`, default the larger of 10 GB and 30% of RAM), so the desktop does not swap. `--cache 40G` sets it by hand.
+- **One cache for all layers.** Some layers reuse their experts more than others; a shared cache gives the room to those that need it.
+- **What is thrown out.** Each expert has a score that rises at every use and fades with time, so both frequent and recent use count. When room is needed, the engine looks at 24 random experts and drops the one with the lowest score. This is nearly as good as a full ranking and costs almost nothing.
+- **Scores outlive the expert.** An expert that comes back is remembered as frequent.
+- **Warm start.** The scores are saved at exit, and the next start loads the best experts first. Without it every start would begin with an empty cache.
+- **Disk I/O.** Linux uses `io_uring`, Windows overlapped reads with a completion port: many reads are in flight at once and no thread waits on one.
+- **VRAM.** With CUDA, a second cache holds experts on the GPU. It takes the video memory left free after the other allocations and is filled with the best experts in score order.
 
 ## Hiding the SSD behind compute
 
-During hybrid decode, the engine submits a batch of resident experts to the GPU as soon as routing completes. The CPU handles host-cache lookups, disk requests, lookahead and the other experts while that batch is running. The shared expert can join the device batch, and lookahead skips weights already available on the GPU. Both paths combine the weighted results in routing order.
+A read takes time. The engine fills that time with work it has to do anyway. For each layer:
 
-For each MoE layer of a CPU decode step:
+1. **Route:** the router picks the 10 experts.
+2. **Ask for the missing ones.** A layer that is waiting always goes before a prefetch.
+3. **Look ahead.** The input of this layer goes through the next layer's router too, and the experts it picks are read in advance. This works because the input changes little from one layer to the next. `--lookahead 0` turns it off.
+4. **Run the shared expert** while the reads are in flight.
+5. **Run the experts as they arrive**, without waiting for all of them.
+6. **Add the results in a fixed order**, so the order of arrival does not change the answer.
 
-1. **Route** (softmax over 512, top-10, renormalized).
-2. **Issue demand reads** for the non-resident experts of this layer.
-3. **Router lookahead** (`--lookahead 1`, default). This layer's MoE input goes through the next layer's router, in the same dispatch as the shared expert's gate|up projection, which reads the same input. The predicted top-10 are queued as prefetches. It works because the residual stream changes slowly from layer to layer (Eliseev & Mazur 2023, SpecMD). The cost is one 512 × 2560 matvec per layer.
-4. **Finish the shared expert** while the reads are in flight.
-5. **Compute available experts together**, including new arrivals, without waiting for every read.
-6. **Combine the results in a fixed order**, so arrival order does not change the answer.
-
-Per-layer timing, stall seconds, read latency histograms, lookahead precision and recall are all in the diagnostics.
+With CUDA, the experts on the GPU run there while the CPU does the rest.
 
 ## Prefill
 
-Prefill processes the prompt in chunks of up to 512 tokens. For each layer:
-- tokens are grouped by expert (expert-major);
-- each expert is read once per chunk and applied to all of its tokens.
+A prompt is read in chunks of up to 512 tokens. In each layer the tokens are grouped by expert, so each expert is read once per chunk and used for all its tokens.
 
-On the reference laptop prefill is bound by compute, not by the SSD: with a warm cache the layers wait on reads for 2 to 3% of the time (`tools/bench_prefill.py`, a 3.9k-token prompt).
-
-Short prompts are the hard case. With top-10 of 512, 100 tokens already touch 512 · (1 − (502/512)^100) ≈ 440 distinct experts per layer, each for a token or two. A short prompt is therefore bound by the SSD unless most experts are resident.
-
-## Routing traces
-
-`--route-trace FILE` records every routing decision (position, layer, experts, weights). `tools/cachesim` replays a trace token by token against several policies, Belady's OPT included, to choose the eviction policy and to predict the hit rate of a cache size.
+Short prompts are the hard case: 100 tokens already use most of the 512 experts of a layer, each for a token or two. A short prompt waits on the SSD unless most experts are already in RAM.
