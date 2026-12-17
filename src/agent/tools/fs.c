@@ -177,7 +177,7 @@ char *tool_edit_file(const tool_ctx *c, const jval *a, bool *ok) {
     size_t k = text ? occurrences(text, old) : 0;
     const bool all = arg_bool(a, "replace_all", false);
     if (!text) res = tool_printf("error: cannot read %s: %s", abs, strerror(errno));
-    else if (!k) res = tool_printf("error: old_text was not found in %s; read the file again and copy the text exactly, "
+    else if (!k) res = tool_printf("error: old_text was not found in %s; search for a short nearby snippet and copy it exactly, "
                                    "spaces and indentation included", abs);
     else if (k > 1 && !all) res = tool_printf("error: old_text occurs %zu times in %s; include more surrounding lines to "
                                               "make it unique, or set replace_all", k, abs);
@@ -204,8 +204,15 @@ char *tool_edit_file(const tool_ctx *c, const jval *a, bool *ok) {
             char *head = tool_printf("edited %s: %zu replacement%s. Now:\n", abs, all ? k : 1, (all ? k : 1) > 1 ? "s" : "");
             put(&show, head, strlen(head));
             free(head);
-            long next, from = first_line > 3 ? first_line - 3 : 1;
-            numbered(&show, out.p, from, count_lines(new, nw) + 6, TOOL_OUT_MAX, &next);
+            // The replacement itself is already in the conversation. Show how
+            // it joins the existing code, without returning a large block twice.
+            long next, lines = count_lines(new, nw);
+            long from = first_line > 1 ? first_line - 1 : 1;
+            if (lines > 6) {
+                numbered(&show, out.p, from, first_line - from + 2, 768, &next);
+                put(&show, "...\n", 4);
+                numbered(&show, out.p, first_line + lines - 2, 3, show.n + 768, &next);
+            } else numbered(&show, out.p, from, first_line - from + lines + 1, 1536, &next);
             res = show.p;
             *ok = true;
         }

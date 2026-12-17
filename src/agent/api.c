@@ -644,7 +644,9 @@ static void search(http_req *r, http_conn *c) {
     char q[256] = "", words[8][64];
     query(r->query, "q", q, sizeof(q));
     int nw = 0;
-    for (char *t = strtok(q, " \t"); t && nw < 8; t = strtok(NULL, " \t")) snprintf(words[nw++], sizeof(words[0]), "%s", t);
+    char *save;
+    for (char *t = strtok_r(q, " \t", &save); t && nw < 8; t = strtok_r(NULL, " \t", &save))
+        snprintf(words[nw++], sizeof(words[0]), "%s", t);
     jw w;
     jw_init(&w);
     jw_arr(&w);
@@ -698,7 +700,12 @@ void api_handle(http_req *r, http_conn *c, bool engine) {
     snprintf(path, sizeof(path), "%s", r->path);
     char *seg[8];
     int nseg = 0;
-    for (char *t = strtok(path, "/"); t && nseg < 8; t = strtok(NULL, "/")) { url_decode(t); seg[nseg++] = t; }
+    // Event streams and session requests arrive on different worker threads.
+    char *save;
+    for (char *t = strtok_r(path, "/", &save); t && nseg < 8; t = strtok_r(NULL, "/", &save)) {
+        url_decode(t);
+        seg[nseg++] = t;
+    }
     const bool get = !strcmp(r->method, "GET"), post = !strcmp(r->method, "POST");
     const char *what = nseg > 1 ? seg[1] : "";
     if (!strcmp(what, "state") && get) state(c, engine);

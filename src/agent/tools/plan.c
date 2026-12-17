@@ -37,8 +37,9 @@ char *plan_json(const jval *args, char *err, size_t errlen) {
             if (!*text) snprintf(err, errlen, "step %d has no text", i);
             else if (strlen(text) > STEP_MAX) snprintf(err, errlen, "step %d is too long: a step is a few words", i);
             else if (k == 3) snprintf(err, errlen, "step %d: the status is pending, in_progress or completed", i);
-            else if (k == 1 && ++active > 1) snprintf(err, errlen, "only one step can be in_progress");
             else {
+                // Keep completed work even when the model tries to start two steps at once.
+                if (k == 1 && ++active > 1) k = 0;
                 jw_obj(&w);
                 jw_kstr(&w, "step", text);
                 jw_kstr(&w, "status", STATUS[k]);
@@ -106,7 +107,8 @@ char *plan_note(const jval *plan) {
         steps = more;
     }
     char *note = tool_printf("[Note from the harness: the plan is not finished. Steps left: %s. Do them now, and mark "
-                             "each one completed with the plan tool when it is done. If the user asked for something "
+                             "each one completed with the plan tool when it is done. Reconcile stale steps with actual results: "
+                             "do not redo finished work. If the user asked for something "
                              "else, change the plan to match.]", steps);
     free(steps);
     return note;

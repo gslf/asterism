@@ -111,6 +111,24 @@ int skills_find(skill **out) {
     return n;
 }
 
+static int by_name(const void *a, const void *b) {
+    return strcmp(((const skill *)a)->name, ((const skill *)b)->name);
+}
+
+// A changed description or directory enumeration order should not invalidate
+// the local model's entire prefix. The list action still exposes descriptions.
+char *skills_names(void) {
+    skill *s;
+    const int n = skills_find(&s);
+    qsort(s, (size_t)n, sizeof(*s), by_name);
+    size_t cap = 1 + (size_t)n * (sizeof(s->name) + 1), len = 0;
+    char *out = n ? malloc(cap) : NULL;
+    for (int i = 0; i < n; i++)
+        len += (size_t)snprintf(out + len, cap - len, "%s%s", i ? ", " : "", s[i].name);
+    free(s);
+    return out;
+}
+
 char *skills_lines(void) {
     skill *s;
     const int n = skills_find(&s);

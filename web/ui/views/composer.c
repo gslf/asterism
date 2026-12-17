@@ -29,7 +29,7 @@ void view_controls(buf *b) {
     buf_s(b, "</div>");
     buf_s(b, "<div class=\"acts\">");
     if (S.busy) buf_s(b, "<button class=\"send stop\" data-a=\"stop\">Stop</button>");
-    buf_s(b, "<button class=\"send\" data-a=\"send\">Send</button></div>");   // while it works, the message steers it
+    buf_f(b, "<button class=\"send\" data-a=\"send\">%s</button></div>", S.busy ? "Steer" : "Send");
 }
 
 void view_composer(buf *b) {

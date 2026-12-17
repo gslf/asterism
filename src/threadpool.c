@@ -28,11 +28,10 @@ struct tp_pool {
     _Alignas(64) atomic_uint gen;      // job generation, workers wait for change
     _Alignas(64) atomic_llong cursor;  // next item to hand out
     _Alignas(64) atomic_int pending;   // workers still running current job
-#ifdef _WIN32
     // High word identifies the dispatch. The low word counts workers that
     // acquired its callback, with bit 31 set once the caller closes admission.
     _Alignas(64) atomic_uint_fast64_t epoch;
-#endif
+    _Alignas(64) atomic_int sleepers;
     _Alignas(64) atomic_int quit;
     int64_t n_items, grain;
     tp_fn fn;
@@ -207,7 +206,6 @@ __attribute__((target("waitpkg"))) static void idle_wait(void) { _umwait(1, __rd
 
 #endif
 
-#ifdef _WIN32
 #define TP_CLOSED UINT64_C(0x80000000)
 static bool enter_job(tp_pool *p, unsigned generation) {
     uint_fast64_t epoch = atomic_load_explicit(&p->epoch, memory_order_relaxed);
@@ -217,7 +215,6 @@ static bool enter_job(tp_pool *p, unsigned generation) {
     }
     return false;
 }
-#endif
 
 static void *worker(void *arg) {
     warg *w = arg;
@@ -248,19 +245,19 @@ static void *worker(void *arg) {
         }
         if (atomic_load(&p->quit)) return NULL;
         if (g == seen) {
-            wait_gen(&p->gen, seen);
+            // Pair registration and the final check with dispatch's generation
+            // increment and sleeper check. Either we notice the new job or
+            // dispatch wakes us. wait_gen also compares gen before sleeping.
+            atomic_fetch_add(&p->sleepers, 1);
+            if (atomic_load(&p->gen) == seen) wait_gen(&p->gen, seen);
+            atomic_fetch_sub(&p->sleepers, 1);
             continue;
         }
         seen = g;
-#ifdef _WIN32
         if (!enter_job(p, g)) continue;
         run_job(p, tid);
         if (p->each) atomic_fetch_sub_explicit(&p->pending, 1, memory_order_release);
         atomic_fetch_sub_explicit(&p->epoch, 1, memory_order_acq_rel);
-#else
-        run_job(p, tid);
-        atomic_fetch_sub_explicit(&p->pending, 1, memory_order_acq_rel);
-#endif
     }
 }
 
@@ -325,14 +322,11 @@ static void dispatch(tp_pool *p) {
     p->stats.jobs++;
     if (p->n == 1) { run_job(p, 0); return; }
     atomic_store_explicit(&p->pending, p->n - 1, memory_order_relaxed);
-#ifdef _WIN32
     unsigned next = atomic_load_explicit(&p->gen, memory_order_relaxed) + 1;
     atomic_store_explicit(&p->epoch, (uint64_t)next << 32, memory_order_release);
-#endif
-    atomic_fetch_add_explicit(&p->gen, 1, memory_order_release);
-    wake_workers(&p->gen);
+    atomic_fetch_add(&p->gen, 1);
+    if (atomic_load(&p->sleepers)) wake_workers(&p->gen);
     run_job(p, 0);
-#ifdef _WIN32
     // A worker descheduled before claiming any work cannot delay the next
     // projection. tp_each still runs exactly once on every worker.
     if (p->each)
@@ -342,9 +336,6 @@ static void dispatch(tp_pool *p) {
         _mm_pause();
         active = atomic_load_explicit(&p->epoch, memory_order_acquire);
     }
-#else
-    while (atomic_load_explicit(&p->pending, memory_order_acquire) != 0) _mm_pause();
-#endif
 }
 
 void tp_for(tp_pool *p, int64_t n, int64_t grain, tp_fn fn, void *ctx) {

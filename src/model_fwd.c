@@ -1188,7 +1188,7 @@ static void moe_block(asterism_engine *e, const q_layer *L, int l, int n, const 
     memset(y, 0, sizeof(float) * (size_t)n * Q_H);
     // routed experts: read requests for every missing one first, then the next layer's predicted experts
     // (decode), then compute the resident ones while the SSD works, then the rest as they arrive
-    bool done[Q_N_EXPERT] = {0}, asked[Q_N_EXPERT] = {0};
+    bool done[Q_N_EXPERT] = {0};
     int left = nu, lvl;
     asterism_gpu_route *routes = e->expert_jobs;
     _Static_assert(Q_MAX_T <= ASTERISM_MOE_TOKENS && Q_MAX_T*Q_TOPK <= ASTERISM_MOE_ROUTES, "expert dispatch capacity");
@@ -1217,9 +1217,17 @@ static void moe_block(asterism_engine *e, const q_layer *L, int l, int n, const 
         if (nr) diag_add(DG_GPU_EXPERT, l, dispatch_start, 0, 0);
     }
     int device_units = nu - left;
-    if (n <= 8)
-        for (int i = 0; i < nu; i++)
-            if (!done[i] && !ec_is_resident(e->ec, l, units[i].expert)) { ec_request(e->ec, l, units[i].expert, 1.0f, EC_FULL); asked[i] = true; }
+    // Pin hits before allocating misses so a full cache cannot evict this
+    // layer's own inputs. The cache holds at least one layer. Weight prompt
+    // accesses by the number of tokens routed to each expert.
+    const uint8_t *ready[Q_N_EXPERT];
+    for (int i = 0; i < nu; i++) {
+        if (done[i]) continue;
+        ready[i] = ec_try_acquire(e->ec, l, units[i].expert, n > 8 ? units[i].ntok : 1, EC_FULL, &lvl);
+    }
+    for (int i = 0; i < nu; i++)
+        if (!done[i] && !ready[i])
+            ec_request(e->ec, l, units[i].expert, n > 8 ? units[i].ntok : 1, EC_FULL);
     // Compute the shared expert while the requested experts are arriving. Its gate|up runs in one dispatch with the
     // lookahead: the residual drifts slowly, so this layer's MoE input through the next layer's router predicts
     // the next layer's experts.
@@ -1269,12 +1277,13 @@ static void moe_block(asterism_engine *e, const q_layer *L, int l, int n, const 
     int nb = 0;
     for (int i = 0; i < nu; i++) {
         if (done[i]) continue;
-        const uint8_t *b = ec_try_acquire(e->ec, l, units[i].expert, 1.0f, EC_FULL, &lvl);
-        if (!b) { if (!asked[i]) ec_request(e->ec, l, units[i].expert, 1.0f, EC_FULL); continue; }
+        const uint8_t *b = ready[i];
+        if (!b) continue;
         if (batch) { bu[nb] = &units[i]; bb[nb++] = b; }
         else {
             expert_compute(e, b, &units[i], xin, e->moe_out);
             ec_release(e->ec, l, units[i].expert);
+            if (n > 8) ec_poll(e->ec);
         }
         done[i] = true;
         left--;
@@ -1286,6 +1295,8 @@ static void moe_block(asterism_engine *e, const q_layer *L, int l, int n, const 
     diag_add(DG_EXPERT_HIT, l, t0, (uint64_t)(nu - left - device_units) * e->blob_bytes, 0);
     t0 = diag_tsc();
     while (left > 0) {
+        // Refill the queue even when computation covers a full wave of reads.
+        ec_poll(e->ec);
         bool progress = false;
         nb = 0;
         for (int i = 0; i < nu; i++) {
@@ -1296,6 +1307,7 @@ static void moe_block(asterism_engine *e, const q_layer *L, int l, int n, const 
             else {
                 expert_compute(e, b, &units[i], xin, e->moe_out);
                 ec_release(e->ec, l, units[i].expert);
+                if (n > 8) ec_poll(e->ec);
             }
             done[i] = true;
             left--;

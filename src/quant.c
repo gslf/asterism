@@ -25,6 +25,12 @@
 #define asterism_gemm_rows asterism_gemm_rows_avx2
 #endif
 
+static inline float absmax4(__m128 v) {
+    v = _mm_andnot_ps(_mm_set1_ps(-0.0f), v);
+    v = _mm_max_ps(v, _mm_movehl_ps(v, v));
+    return _mm_cvtss_f32(_mm_max_ss(v, _mm_movehdup_ps(v)));
+}
+
 #ifndef QUANT_VNNI
 
 int asterism_qtype_bits(int type) {
@@ -139,7 +145,20 @@ static inline float rot_sign(uint32_t seed, uint32_t i) {
 
 static void fwht(float *x, int n) {
     // in-place unnormalized Walsh-Hadamard transform, n power of 2
-    for (int len = 1; len < n; len <<= 1) {
+    // The first three butterflies fit within one AVX register. Preserve
+    // the scalar addition/subtraction order, including for sliced rotations.
+    if (n >= 8) for (int i = 0; i < n; i += 8) {
+        __m256 v = _mm256_loadu_ps(x + i);
+        __m256 a = _mm256_moveldup_ps(v), b = _mm256_movehdup_ps(v);
+        v = _mm256_blend_ps(_mm256_add_ps(a,b), _mm256_sub_ps(a,b), 0xaa);
+        a = _mm256_permute_ps(v, 0x44);
+        b = _mm256_permute_ps(v, 0xee);
+        v = _mm256_blend_ps(_mm256_add_ps(a,b), _mm256_sub_ps(a,b), 0xcc);
+        a = _mm256_permute2f128_ps(v, v, 0x00);
+        b = _mm256_permute2f128_ps(v, v, 0x11);
+        _mm256_storeu_ps(x + i, _mm256_blend_ps(_mm256_add_ps(a,b), _mm256_sub_ps(a,b), 0xf0));
+    }
+    for (int len = n >= 8 ? 8 : 1; len < n; len <<= 1) {
         if (len >= 8) {
             for (int i = 0; i < n; i += len << 1) {
                 for (int j = i; j < i + len; j += 8) {
@@ -626,6 +645,12 @@ void asterism_act_free(asterism_act *a) {
     memset(a, 0, sizeof(*a));
 }
 
+static inline int32_t sum_i32x8(__m256i v) {
+    __m128i s = _mm_add_epi32(_mm256_castsi256_si128(v), _mm256_extracti128_si256(v, 1));
+    s = _mm_add_epi32(s, _mm_srli_si128(s, 8));
+    return _mm_cvtsi128_si32(_mm_add_epi32(s, _mm_srli_si128(s, 4)));
+}
+
 // groups [g0, g1) of the (rotated) input src, which starts at group g0
 static void act_quantize_groups(asterism_act *a, const float *src, int g0, int g1) {
     for (int g = g0; g < g1; g++) {
@@ -633,23 +658,26 @@ static void act_quantize_groups(asterism_act *a, const float *src, int g0, int g
         __m256 mx = _mm256_setzero_ps();
         const __m256 absmask = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
         for (int j = 0; j < ASTERISM_GROUP; j += 8) mx = _mm256_max_ps(mx, _mm256_and_ps(_mm256_loadu_ps(xg + j), absmask));
-        float m8[8];
-        _mm256_storeu_ps(m8, mx);
-        float amax = 0;
-        for (int k = 0; k < 8; k++) amax = fmaxf(amax, m8[k]);
+        float amax = absmax4(_mm_max_ps(_mm256_castps256_ps128(mx), _mm256_extractf128_ps(mx, 1)));
         float s = amax / 127.0f;
-        float inv = s > 0 ? 1.0f / s : 0;
-        int sum = 0;
-        int8_t *q = a->q + g * ASTERISM_GROUP;
-        const __m256 vinv = _mm256_set1_ps(inv);
-        for (int j = 0; j < ASTERISM_GROUP; j += 8) {
-            __m256i qi = _mm256_cvtps_epi32(_mm256_mul_ps(_mm256_loadu_ps(xg + j), vinv));
-            int32_t t[8];
-            _mm256_storeu_si256((__m256i *)t, qi);
-            for (int k = 0; k < 8; k++) { q[j + k] = (int8_t)t[k]; sum += t[k]; }
-            a->nb4[(g * ASTERISM_GROUP + j) / 4] = -ASTERISM_LUT_BIAS * (t[0] + t[1] + t[2] + t[3]);
-            a->nb4[(g * ASTERISM_GROUP + j) / 4 + 1] = -ASTERISM_LUT_BIAS * (t[4] + t[5] + t[6] + t[7]);
+        const __m256 inv = _mm256_set1_ps(s > 0 ? 1.0f / s : 0);
+        __m256i sums = _mm256_setzero_si256();
+        for (int j = 0; j < ASTERISM_GROUP; j += 32) {
+            __m256i v[4];
+            for (int h = 0; h < 4; h++)
+                v[h] = _mm256_cvtps_epi32(_mm256_mul_ps(_mm256_loadu_ps(xg + j + h * 8), inv));
+            __m256i q = _mm256_packs_epi16(_mm256_packs_epi32(v[0], v[1]), _mm256_packs_epi32(v[2], v[3]));
+            // Undo the lane-local packing, then sum each four signed bytes
+            // once for both the Q4N correction and the group bias.
+            q = _mm256_permutevar8x32_epi32(q, _mm256_setr_epi32(0,4,1,5,2,6,3,7));
+            _mm256_store_si256((__m256i *)(a->q + g * ASTERISM_GROUP + j), q);
+            __m256i pairs = _mm256_maddubs_epi16(_mm256_set1_epi8(1), q);
+            __m256i four = _mm256_madd_epi16(pairs, _mm256_set1_epi16(1));
+            _mm256_store_si256((__m256i *)(a->nb4 + (g * ASTERISM_GROUP + j) / 4),
+                               _mm256_mullo_epi32(four, _mm256_set1_epi32(-ASTERISM_LUT_BIAS)));
+            sums = _mm256_add_epi32(sums, four);
         }
+        int sum = sum_i32x8(sums);
         a->s[g] = s;
         a->bsum[g] = s * (float)sum;
     }
@@ -942,7 +970,7 @@ static void mv_q8g(const asterism_qmat *m, const asterism_act *a, float *y, int 
 #if HAVE_VNNI
 // multi-token Q8G: each 64-weight group is loaded once for up to 8 activations. Per token the arithmetic is the
 // same, in the same order, as mv_q8g, so a token gets bit-identical results alone or in a batch.
-static void mm_q8g(const asterism_qmat *m, const asterism_act *acts, int nt, float *Y, int ldy, int r0, int r1) {
+static inline __attribute__((always_inline)) void mm_q8g(const asterism_qmat *m, const asterism_act *acts, int nt, float *Y, int ldy, int r0, int r1) {
     const int ng = m->ngroups;
     for (int t0 = 0; t0 < nt; t0 += 8) {
         const int tn = nt - t0 < 8 ? nt - t0 : 8;
@@ -1213,9 +1241,6 @@ void asterism_matvec_rows(const asterism_qmat *m, const asterism_act *a, float *
                 const uint16_t *d0 = m->d + (size_t)r * ng;                                               \
                 const bool pf = r + 1 < r1; /* the next row, ahead of the hardware prefetcher */          \
                 __m256 acc[8];                                                                            \
-                /* bias sums: 8 lanes (group g in lane g % 8) for the first ng8 groups, then a scalar tail, \
-                   exactly as the single-token kernel adds them, so one token gives bit-identical results */ \
-                float bl[8][8] = {{0}}, bt[8] = {0};                                                      \
                 const int ng8 = ng & ~7;                                                                  \
                 for (int t = 0; t < 8; t++) acc[t] = _mm256_setzero_ps();                                 \
                 for (int g = 0; g < ng; g++) {                                                            \
@@ -1233,14 +1258,18 @@ void asterism_matvec_rows(const asterism_qmat *m, const asterism_act *a, float *
                         const __m256i x1 = _mm256_load_si256((const __m256i *)(a->q + g * 64 + 32));      \
                         __m256i i0 = dot_u8s8(dot_u8s8(_mm256_setzero_si256(), u0, x0), u1, x1);          \
                         acc[t] = _mm256_fmadd_ps(_mm256_cvtepi32_ps(i0), _mm256_set1_ps(dd * a->s[g]), acc[t]); \
-                        if (g < ng8) bl[t][g & 7] = fmaf(dd, a->bsum[g], bl[t][g & 7]);                   \
-                        else bt[t] = fmaf(dd, a->bsum[g], bt[t]);                                         \
                     }                                                                                     \
                 }                                                                                         \
+                /* Match the eight bias lanes of the single-token kernel, in the same FMA order. */       \
                 for (int t = 0; t < tn; t++) {                                                            \
-                    float b = hsum8(_mm256_loadu_ps(bl[t]));                                              \
-                    for (int g = ng8; g < ng; g++) b = fmaf(_cvtsh_ss(d0[g]), acts[t0 + t].bsum[g], b);   \
-                    (void)bt;                                                                             \
+                    const float *bs = acts[t0 + t].bsum;                                                  \
+                    __m256 bias = _mm256_setzero_ps();                                                    \
+                    for (int g = 0; g < ng8; g += 8) {                                                    \
+                        __m256 dd = _mm256_cvtph_ps(_mm_loadu_si128((const __m128i *)(d0 + g)));         \
+                        bias = _mm256_fmadd_ps(dd, _mm256_loadu_ps(bs + g), bias);                        \
+                    }                                                                                     \
+                    float b = hsum8(bias);                                                                \
+                    for (int g = ng8; g < ng; g++) b = fmaf(_cvtsh_ss(d0[g]), bs[g], b);                  \
                     Y[(size_t)(t0 + t) * ldy + r] = hsum8(acc[t]) - (float)ASTERISM_LUT_BIAS * b;              \
                 }                                                                                         \
             }                                                                                             \
@@ -1261,7 +1290,13 @@ void asterism_matmul_rows(const asterism_qmat *m, const asterism_act *acts, int 
     case ASTERISM_T_Q3P: if (m->coarse) mm_q3p_coarse(m, acts, nt, Y, ldy, r0, r1); else mm_q3p(m, acts, nt, Y, ldy, r0, r1); return;
     case ASTERISM_T_Q4N: mm_q4n(m, acts, nt, Y, ldy, r0, r1); return;
 #if HAVE_VNNI
-    case ASTERISM_T_Q8G: mm_q8g(m, acts, nt, Y, ldy, r0, r1); return;
+    case ASTERISM_T_Q8G:
+        // Keep the accumulators in registers for common verification batches.
+        if (nt == 2) mm_q8g(m, acts, 2, Y, ldy, r0, r1);
+        else if (nt == 3) mm_q8g(m, acts, 3, Y, ldy, r0, r1);
+        else if (nt == 4) mm_q8g(m, acts, 4, Y, ldy, r0, r1);
+        else mm_q8g(m, acts, nt, Y, ldy, r0, r1);
+        return;
 #endif
     default:
         for (int t = 0; t < nt; t++) {
@@ -1446,11 +1481,23 @@ void asterism_xq_rows(asterism_xq *x, const float *X, int ldx, int t0, int t1, f
         int8_t *q = x->q + (size_t)t * K;
         for (int b = 0; b < x->nkb; b++) {
             const int k0 = b * ASTERISM_KB, k1 = k0 + ASTERISM_KB < K ? k0 + ASTERISM_KB : K;
-            float amax = 0;
-            for (int k = k0; k < k1; k++) amax = fmaxf(amax, fabsf(src[k]));
+            __m256 mx = _mm256_setzero_ps();
+            int k = k0;
+            for (; k + 8 <= k1; k += 8)
+                mx = _mm256_max_ps(mx, _mm256_andnot_ps(_mm256_set1_ps(-0.0f), _mm256_loadu_ps(src + k)));
+            float amax = absmax4(_mm_max_ps(_mm256_castps256_ps128(mx), _mm256_extractf128_ps(mx, 1)));
+            for (; k < k1; k++) amax = fmaxf(amax, fabsf(src[k]));
             const float sc = amax / 127.0f, inv = sc > 0 ? 1.0f / sc : 0;
-            int32_t sum = 0;
-            for (int k = k0; k < k1; k++) { int v = (int)lrintf(src[k] * inv); q[k] = (int8_t)v; sum += v; }
+            // Same rounding mode as lrintf. Pack the two lanes in input order.
+            __m256i sums = _mm256_setzero_si256();
+            for (k = k0; k + 8 <= k1; k += 8) {
+                __m256i v = _mm256_cvtps_epi32(_mm256_mul_ps(_mm256_loadu_ps(src + k), _mm256_set1_ps(inv)));
+                sums = _mm256_add_epi32(sums, v);
+                __m128i h = _mm_packs_epi32(_mm256_castsi256_si128(v), _mm256_extracti128_si256(v, 1));
+                _mm_storel_epi64((__m128i *)(q + k), _mm_packs_epi16(h, h));
+            }
+            int32_t sum = sum_i32x8(sums);
+            for (; k < k1; k++) { int v = (int)lrintf(src[k] * inv); q[k] = (int8_t)v; sum += v; }
             x->s[(size_t)t * x->nkb + b] = sc;
             x->sum[(size_t)t * x->nkb + b] = sum;
         }
@@ -1593,6 +1640,16 @@ static void gemm_decode_tile(const asterism_qmat *m, int r, int nrows, uint8_t *
         const uint16_t *d = m->d + (size_t)(r + i) * ng;
         for (int b = 0; b < nkb; b++) {
             const int g0 = b * gpb, g1 = g0 + gpb < ng ? g0 + gpb : ng;
+            // Convert each half once for a full block. Keep the scalar tail
+            // for widths that end partway through a block.
+            if (g1 - g0 == 4) {
+                __m128 v = _mm_cvtph_ps(_mm_loadl_epi64((const __m128i *)(d + g0)));
+                float sc = absmax4(v) * (float)maxlev / 127.0f;
+                ws[b * GT_ROWS + i] = sc;
+                __m128i factors = _mm_cvtps_epi32(_mm_mul_ps(v, _mm_set1_ps(sc > 0 ? 512.0f / sc : 0)));
+                _mm_storel_epi64((__m128i *)(F + i * ng + g0), _mm_packs_epi32(factors, factors));
+                continue;
+            }
             float dmax = 0;
             for (int g = g0; g < g1; g++) dmax = fmaxf(dmax, fabsf(asterism_f16_to_f32(d[g])));
             const float sc = dmax * (float)maxlev / 127.0f;

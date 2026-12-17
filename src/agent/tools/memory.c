@@ -52,6 +52,11 @@ char *tool_memory(const tool_ctx *c, const jval *a, bool *ok) {
 char *tool_skill(const tool_ctx *c, const jval *a, bool *ok) {
     const char *action = arg_str(a, "action", "use"), *name = arg_str(a, "name", "");
     char err[200];
+    if (!strcmp(action, "list")) {
+        char *lines = skills_lines();
+        *ok = true;
+        return lines ? lines : tool_printf("No skills installed.");
+    }
     if (!strcmp(action, "create")) {
         if (!skill_create(name, arg_str(a, "description", ""), arg_str(a, "instructions", ""), err, sizeof(err)))
             return tool_printf("error: %s", err);

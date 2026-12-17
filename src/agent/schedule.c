@@ -36,7 +36,8 @@ bool sched_parse(const char *text, schedule *s, char *err, size_t errlen) {
     low[n] = 0;
     char *words[32];
     int nw = 0;
-    for (char *t = strtok(low, " \t"); t && nw < 32; t = strtok(NULL, " \t"))
+    char *save;
+    for (char *t = strtok_r(low, " \t", &save); t && nw < 32; t = strtok_r(NULL, " \t", &save))
         if (strcmp(t, "and")) words[nw++] = t;
     if (nw < 2 || strcmp(words[0], "every")) goto bad;
     if (isdigit((unsigned char)words[1][0])) {      // every 30m | every 30 minutes

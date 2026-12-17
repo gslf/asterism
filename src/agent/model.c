@@ -29,12 +29,15 @@ typedef struct {
     buf content, reasoning, raw;   // raw: the body, for an error answer that is not SSE
     buf call_id[MAX_CALLS], call_name[MAX_CALLS], call_args[MAX_CALLS];
     int ncalls;
+    bool overflow, done;
     sse_parser sse;
 } stream;
 
 static bool on_event(void *ud, const char *data) {
     stream *s = ud;
-    if (!strcmp(data, "[DONE]")) return true;
+    // The local server may spend minutes realigning its cache before closing the socket.
+    // Once the stream ends, tools can run concurrently with that work.
+    if (!strcmp(data, "[DONE]")) { s->done = true; return false; }
     char err[64];
     jval *j = json_parse(data, strlen(data), err, sizeof(err));
     if (!j) return true;
@@ -68,7 +71,7 @@ static bool on_event(void *ud, const char *data) {
         s->cb->on_text(s->cb->ud, r ? r : "", r ? strlen(r) : 0, c ? c : "", c ? strlen(c) : 0);
     for (const jval *tc = json_get(d, "tool_calls") ? json_get(d, "tool_calls")->child : NULL; tc; tc = tc->next) {
         int i = (int)json_num(json_get(tc, "index"), 0);
-        if (i < 0 || i >= MAX_CALLS) continue;
+        if (i < 0 || i >= MAX_CALLS) { s->overflow = true; continue; }
         if (i >= s->ncalls) s->ncalls = i + 1;
         const char *id = json_str(json_get(tc, "id"), ""), *name = json_str(json_path(tc, "function.name"), "");
         const char *args = json_str(json_path(tc, "function.arguments"), "");
@@ -100,7 +103,7 @@ int model_chat(const char *base_url, const char *api_key, const char *request, c
     if (api_key && *api_key) snprintf(auth, sizeof(auth), "Authorization: Bearer %s\r\n", api_key);
     hc_result res;
     int rc = hc_request("POST", url, auth, request, strlen(request), on_body, &s, cb->cancel, &res);
-    sse_feed(&s.sse, "\n\n", 2, on_event, &s);   // a last event without its blank line
+    if (!s.done) sse_feed(&s.sse, "\n\n", 2, on_event, &s);   // a last event without its blank line
     if (cb->cancel && *cb->cancel) snprintf(out->err, sizeof(out->err), "stopped by the user");
     else if (rc != 0) snprintf(out->err, sizeof(out->err), "the model at %s is not reachable: %s", base_url, res.err);
     else if (res.status != 200 && !out->err[0]) {
@@ -110,9 +113,12 @@ int model_chat(const char *base_url, const char *api_key, const char *request, c
                  json_str(json_path(j, "error.message"), s.raw.p ? s.raw.p : ""));
         json_free(j);
     }
+    // A disconnected stream can contain valid-looking prefixes of calls. Never execute them.
+    if (!out->err[0] && !out->finish[0]) snprintf(out->err, sizeof(out->err), "incomplete model stream");
+    if (s.overflow) snprintf(out->err, sizeof(out->err), "too many tool calls in a single reply");
     out->content = s.content.p ? s.content.p : strdup("");
     out->reasoning = s.reasoning.p ? s.reasoning.p : strdup("");
-    if (s.ncalls) {
+    if (s.ncalls && !out->err[0]) {
         jw w;
         jw_init(&w);
         jw_arr(&w);

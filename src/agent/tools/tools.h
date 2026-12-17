@@ -25,6 +25,7 @@ typedef struct {
     const char *session;     // session id
     const char *project;     // project id
     volatile int *cancel;    // nonzero when the user stopped the turn
+    bool *inspection;        // test_ui only reported the current screen
     char **picture;          // a tool that makes or reads a picture sets *picture (malloc'ed path): the model sees it
 } tool_ctx;
 
@@ -38,7 +39,7 @@ typedef struct {
 } tool;
 
 const tool *tool_find(const char *name);
-char *tools_json(void);   // the OpenAI "tools" array of every tool, with the skills there are now (malloc'ed)
+char *tools_json(bool local);   // the OpenAI "tools" array of every tool, with the skills there are now (malloc'ed)
 tool_risk tool_risk_of(const tool *t, const tool_ctx *c, const jval *args);
 // A one-line description of a call for approval prompts, e.g. "run_command: make test" (malloc'ed).
 char *tool_summary(const char *name, const jval *args);
@@ -74,6 +75,10 @@ tool_risk risk_move_path(const tool_ctx *c, const jval *a);
 char *tool_list_files(const tool_ctx *c, const jval *a, bool *ok);
 char *tool_search_text(const tool_ctx *c, const jval *a, bool *ok);
 bool glob_match(const char *pattern, const char *path);   // *, ? and ** (any folders)
+bool test_ui_available(const char *kind);
+char *tool_test_ui(const tool_ctx *c, const jval *a, bool *ok);
+char *tool_test_terminal(const tool_ctx *c, const jval *a, bool *ok);
+tool_risk risk_test_terminal(const tool_ctx *c, const jval *a);
 char *tool_run_command(const tool_ctx *c, const jval *a, bool *ok);
 tool_risk risk_run_command(const tool_ctx *c, const jval *a);
 char *tool_jobs(const tool_ctx *c, const jval *a, bool *ok);

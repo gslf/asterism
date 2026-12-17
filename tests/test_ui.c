@@ -285,6 +285,8 @@ static void test_events(void) {
     event("{\"seq\":21,\"type\":\"busy\",\"session\":\"s1\",\"busy\":true}");
     CHECK(S.busy);
     HAS(region("controls"), "data-a=\"stop\"");
+    HAS(region("controls"), "data-a=\"send\">Steer</button>");
+    LACKS(region("controls"), ">Send</button>");
     event("{\"seq\":22,\"type\":\"delta\",\"session\":\"s1\",\"r\":\"thinking hard\"}");
     event("{\"seq\":23,\"type\":\"delta\",\"session\":\"s1\",\"c\":\"Hello <you>\"}");
     event("{\"seq\":23,\"type\":\"delta\",\"session\":\"s1\",\"c\":\"Hello <you>\"}");   // repeated: skipped
@@ -330,7 +332,8 @@ static void test_events(void) {
     HAS(region("live"), "model &lt;down&gt;");
     event("{\"seq\":35,\"type\":\"busy\",\"session\":\"s1\",\"busy\":false}");
     CHECK(!S.busy);
-    HAS(region("controls"), "data-a=\"send\"");
+    HAS(region("controls"), "data-a=\"send\">Send</button>");
+    LACKS(region("controls"), ">Steer</button>");
     // a gap in the messages: the session is loaded again
     g_nfetch = 0;
     event("{\"seq\":36,\"type\":\"message\",\"session\":\"s1\",\"n\":9,\"message\":{\"role\":\"user\",\"content\":\"?\"}}");
@@ -500,7 +503,8 @@ static void test_plan_and_steer(void) {
     CHECK(!*region("plan"));   // the old turn's plan belongs to the old turn
     event("{\"seq\":61,\"type\":\"busy\",\"session\":\"s1\",\"busy\":true}");
     HAS(region("controls"), "data-a=\"stop\"");
-    HAS(region("controls"), "data-a=\"send\"");   // a message steers the turn
+    HAS(region("controls"), "data-a=\"send\">Steer</button>");
+    LACKS(region("controls"), ">Send</button>");
     event("{\"seq\":62,\"type\":\"message\",\"session\":\"s1\",\"n\":3,\"message\":{\"role\":\"assistant\",\"content\":\"\","
           "\"tool_calls\":[{\"id\":\"p1\",\"type\":\"function\",\"function\":{\"name\":\"plan\",\"arguments\":\"{}\"}}]}}");
     event("{\"seq\":63,\"type\":\"message\",\"session\":\"s1\",\"n\":4,\"message\":{\"role\":\"tool\",\"tool_call_id\":\"p1\","

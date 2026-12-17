@@ -10,6 +10,7 @@
 // on its own only with the local engine (another server would charge for it and keeps no openings)
 void night_start(bool automatic);
 void night_stop(void);
+void night_interrupt(void);   // a foreground turn takes priority
 bool night_now(void);   // run it now, in the background; false when it already runs
 bool night_running(void);
 

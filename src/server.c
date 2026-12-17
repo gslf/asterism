@@ -33,6 +33,7 @@ typedef struct {
     asterism_engine *eng;
     pthread_mutex_t mu;
     pthread_mutex_t diag_mu;
+    chat_prefix prefix;   // protected by mu
     char *diag_json, *metrics;
     double diag_time;
     const char *api_key;
@@ -700,6 +701,38 @@ static int32_t *chat_tokens(const jval *msgs, const jval *tools, const char *eff
     return out;
 }
 
+static int32_t *reply_ids(gen_ctx *g, const char *tool_calls, bool keeps_reasoning, int *n) {
+    jw w;
+    jw_init(&w);
+    jw_arr(&w);
+    jw_obj(&w);
+    jw_kstr(&w, "role", "assistant");
+    jw_key(&w, "content");
+    jw_strn(&w, g->cp.content ? g->cp.content : "", g->cp.content_len);
+    if (keeps_reasoning && g->cp.reasoning_len) { jw_key(&w, "reasoning_content"); jw_strn(&w, g->cp.reasoning, g->cp.reasoning_len); }
+    if (tool_calls) { jw_key(&w, "tool_calls"); jw_raw(&w, tool_calls); }
+    jw_obj_end(&w);
+    jw_arr_end(&w);
+    char perr[64];
+    jval *one = json_parse(w.buf, strlen(w.buf), perr, sizeof(perr));
+    jw_free(&w);
+    char *text = one ? chat_render(one, NULL, "none", false) : NULL;
+    json_free(one);
+    if (!text || !*text) { free(text); return NULL; }
+    size_t len = strlen(text);
+    int32_t *ids = asterism_malloc((len + 16) * sizeof(*ids));
+    *n = tok_encode(g->tok, text, len, true, ids, (int)len + 15);
+    free(text);
+    return ids;
+}
+
+static bool disconnected(void *ud) {
+    gen_ctx *g = ud;
+    return g->client_gone || !http_conn_alive(g->c);
+}
+
+static bool ahead_cancelled(void *ud) { return !http_conn_alive(ud); }
+
 // A message being typed: the conversation with it, as the request that sends it will start, read now so the reply
 // starts at once. The body is a chat request; nothing is generated. The end of the message is left out (its last
 // tokens change as more is typed). A busy engine skips it (409): the real request follows anyway. With "save": true
@@ -712,6 +745,7 @@ static void handle_read_ahead(http_req *r, http_conn *c) {
     if (!msgs || msgs->type != JARR) { send_error(c, 400, "messages must be an array"); json_free(req); return; }
     const char *effort = json_str(json_get(req, "reasoning_effort"), g_srv.effort);
     const bool save = json_bool(json_get(req, "save"), false);
+    const bool agent = json_get(req, "asterism_thinking_tokens") != NULL;
     int n;
     int32_t *ids = chat_tokens(msgs, json_get(req, "tools"), effort, false, &n, err, sizeof(err));
     json_free(req);
@@ -741,7 +775,11 @@ static void handle_read_ahead(http_req *r, http_conn *c) {
     gen_opts go;
     memset(&go, 0, sizeof(go));
     go.read_only = true;
-    const int rc = engine_generate(g_srv.eng, ids, n, &go, NULL, NULL, &res);
+    go.background = true;
+    go.cancelled = ahead_cancelled;
+    int32_t *continued = !save && agent ? chat_continue(&g_srv.prefix, ids, &n) : NULL;
+    const int rc = engine_generate(g_srv.eng, continued ? continued : ids, n, &go, NULL, c, &res);
+    free(continued);
     if (rc == 0 && save) engine_save_state(g_srv.eng);
     publish_diag(true);
     pthread_mutex_unlock(&g_srv.mu);
@@ -825,6 +863,15 @@ static void handle_completion(http_req *r, http_conn *c, bool chat, bool anthrop
     gen_opts go;
     memset(&go, 0, sizeof(go));
     parse_sampling(req, &go);
+    // The built-in agent keeps complete assistant messages, including reasoning.
+    const jval *budget = json_get(req, "asterism_thinking_tokens");
+    const bool agent = chat && budget && budget->type == JNUM;
+    if (agent && chat_thinking_enabled(effort)) {
+        const double limit = json_num(budget, 0);
+        go.thinking_end = tok_find(tok, "</think>");
+        go.thinking_nl = tok_find(tok, "\n");
+        if (go.thinking_end >= 0 && limit >= 1 && limit < go.max_tokens) go.thinking_limit = (int)limit;
+    }
     const int32_t stop_ids[2] = {engine_eos(g_srv.eng), engine_eot(g_srv.eng)};
     go.stop_ids = stop_ids;
     go.n_stop = 2;
@@ -842,6 +889,9 @@ static void handle_completion(http_req *r, http_conn *c, bool chat, bool anthrop
     g.created = (long)time(NULL);
     g.t_start = asterism_now();
     if (g.stream && chat && !anthropic) go.on_prefill = on_prefill;
+    // In local agent requests the tool signatures are in the system text.
+    // Keep the full schema for argument typing and tool/parameter name repair.
+    if (agent && !tools) tools = json_get(req, "asterism_tool_schemas");
     chat_parser_init(&g.cp, chat && chat_thinking_enabled(effort), chat ? tools : NULL);
     const jval *stop = json_get(req, "stop");
     if (stop && stop->type == JSTR && stop->len) g.stops[g.n_stops++] = stop->str;
@@ -907,13 +957,15 @@ static void handle_completion(http_req *r, http_conn *c, bool chat, bool anthrop
     gen_result res;
     memset(&res, 0, sizeof(res));
     pthread_mutex_lock(&g_srv.mu);
-    if (sends_reasoning >= 0) g_srv.keeps_reasoning = sends_reasoning;
-    const bool keeps_reasoning = g_srv.keeps_reasoning;
-    int rc = engine_generate(g_srv.eng, ids, n, &go, on_token, &g, &res);
+    if (!agent && sends_reasoning >= 0) g_srv.keeps_reasoning = sends_reasoning;
+    const bool keeps_reasoning = agent || g_srv.keeps_reasoning;
+    go.background = json_bool(json_get(req, "asterism_background"), false);
+    if (g.stream) go.cancelled = disconnected;
+    int actual = n;
+    int32_t *continued = agent ? chat_continue(&g_srv.prefix, ids, &actual) : NULL;
+    int rc = engine_generate(g_srv.eng, continued ? continued : ids, actual, &go, on_token, &g, &res);
+    free(continued);
     publish_diag(true);
-    pthread_mutex_unlock(&g_srv.mu);
-    engine_images_done(g_srv.eng, ids, n);
-    free(ids);
 
     char *tool_calls = NULL;
     const char *dr = "", *dc = "";
@@ -927,6 +979,26 @@ static void handle_completion(http_req *r, http_conn *c, bool chat, bool anthrop
     // ends as "length", like any other reply cut there.
     if (tool_calls && res.finish_reason && !strcmp(res.finish_reason, "length")) { free(tool_calls); tool_calls = NULL; }
     const char *finish = g.stopped_by_string ? "stop" : tool_calls ? "tool_calls" : res.finish_reason ? res.finish_reason : "stop";
+    // Match the exact next serialization, but keep the tokens the model actually
+    // generated (including noncanonical BPE splits, spacing and tool syntax).
+    // Only the delimiter and the new message need a forward pass. Publish this
+    // before DONE so even a very fast next tool cannot race the cache update.
+    if (agent && !rc && !g.client_gone && !g.stopped_by_string && strcmp(finish, "length") &&
+        (g.cp.content_len || tool_calls)) {
+        int hn, cap, rn = 0;
+        const int32_t *history = engine_history(g_srv.eng, &hn, &cap);
+        int32_t *rid = reply_ids(&g, tool_calls, true, &rn);
+        const int start = tok_find(tok, "<|im_start|>");
+        int at = n - 1;
+        while (at > 0 && ids[at] != start) at--;
+        // The stop token is sampled but is not forwarded into the model.
+        if (hn == actual + res.gen_tokens && rn >= 2 && rid[rn - 2] == stop_ids[0])
+            chat_prefix_save(&g_srv.prefix, ids, at, rid, rn, history, hn, cap);
+        free(rid);
+    }
+    pthread_mutex_unlock(&g_srv.mu);
+    engine_images_done(g_srv.eng, ids, n);
+    free(ids);
     if (rc != 0 && !g.client_gone) {
         if (g.stream && anthropic)
             http_sse_event(c, "error", "{\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"generation failed\"}}");
@@ -1065,40 +1137,19 @@ static void handle_completion(http_req *r, http_conn *c, bool chat, bool anthrop
     // While the client runs its tools or the user reads, read what comes back: this reply as an assistant message,
     // with its reasoning when the client sent some back last time (most clients do not). The first step of a
     // conversation has no assistant message to tell, so the habit is kept from the client's earlier requests.
-    if (chat && rc == 0 && !g.client_gone && !g.stopped_by_string && strcmp(finish, "length") &&
+    if (!agent && !go.background && chat && rc == 0 && !g.client_gone && !g.stopped_by_string && strcmp(finish, "length") &&
         (g.cp.content_len || tool_calls)) {
-        jw w;
-        jw_init(&w);
-        jw_arr(&w);
-        jw_obj(&w);
-        jw_kstr(&w, "role", "assistant");
-        jw_key(&w, "content");
-        jw_strn(&w, g.cp.content ? g.cp.content : "", g.cp.content_len);
-        if (keeps_reasoning && g.cp.reasoning_len) { jw_key(&w, "reasoning_content"); jw_strn(&w, g.cp.reasoning, g.cp.reasoning_len); }
-        if (tool_calls) { jw_key(&w, "tool_calls"); jw_raw(&w, tool_calls); }
-        jw_obj_end(&w);
-        jw_arr_end(&w);
-        char perr[64];
-        jval *one = json_parse(w.buf, strlen(w.buf), perr, sizeof(perr));
-        jw_free(&w);
-        char *text = one ? chat_render(one, NULL, "none", false) : NULL;
-        if (text && *text) {
-            const size_t tl = strlen(text);
-            const int tcap = (int)tl + 16;
-            int32_t *rid = asterism_malloc(sizeof(int32_t) * (size_t)tcap);
-            int rn = tok_encode(tok, text, tl, true, rid, tcap - 1);
-            const int im_start = tok_find(tok, "<|im_start|>");
-            if (rn > 0 && im_start >= 0) {
-                rid[rn++] = im_start;            // whatever comes next opens with it
-                pthread_mutex_lock(&g_srv.mu);
-                engine_realign(g_srv.eng, res.seq, rid, rn);
-                publish_diag(true);
-                pthread_mutex_unlock(&g_srv.mu);
-            }
-            free(rid);
+        int rn = 0;
+        int32_t *rid = reply_ids(&g, tool_calls, keeps_reasoning, &rn);
+        const int im_start = tok_find(tok, "<|im_start|>");
+        if (rn > 0 && im_start >= 0) {
+            rid[rn++] = im_start;
+            pthread_mutex_lock(&g_srv.mu);
+            engine_realign(g_srv.eng, res.seq, rid, rn);
+            publish_diag(true);
+            pthread_mutex_unlock(&g_srv.mu);
         }
-        free(text);
-        json_free(one);
+        free(rid);
     }
     free(tool_calls);
     free(g.text);
@@ -1221,5 +1272,6 @@ int server_run(asterism_engine *e, const char *host, int port, const char *api_k
     fprintf(stderr, "asterism: serving on http://%s:%d  (web UI, /api, /v1/chat/completions, /v1/diag, /metrics)\n", host, port);
     int rc = http_serve(host, port, handle, NULL, &g_srv.stop);
     agent_stop();
+    chat_prefix_free(&g_srv.prefix);
     return rc;
 }

@@ -4,6 +4,7 @@
 #define ASTERISM_CHAT_H
 
 #include <stdbool.h>
+#include <stdint.h>
 #include <stddef.h>
 
 #include "json.h"
@@ -16,6 +17,17 @@ char *chat_render(const jval *messages, const jval *tools, const char *effort, b
 bool chat_is_image(const jval *part);
 // true when the rendered generation prompt leaves the model inside a <think> block
 bool chat_thinking_enabled(const char *effort);
+
+// Local agent only. Match the entire serialized history before continuing from
+// the actual generated token stream. Never substitute a partial or edited turn.
+typedef struct {
+    int32_t *rendered, *generated;
+    int rendered_n, generated_n, capacity;
+} chat_prefix;
+void chat_prefix_free(chat_prefix *p);
+void chat_prefix_save(chat_prefix *p, const int32_t *prompt, int before_reply, const int32_t *reply, int rn,
+                      const int32_t *history, int hn, int capacity);
+int32_t *chat_continue(const chat_prefix *p, const int32_t *ids, int *n);
 
 // Incremental parser of the model's raw output.
 typedef enum { CP_START, CP_THINK, CP_CONTENT, CP_TOOL } chat_phase;

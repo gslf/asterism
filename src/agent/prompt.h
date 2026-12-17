@@ -6,13 +6,14 @@
 #include "store.h"
 
 // The system text: the same for every session, so the engine reuses its reading (with the tools) across sessions.
-char *prompt_system(void);
+// Pass tools_json(true) for the local engine, NULL for an external model.
+char *prompt_system(const char *local_tools);
 
 // What the model must know about one session: project, work folder, the user's rules, how many memories there are,
 // the project's diary, then the session's files folder and the date it started. It goes in front of the first
 // message of each request. The part before the session's own is the same for every new session of the project:
 // prompt_context_project, which the night work reads ahead (night.h).
-char *prompt_context(const session_info *s, const project *p, const char *workdir, const char *files);
+char *prompt_context(const session_info *s, const project *p, const char *workdir, const char *files, bool preview);
 char *prompt_context_project(const project *p);
 
 // The streaming chat request: the system text, the session's context, the session's messages and the tools (a JSON
@@ -22,6 +23,11 @@ char *prompt_context_project(const project *p);
 #define PROMPT_PICTURES 24
 char *prompt_request(const char *system, const char *session, const jval *msgs, const char *effort, const char *tools,
                      const char *ask, int max_tokens, bool pictures);
+
+// For a nonnegative thinking budget use prompt_system(tools) and the built-in
+// server. Full schemas go to the parser only. Negative selects the external API.
+char *prompt_bounded(const char *system, const char *session, const jval *msgs, const char *effort, const char *tools,
+                     const char *ask, int max_tokens, bool pictures, int thinking);
 
 // Compaction. A compaction is a message {"role":"user","compact":true,"kept":K,"content":LEDGER,"summary":S} at the end of the
 // session: from then on the prompt is the ledger, then the messages from K on (compaction messages left out).

@@ -41,6 +41,9 @@ build/%.o: src/%.c $(HDR)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
+build/agent/tools/ui.o tests/test_agent: src/agent/tools/ui.py
+build/agent/tools/shell.o tests/test_agent: src/agent/tools/terminal.py
+
 build/server.o: src/server.c $(HDR) web/index.html web/style.css web/app.js build/app.wasm
 	$(CC) $(CFLAGS) --embed-dir=build -c $< -o $@
 

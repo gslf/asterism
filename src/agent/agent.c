@@ -26,7 +26,7 @@ bool agent_start(const agent_opts *o, char *err, size_t errlen) {
     free(dir);
     if (!ok) return false;
     g_engine = o->engine;
-    run_init(o->model_url, o->api_key);
+    run_init(o->model_url, o->api_key, o->engine);
     asters_start();
     goal_resume_all();   // goals that were running when the server stopped
     night_start(o->engine);

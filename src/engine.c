@@ -1177,6 +1177,12 @@ void engine_close(asterism_engine *e) {
 tokenizer *engine_tokenizer(asterism_engine *e) { return e->tok; }
 const char *engine_model_name(asterism_engine *e) { return e->model_name; }
 const char *engine_chat_template(asterism_engine *e) { return e->chat_template; }
+const int32_t *engine_history(const asterism_engine *e, int *n, int *capacity) {
+    *n = e->n_past;
+    *capacity = e->ctx;
+    return e->hist;
+}
+
 int engine_eos(asterism_engine *e) { (void)e; return Q_IM_END; }
 int engine_eot(asterism_engine *e) { (void)e; return Q_EOS; }
 const char *engine_state(asterism_engine *e) { return e->state; }
@@ -1237,15 +1243,19 @@ static void forward_tracked(asterism_engine *e, const int32_t *tok, int n, const
     mtp_fill(e, p0, n, xp);
 }
 
-static void prefill(asterism_engine *e, const int32_t *toks, int from, int to) {
+static bool prefill(asterism_engine *e, const int32_t *toks, int from, int to) {
+    const gen_opts *opts = e->pf_opts;
+    const int batch = opts && opts->background && Q_MAX_T > 64 ? 64 : Q_MAX_T;
     for (int i = from; i < to;) {
-        const int n = to - i < Q_MAX_T ? to - i : Q_MAX_T;
+        if (opts && opts->cancelled && opts->cancelled(e->pf_ud)) return false;
+        const int n = to - i < batch ? to - i : batch;
         forward_tracked(e, toks + i, n, NULL, 0, NULL);
         g_diag.tokens_prefilled += (uint64_t)n;
         g_diag.phase_tokens[PH_PREFILL] += (uint64_t)n;
         i += n;
         if (e->pf_opts && e->pf_opts->on_prefill) e->pf_opts->on_prefill(e->pf_ud, e->n_past - e->pf_from, e->pf_total);
     }
+    return !opts || !opts->cancelled || !opts->cancelled(e->pf_ud);
 }
 
 typedef struct { int n; int idx[64]; float prob[64]; float *dense; } dist;  // a sampling distribution, dense view
@@ -1273,6 +1283,7 @@ int engine_generate(asterism_engine *e, const int32_t *prompt, int n_prompt, con
                     gen_result *res) {
     memset(res, 0, sizeof(*res));
     res->prompt_tokens = n_prompt;
+    if (g->cancelled && g->cancelled(ud)) { res->finish_reason = "cancelled"; return -1; }
     if (n_prompt <= 0) { res->finish_reason = "stop"; return 0; }
     if (n_prompt >= e->ctx) { res->finish_reason = "length"; return -1; }
     g_diag.requests++;
@@ -1331,13 +1342,13 @@ int engine_generate(asterism_engine *e, const int32_t *prompt, int n_prompt, con
     float *pd = asterism_calloc(Q_VOCAB, sizeof(float)), *qd = asterism_calloc((size_t)Q_SPEC_MAX * Q_VOCAB, sizeof(float));
     const int opening = psnap_boundary(e, prompt, n_prompt);
     if (opening > e->n_past && opening < n_prompt) {  // the opening ends inside the part to evaluate: save it there
-        prefill(e, prompt, e->n_past, opening);
+        if (!prefill(e, prompt, e->n_past, opening)) goto cancelled;
         psnap_save(e, prompt);
     }
     // a prompt read ahead ends with the message being typed, with no reply opened after it
     const int last_msg = g->read_only ? last_im_start(prompt, n_prompt) : last_message_start(prompt, n_prompt);
     if (last_msg > 0 && last_msg >= e->n_past && last_msg < n_prompt) {
-        prefill(e, prompt, e->n_past, last_msg);
+        if (!prefill(e, prompt, e->n_past, last_msg)) goto cancelled;
         mark_save(e);
         if (user_turn(e, prompt, n_prompt, last_msg)) rmark_save(e, prompt);
     }
@@ -1354,7 +1365,7 @@ int engine_generate(asterism_engine *e, const int32_t *prompt, int n_prompt, con
             e->tail_at = last_msg;
         }
     }
-    prefill(e, prompt, e->n_past, n_prompt - 1);
+    if (!prefill(e, prompt, e->n_past, n_prompt - 1)) goto cancelled;
     e->pf_opts = NULL;
     checkpoint_save(e);
     if (g->read_only) {
@@ -1393,8 +1404,19 @@ int engine_generate(asterism_engine *e, const int32_t *prompt, int n_prompt, con
     diag_add(DG_SAMPLE, -1, ts, 0, 0);
     res->ttft = asterism_now() - t0;
     g_diag.ttft_last = res->ttft;
+    int thinking = g->thinking_limit;
     int m = 1;  // rows of the last main forward in e->X: positions n_past - m .. n_past - 1, their MTP slots pending
     for (;;) {
+        // Force only the delimiter, never truncate a tool call. Drafts must not straddle this boundary.
+        if (thinking && res->gen_tokens >= thinking) {
+            // Match the chat template's newline before </think>. A missing newline makes the
+            // next tool result invalidate the entire reply, including large file writes.
+            size_t len;
+            const char *last = tok_piece(e->tok, e->hist[e->n_past - 1], &len);
+            bool newline = len && last[len - 1] == '\n';
+            tok = res->gen_tokens == thinking && !newline && g->thinking_nl >= 0 ? g->thinking_nl : g->thinking_end;
+        }
+        if (tok == g->thinking_end) thinking = 0;
         if (is_stop(g, tok)) { res->finish_reason = "stop"; break; }
         res->gen_tokens++;
         diag_token_emitted();
@@ -1403,6 +1425,8 @@ int engine_generate(asterism_engine *e, const int32_t *prompt, int n_prompt, con
         const int P = e->n_past;
         if (P + 1 >= e->ctx) { res->finish_reason = "length"; break; }
         int k = K;
+        if (thinking && res->gen_tokens >= thinking) k = 0;
+        else if (thinking && k > thinking - res->gen_tokens) k = thinking - res->gen_tokens;
         if (k > g->max_tokens - res->gen_tokens) k = g->max_tokens - res->gen_tokens;
         if (P + k + 1 >= e->ctx) k = 0;
         if (use_mtp(e) && e->mtp_valid != P - m) k = 0;
@@ -1483,6 +1507,7 @@ int engine_generate(asterism_engine *e, const int32_t *prompt, int n_prompt, con
         int keep_i = a;
         bool stop = false;
         for (int i = 1; i <= a; i++) {
+            if (vt[i] == g->thinking_end) thinking = 0;
             if (is_stop(g, vt[i])) { res->finish_reason = "stop"; keep_i = i - 1; stop = true; break; }
             res->gen_tokens++;
             diag_token_emitted();
@@ -1517,6 +1542,18 @@ int engine_generate(asterism_engine *e, const int32_t *prompt, int n_prompt, con
     free(qd);
     e->state = "idle";
     return 0;
+
+cancelled:
+    // Only completed batches are in the cache. Never label one as the requested checkpoint.
+    e->pf_opts = NULL;
+    e->tail_at = -1;
+    e->state = "idle";
+    res->finish_reason = "cancelled";
+    free(logits);
+    free(qlog);
+    free(pd);
+    free(qd);
+    return -1;
 }
 
 float *engine_eval_logits_ex(asterism_engine *e, const int32_t *tokens, int n, int last, bool stepwise) {
@@ -1598,9 +1635,15 @@ void engine_realign(asterism_engine *e, uint64_t seq, const int32_t *reply, int 
     bool on_path = from <= to && (!use_mtp(e) || e->mtp_valid == from - 1);
     for (int i = at; on_path && i < from; i++) on_path = e->hist[i] == seqv[i];
     if (!on_path) {
-        mark_restore(e);
-        e->ck_pos = -1;      // the attention entries after the mark are about to be replaced
-        from = at;
+        // The last prompt token is usually much closer than the last message boundary.
+        if (e->ck_pos > at && e->ck_pos <= to &&
+            !memcmp(e->hist + at, seqv + at, (size_t)(e->ck_pos - at) * sizeof(*seqv))) {
+            checkpoint_restore(e);
+        } else {
+            mark_restore(e);
+            e->ck_pos = -1;
+        }
+        from = e->n_past;
     }
     const double t0 = asterism_now();
     e->state = "prefill";

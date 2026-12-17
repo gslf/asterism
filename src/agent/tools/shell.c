@@ -20,18 +20,21 @@ char *tool_run_command(const tool_ctx *c, const jval *a, bool *ok) {
     long long t = arg_int(a, "timeout", background ? 3600 : 120);
     const long long most = background ? 86400 : 1800;
     t = t < 1 ? 1 : t > most ? most : t;
-    const char *shell = os_exists("/bin/bash") ? "/bin/bash" : "/bin/sh";
-    char *plain[] = {(char *)shell, "-c", (char *)cmd, NULL}, **box = NULL;
+    const bool bash = os_exists("/bin/bash");
+    const char *shell = bash ? "/bin/bash" : "/bin/sh";
+    char *script = bash ? tool_printf("set -o pipefail; %s", cmd) : strdup(cmd);
+    char *plain[] = {(char *)shell, "-c", script, NULL}, **box = NULL;
     if (sandbox_ready() && !arg_bool(a, "outside_sandbox", false)) {
         settings st;
         settings_get(&st);
-        box = sandbox_argv(shell, cmd, c->workdir, c->files_dir, st.sandbox_net);
+        box = sandbox_argv(shell, script, c->workdir, c->files_dir, st.sandbox_net);
     }
     if (background) {
         char log[1200], err[200];
         const int id = jobs_start(c->session, cmd, box ? box : plain, c->workdir, (double)t, log, sizeof(log), err,
                                   sizeof(err));
         sandbox_free(box);
+        free(script);
         if (id < 0) return tool_printf("error: %s", err);
         *ok = true;
         return tool_printf("Started as background command %d. You are told when it ends, also after this turn. Its "
@@ -40,6 +43,7 @@ char *tool_run_command(const tool_ctx *c, const jval *a, bool *ok) {
     os_result r;
     const int rc = os_run(box ? box : plain, c->workdir, NULL, 0, (double)t, 8 << 20, c->cancel, &r);
     sandbox_free(box);
+    free(script);
     if (rc != 0) {
         char *e = tool_printf("error: %s", r.out);
         os_result_free(&r);
@@ -62,7 +66,7 @@ char *tool_run_command(const tool_ctx *c, const jval *a, bool *ok) {
         free(res);
         res = tool_printf("(no output) %s", status);
     }
-    *ok = r.status == 0;
+    *ok = !r.cancelled && !r.timed_out && r.status == 0;
     os_result_free(&r);
     return res;
 }
@@ -83,4 +87,53 @@ tool_risk risk_run_command(const tool_ctx *c, const jval *a) {
     if (judge_reads_only(c, arg_str(a, "command", ""))) return RISK_READ;
     if (sandbox_ready() && !arg_bool(a, "outside_sandbox", false)) return RISK_WRITE;   // it can only change the work folder
     return RISK_EXEC;
+}
+
+tool_risk risk_test_terminal(const tool_ctx *c, const jval *a) {
+    return sandbox_ready() ? RISK_WRITE : RISK_EXEC;
+}
+
+char *tool_test_terminal(const tool_ctx *c, const jval *a, bool *ok) {
+    static const char driver[] = {
+#embed "terminal.py"
+    };
+    const char *keys[] = {"command", "peer", "send", "expect", "reply"};
+    jw args;
+    jw_init(&args);
+    jw_obj(&args);
+    for (int i = 0; i < 5; i++) {
+        const char *v = arg_str(a, keys[i], "");
+        if ((!*v && (i == 0 || i == 2)) || strlen(v) > 1024 || strpbrk(v, "\n\r")) {
+            jw_free(&args);
+            return tool_printf("error: %s must be a single line of up to 1024 bytes", keys[i]);
+        }
+        jw_kstr(&args, keys[i], v);
+    }
+    jw_obj_end(&args);
+    if (!*arg_str(a, "peer", "") && (!*arg_str(a, "expect", "") || *arg_str(a, "reply", ""))) {
+        jw_free(&args);
+        return tool_printf("error: for a single program supply expect and omit reply");
+    }
+
+    // Only the embedded driver is executed. Model arguments travel as JSON on stdin.
+    char cmd[128];
+    snprintf(cmd, sizeof(cmd), "exec /usr/bin/python3 -I -c 'import sys; exec(sys.stdin.buffer.read(%zu))'", sizeof(driver));
+    char *input = malloc(sizeof(driver) + args.len);
+    memcpy(input, driver, sizeof(driver));
+    memcpy(input + sizeof(driver), args.buf, args.len);
+    char *plain[] = {"/bin/sh", "-c", cmd, NULL}, **box = NULL;
+    if (sandbox_ready()) {
+        settings st;
+        settings_get(&st);
+        box = sandbox_argv("/bin/sh", cmd, c->workdir, c->files_dir, st.sandbox_net);
+    }
+    os_result r;
+    int rc = os_run(box ? box : plain, c->workdir, input, sizeof(driver) + args.len, 12, 4096, c->cancel, &r);
+    sandbox_free(box);
+    free(input);
+    jw_free(&args);
+    *ok = !rc && !r.cancelled && !r.timed_out && r.status == 0;
+    char *out = tool_printf("%s%s", r.out, r.cancelled ? "stopped by the user" : r.timed_out ? "terminal test timed out" : "");
+    os_result_free(&r);
+    return out;
 }

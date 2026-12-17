@@ -15,40 +15,40 @@
 #define STR(desc) "{\"type\":\"string\",\"description\":\"" desc "\"}"
 #define INT(desc) "{\"type\":\"integer\",\"description\":\"" desc "\"}"
 #define BOOL(desc) "{\"type\":\"boolean\",\"description\":\"" desc "\"}"
-#define PATH STR("relative to the work folder, or absolute")
+#define PATH STR("project-relative or absolute")
 
-#define RUN_DESC                                                                                                   \
-    "Run a shell command (bash -c) in the work folder; returns its output and exit code. It is not interactive: "  \
-    "standard input is empty."
+#define RUN_DESC "Run noninteractive Bash with pipefail. Returns output and exit status. Prefer test_ui or " \
+                 "test_terminal for interactive checks."
 #define RUN_PARAMS(more)                                                                                           \
-    "{\"type\":\"object\",\"properties\":{\"command\":" STR("the command line")                                    \
-    ",\"timeout\":" INT("seconds before it is stopped (default 120, at most 1800; in the background 3600 and 86400)") \
-    ",\"background\":" BOOL("run it in the background and go on: you are told when it ends, also after this turn. "      \
-                         "For servers and long builds")                                                              \
+    "{\"type\":\"object\",\"properties\":{\"command\":" STR("command line")                                        \
+    ",\"timeout\":" INT("seconds, default/max 120/1800 or 3600/86400 in background")                                \
+    ",\"background\":" BOOL("notify on completion, for servers or long builds")                                     \
     more ",\"required\":[\"command\"]}"
-// With the sandbox (sandbox.c) the command learns where it runs, and how to leave it.
-#define RUN_SANDBOXED                                                                                              \
-    RUN_DESC " It runs in a sandbox: it can change files only in the work folder and the files folder, /tmp is its "  \
-    "own, and the network is off unless the user turned it on. With outside_sandbox it runs on the system as it is, " \
-    "after the user's OK: only for what the sandbox prevents."
-
-#define SKILL_DESC                                                                                                 \
-    "Skills are instructions for one kind of task, written down before. action use: name gives its instructions "   \
-    "(and its files, which you can read). action create: name, description and instructions save a new one, when "  \
-    "the user asks for it. "
+#define RUN_SANDBOXED RUN_DESC " Sandbox writes only project and session files, private /tmp, network off by " \
+                               "default. Request outside_sandbox only if blocked."
+#define UI_PARAMS(kinds) \
+     "{\"type\":\"object\",\"properties\":{\"kind\":{\"type\":\"string\",\"enum\":" kinds "}," \
+     "\"path\":" STR("web file, default index.html") ",\"command\":" STR("GUI/TUI program and arguments, no shell") \
+     ",\"steps\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"inspect, key:Enter, text:abc, " \
+     "click:x,y, click:#id, tap:canvas, wait:ms, expect:text, assert:JS, changed, exit:0 (GUI/TUI)\"}," \
+     "\"width\":{\"type\":\"integer\"},\"height\":{\"type\":\"integer\"},\"screenshot\":{\"type\":\"boolean\"}}," \
+     "\"required\":[\"steps\"]}"
+#define SKILL_PARAMS(extra_actions, extra_required) \
+     "{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"use\",\"create\"" extra_actions "]}" \
+     ",\"name\":" STR("the skill's name: lowercase words joined by -") ",\"description\":" STR("when to use it, in one line") \
+     ",\"instructions\":" STR("the steps, commands and files that work, in Markdown") "},\"required\":[\"action\"" extra_required "]}"
+#define SKILL_DESC "Use a skill by name when relevant. Create one with description and instructions on request. "
 
 static const tool TOOLS[] = {
     {"plan",
-     "Make the plan of a task that takes several steps, and keep it current: one step in_progress at a time, "
-     "completed as soon as it is done. Give the whole list each time. The user sees the plan, and the turn goes on "
-     "until every step is completed.",
+     "Give the complete short plan for complex tasks. Keep one step active. Mark finished steps completed "
+     "before concluding.",
      "{\"type\":\"object\",\"properties\":{\"steps\":{\"type\":\"array\",\"items\":{\"type\":\"object\","
      "\"properties\":{\"step\":" STR("what to do, in a few words") ",\"status\":{\"type\":\"string\",\"enum\":"
      "[\"pending\",\"in_progress\",\"completed\"]}},\"required\":[\"step\",\"status\"]}}},\"required\":[\"steps\"]}",
      RISK_NONE, NULL, tool_plan},
     {"ask_user",
-     "Ask the user a question and wait for the answer, when you need a decision only they can make. Give the likely "
-     "answers as options; they can also answer in their own words. Do not ask what the request already says.",
+     "Ask for a missing decision only the user can make. Wait for their reply.",
      "{\"type\":\"object\",\"properties\":{\"question\":" STR("the question, short") ",\"options\":{\"type\":\"array\","
      "\"items\":{\"type\":\"string\"},\"description\":\"up to 6 likely answers, each a few words\"}},"
      "\"required\":[\"question\"]}",
@@ -64,15 +64,13 @@ static const tool TOOLS[] = {
      "},\"required\":[\"path\",\"content\"]}",
      RISK_WRITE, risk_write_path, tool_write_file},
     {"edit_file",
-     "Replace an exact piece of text in a file. old_text must occur exactly once unless replace_all is true: "
-     "include enough surrounding lines to make it unique.",
+     "Replace exact text. Include enough context to match once unless replace_all is true.",
      "{\"type\":\"object\",\"properties\":{\"path\":" PATH ",\"old_text\":" STR("text to replace, exactly as in the file")
      ",\"new_text\":" STR("replacement") ",\"replace_all\":" BOOL("replace every occurrence")
      "},\"required\":[\"path\",\"old_text\",\"new_text\"]}",
      RISK_WRITE, risk_write_path, tool_edit_file},
     {"list_files",
-     "List a folder. With pattern, find the files under it whose path matches a glob (* and ? within a name, ** "
-     "for any folders), e.g. **/*.c.",
+     "List a folder or find matching paths with a glob, e.g. **/*.c.",
      "{\"type\":\"object\",\"properties\":{\"path\":" STR("folder (default: the work folder)")
      ",\"pattern\":" STR("glob to find files") ",\"depth\":" INT("folder levels to list (default 2)") "}}",
      RISK_READ, NULL, tool_list_files},
@@ -88,13 +86,26 @@ static const tool TOOLS[] = {
      "{\"type\":\"object\",\"properties\":{\"path\":" PATH "},\"required\":[\"path\"]}",
      RISK_EXEC, NULL, tool_delete_path},
     {"run_command", RUN_DESC, RUN_PARAMS("}"), RISK_EXEC, risk_run_command, tool_run_command},
+    {"test_ui",
+     "Test a local web game/page in Chromium, GUI in a private desktop or TUI in tmux. Offline, read-only project. "
+     "Start with [inspect] for visible text and controls or send inputs and end with a check. Checks retry for 3s. Cleanup is automatic, omit quit keys. "
+     "expect reads visible text (GUI OCR), assert is a boolean JS expression. For touch use tap, not click (mouse).",
+     UI_PARAMS("[\"web\",\"gui\",\"tui\"]"), RISK_WRITE, NULL, tool_test_ui},
+    {"test_terminal",
+     "Check one console program (command, send, expect) or two peers on loopback. Peer starts first. Send "
+     "from command, reply from peer with distinct text. Checks both directions. No shell.",
+     "{\"type\":\"object\",\"properties\":{\"command\":" STR("program and arguments")
+     ",\"peer\":" STR("optional second program and arguments")
+     ",\"send\":" STR("one line to type into command, Enter added")
+     ",\"expect\":" STR("text to see in peer (default: send) or in command when alone")
+     ",\"reply\":" STR("optional line to type into peer and verify in command")
+     "},\"required\":[\"command\",\"send\"]}", RISK_EXEC, risk_test_terminal, tool_test_terminal},
     {"jobs", "The background commands of this session: action list shows them, action stop ends one by its number.",
      "{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"list\",\"stop\"]},\"id\":"
      INT("the number of the command, for stop") "},\"required\":[\"action\"]}",
      RISK_NONE, NULL, tool_jobs},
     {"goal",
-     "Record progress on the session's long goal (the user sets it; you work on it step by step): action progress "
-     "with a short note of a part you finished; action done, with a note, once the whole goal is reached and checked.",
+     "Report progress on a user-set goal. Use done only when the entire goal is verified.",
      "{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"progress\",\"done\"]},"
      "\"note\":" STR("what was finished, in one line") "},\"required\":[\"action\",\"note\"]}",
      RISK_NONE, NULL, tool_goal},
@@ -106,9 +117,8 @@ static const tool TOOLS[] = {
      "\"description\":\"the tool's arguments\"}},\"required\":[\"action\"]}",
      RISK_EXEC, risk_mcp, tool_mcp},
     {"web",
-     "The web. action search: find pages (query). fetch: a page or file as text (url). render: a page as text after "
-     "its JavaScript ran, when fetch gives an empty page (url, or a path of a local page). screenshot: a picture of "
-     "a page, saved in the files folder and shown to you (url or path, width and height in pixels), to see how it looks.",
+     "Search by query, fetch text by URL, render JavaScript, or take a screenshot of a URL or file. Use "
+     "test_ui to interact with local apps.",
      "{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"search\",\"fetch\",\"render\","
      "\"screenshot\"]},\"query\":" STR("what to search for") ",\"url\":" STR("http or https address, or a path")
      ",\"width\":" INT("screenshot width, default 1280") ",\"height\":" INT("screenshot height, default 800")
@@ -118,11 +128,8 @@ static const tool TOOLS[] = {
      "{\"type\":\"object\",\"properties\":{\"text\":" STR("the message") "},\"required\":[\"text\"]}",
      RISK_READ, NULL, tool_notify},
     {"asters",
-     "Manage asters, agents that run on a schedule. action list shows them; create needs name, schedule and "
-     "prompt; delete needs id. Schedules: 'every 30m', 'every 2h', 'every day at 08:00', 'every mon,fri at 09:30', "
-     "'every weekday at 18:00'. An optional check command runs first; with when set to fails, succeeds or changes, "
-     "the aster wakes only on that result of the check. An optional until command ends it: when it succeeds, before "
-     "a run, the aster turns off (e.g. every 10m until the tests pass).",
+     "Schedule agents. Create with name, prompt and schedule like 'every 30m', 'every 2h' or 'every "
+     "mon,fri at 09:30'. Optional check gates runs via when. Delete by id.",
      "{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"list\",\"create\",\"delete\"]}"
      ",\"id\":" STR("aster id, for delete") ",\"name\":" STR("short name") ",\"schedule\":" STR("when it runs")
      ",\"prompt\":" STR("what the aster does on each run") ",\"check\":" STR("shell command run before waking the model")
@@ -130,20 +137,15 @@ static const tool TOOLS[] = {
      ",\"when\":{\"type\":\"string\",\"enum\":[\"always\",\"fails\",\"succeeds\",\"changes\"]}},\"required\":[\"action\"]}",
      RISK_EXEC, risk_asters, tool_asters},
     {"memory",
-     "Keep what is worth remembering, and find it again. action save: text; scope session (notes for this session, "
-     "kept when it is summarized), project (every session of this project, the default) or global (every session); "
-     "rule true for a standing instruction of the user (\"from now on...\", \"always...\", \"never...\"): rules are "
-     "shown at the start of every session; files: the files a memory is about, so it can tell when they change. "
-     "action search: query (words). action list. action delete: id.",
+     "Save text at session, project (default) or global scope. Link relevant files to track changes. Rules "
+     "persist across sessions. Search by query or delete by id.",
      "{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"save\",\"search\",\"list\",\"delete\"]}"
      ",\"text\":" STR("what to remember") ",\"scope\":{\"type\":\"string\",\"enum\":[\"session\",\"project\",\"global\"]}"
      ",\"rule\":" BOOL("a standing instruction of the user") ",\"files\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}"
      ",\"query\":" STR("words to find") ",\"id\":" STR("memory id, for delete") "},\"required\":[\"action\"]}",
      RISK_NONE, NULL, tool_memory},
     {"skill", SKILL_DESC,
-     "{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"use\",\"create\"]}"
-     ",\"name\":" STR("the skill's name: lowercase words joined by -") ",\"description\":" STR("when to use it, in one line")
-     ",\"instructions\":" STR("the steps, commands and files that work, in Markdown") "},\"required\":[\"action\",\"name\"]}",
+     SKILL_PARAMS("", ",\"name\""),
      RISK_NONE, NULL, tool_skill},
 };
 
@@ -155,17 +157,20 @@ const tool *tool_find(const char *name) {
     return NULL;
 }
 
-char *tools_json(void) {
+char *tools_json(bool local) {
     jw w;
     jw_init(&w);
     jw_arr(&w);
     const bool sandbox = sandbox_ready();
-    char *skills = skills_lines();   // the skills there are: their list changes rarely, so the prefix stays the same
-    char *skill_desc = tool_printf("%s%s%s", SKILL_DESC, skills ? "The skills: " : "There are no skills yet.",
+    char *skills = local ? skills_names() : skills_lines();   // the skills there are: their list changes rarely, so the prefix stays the same
+    char *skill_desc = tool_printf("%s%s%s", local ? "List for details. Create only on request. " : SKILL_DESC,
+                                   skills ? "The skills: " : "There are no skills yet.",
                                    skills ? skills : "");
     free(skills);
     const bool mcp = mcp_configured();   // without servers the tool is left out
     for (size_t i = 0; i < NTOOLS; i++) {
+        if (TOOLS[i].run == tool_test_ui && !test_ui_available(NULL)) continue;
+        if (TOOLS[i].run == tool_test_terminal && !os_exists("/usr/bin/python3")) continue;
         if (TOOLS[i].run == tool_mcp && !mcp) continue;
         const bool run = sandbox && TOOLS[i].run == tool_run_command;
         jw_obj(&w);
@@ -175,7 +180,21 @@ char *tools_json(void) {
         jw_kstr(&w, "name", TOOLS[i].name);
         jw_kstr(&w, "description", run ? RUN_SANDBOXED : TOOLS[i].run == tool_skill ? skill_desc : TOOLS[i].description);
         jw_key(&w, "parameters");
-        jw_raw(&w, run ? RUN_PARAMS(",\"outside_sandbox\":" BOOL("run on the system as it is (asks the user)") "}")
+        if (local && TOOLS[i].run == tool_skill) {
+            jw_raw(&w, SKILL_PARAMS(",\"list\"", ""));
+        } else if (TOOLS[i].run == tool_test_ui) {
+            // Expose only installed backends, even when just tmux is present.
+            const char *kinds[] = {"web", "gui", "tui"};
+            jw kinds_json;
+            jw_init(&kinds_json);
+            jw_arr(&kinds_json);
+            for (int j = 0; j < 3; j++) if (test_ui_available(kinds[j])) jw_str(&kinds_json, kinds[j]);
+            jw_arr_end(&kinds_json);
+            char *params = tool_printf(UI_PARAMS("%s"), kinds_json.buf);
+            jw_raw(&w, params);
+            free(params);
+            jw_free(&kinds_json);
+        } else jw_raw(&w, run ? RUN_PARAMS(",\"outside_sandbox\":" BOOL("run on the system as it is (asks the user)") "}")
                        : TOOLS[i].params);
         jw_obj_end(&w);
         jw_obj_end(&w);
@@ -204,6 +223,14 @@ char *tool_summary(const char *name, const jval *args) {
         char *s = tool_printf("mcp: %.60s/%.60s %.250s", arg_str(args, "server", ""), arg_str(args, "tool", ""), w.buf);
         jw_free(&w);
         return s;
+    }
+    if (!strcmp(name, "test_terminal") || !strcmp(name, "test_ui")) {
+        jw w;
+        jw_init(&w);
+        jw_val(&w, args);
+        char *summary = tool_printf("%s: %s", name, w.buf);
+        jw_free(&w);
+        return summary;
     }
     static const char *keys[] = {"command", "path", "from", "url", "text", "pattern", "action"};
     const char *v = NULL;

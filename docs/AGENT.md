@@ -24,6 +24,8 @@ The engine itself never runs code. The assistant talks to the model through the 
 | `write_file`, `edit_file`, `move_path` | change files in the work folder or the files folder; `write_file` makes PDF, Word and OpenDocument from HTML, Excel from CSV | manual |
 | the same, outside those folders | | manual, auto |
 | `run_command` | a bash command in the work folder, with a time limit, or in the background | see below |
+| `test_ui` | interact with a local web page, desktop window or full-screen terminal in isolation | manual |
+| `test_terminal` | run one or two interactive programs and check their output in separate terminals | same as executing programs |
 | `jobs` | list or stop the background commands | never |
 | `delete_path` | delete a file or folder | manual, auto |
 | `web` | search, fetch a page as text, render it after its JavaScript, take a screenshot the model sees | manual, auto (a page of the work folder: manual) |
@@ -45,6 +47,32 @@ New projects start with the mode set in Settings. If you deny a call, the assist
 
 **Commands** run on Linux in a sandbox (bubblewrap): the system is read-only, only the work folder and the files folder can change, `/tmp` is private, the places of keys are hidden, and there is no network unless Settings allows it. In auto mode a command in the sandbox runs without asking, and so does a command that only reads (`cat`, `grep`, `git status`, … on files of the work folder). A command that needs more asks to run outside the sandbox. Without bubblewrap, every command that does not only read asks.
 
+In auto mode, the assistant receives a warning before requesting a host write under `/tmp` outside the project. Sandboxed commands have their own `/tmp`. Retrying the write still requires permission.
+
+Bash commands run with `pipefail`, so a failed build piped into `tail` reports failure. A pipeline that intentionally closes early can also report a broken pipe.
+
+With the local model in auto or full mode, the session context includes a short sample of top-level project names to help the assistant recognize existing work. This snapshot omits hidden names and file contents and refreshes on compaction.
+
+**Terminal checks** are available on Linux with `/usr/bin/python3`. The helper uses only the standard library. It runs in the same sandbox as commands when available. Without a sandbox it needs permission to execute programs. An Always approval covers the exact arguments, including both programs and input lines.
+
+For one program, provide `command`, `send` and `expect`. For two, the helper starts `peer` first, runs `command` in another terminal, types `send` and checks the peer's new output. Supply `reply` to check the reverse direction. Both terminals are 80×24. Arguments use shell quoting without shell expansion. Each check waits up to four seconds for a substring after removing ANSI control sequences. The helper stops both programs when finished. The helper warns when a simple full-screen redraw emits enough line feeds to scroll the title off the screen. It does not emulate arbitrary cursor movements or judge the layout.
+
+**Interactive checks** use `test_ui` on Linux with bubblewrap and Python 3. The tool exposes a read-only project at `/project`, a private home and temporary directory, and an isolated network with loopback only. It never falls back to the user's desktop. Manual approval covers the exact arguments. A single call has up to 48 steps and 35 seconds.
+
+| Kind | Dependencies and scope | Example arguments |
+| --- | --- | --- |
+| `web` | Matching Chromium and ChromeDriver. Serves static project files on private HTTP, including ES modules. | `{"path":"index.html","steps":["key:Space","key:p","expect:Paused","key:p","assert:state==='play'"]}` |
+| `gui` | Sway, swaymsg, grim, wtype and Tesseract with English data. X11 programs also need Xwayland and libXtst. | `{"kind":"gui","command":"python3 app.py","steps":["click:480,320","expect:Saved"]}` |
+| `tui` | tmux. Reads the current pane, including cursor positioning and redraws. | `{"kind":"tui","command":"./menu","steps":["key:ArrowDown","key:Enter","expect:Settings"]}` |
+
+Use `["inspect"]` to discover visible text and web controls first. This leaves any pending verification open. Commands use argv quoting, without shell expansion. Width and height default to 960×640 pixels or 80×24 terminal cells. Web and GUI support `"screenshot":true` for the final frame, including on failure. Web accepts CSS targets or viewport coordinates for clicks and touch, for example `tap:canvas`. The assertions depend on the actual application. JavaScript assertions must return true. Visible text uses the DOM, case-insensitive OCR or terminal cells. Checks retry for up to three seconds. The driver stops the application automatically. To test a normal GUI or TUI shutdown, end with `exit:0` after the quit action. Browser errors, failed checks and inputs left unchecked fail the run. A screen change alone cannot establish gameplay. Apps requiring external services, project writes or a GPU may need separate integration tests.
+
+The built-in assistant generates short tool signatures from the installed schemas, including optional arguments, enum values and array items. The local server uses the full schemas to parse calls. External model servers still receive the usual OpenAI tool definitions. The local assistant sees sorted skill names and can request descriptions with `skill(action=list)`. Changing only a skill description leaves the shared opening intact.
+
+A fresh engine must evaluate the opening once. With the default state cache, later restarts can restore a matching opening from disk. Changes to tool availability, skill names or the reasoning setting can require a new opening. To measure a true first run, start a separate server with an empty `--state-dir` and `--hotlist off`. Compare the first assistant message's `stats.prompt`, `stats.cached` and `stats.ttft` (seconds) with the same task after restarting the server with that state directory.
+
+The built-in model reuses generated tokens only when the full rendered prefix matches. Edited history or compaction can require another prefill. The session keeps full tool results. The prompt replaces large identical successful reads with a short reference while the original is still in context. Foreground work interrupts idle prefill between batches.
+
 **Background commands** (servers, long builds) return at once; the model is told when they end, also after the turn.
 
 **Web search** uses the SearXNG server set in Settings, else Wikipedia. Rendering and screenshots need Chromium or Chrome; documents need LibreOffice and `pdftotext`.
@@ -58,7 +86,7 @@ With the vision file beside the model (see the [README](../README.md)), the mode
 ## Plans and new messages
 
 - **Plans.** For a task with several steps the assistant first makes a plan. It shows above the message box, with the step in progress. If the model stops with steps left, it is told to finish them. After three reminders with no progress, the turn ends with an error.
-- **Writing while it works.** Your message waits for the next step. The reply being written stops there, and calls not started yet are skipped. A command already running finishes first. Then the model reads your message. `/stop` and the Stop button still end the turn.
+- **Writing while it works.** The **Send** button changes to **Steer** during a turn. Your message waits for the next step. The reply being written stops there, and calls not started yet are skipped. A command already running finishes first. Then the model reads your message. `/stop` and the Stop button still end the turn.
 - **Going in circles.** When the same call gives the same result for the third time in a turn, the model is told to try another way. The fifth time, the turn ends with an error.
 - **Questions.** When only you can decide, the model asks, with likely answers as buttons; you can also answer in your own words.
 - **Long goals.** `/goal TEXT` sets a goal that takes many turns. Each step starts with a clean context and a note of what is done, until the model marks the goal reached. `/goal pause`, `/goal resume` and `/goal drop` act on it.

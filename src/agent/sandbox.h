@@ -9,6 +9,7 @@ bool sandbox_ready(void);   // bubblewrap is there and works here (tried once)
 // The argument list that runs `cmd` with `shell -c` in the sandbox: workdir and files writable, net: with network.
 // NULL-terminated, malloc'ed; free with sandbox_free.
 char **sandbox_argv(const char *shell, const char *cmd, const char *workdir, const char *files, bool net);
+char **sandbox_ui_argv(const char *workdir, const char *capture, const char *driver);
 void sandbox_free(char **argv);
 
 #endif

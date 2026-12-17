@@ -112,6 +112,39 @@ static void render_content(sbuf *s, const jval *content) {
 
 static bool is_ws(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f'; }
 
+void chat_prefix_free(chat_prefix *p) {
+    free(p->rendered);
+    free(p->generated);
+    *p = (chat_prefix){0};
+}
+
+void chat_prefix_save(chat_prefix *p, const int32_t *prompt, int before_reply, const int32_t *reply, int rn,
+                      const int32_t *history, int hn, int capacity) {
+    chat_prefix_free(p);
+    if (rn < 2 || before_reply <= 0 || hn <= 0 || hn >= capacity - 2 || rn >= capacity - before_reply) return;
+    p->capacity = capacity;
+    p->rendered_n = before_reply + rn;
+    p->generated_n = hn + 2;  // include the template closing delimiter and newline
+    p->rendered = asterism_malloc((size_t)p->rendered_n * sizeof(*prompt));
+    memcpy(p->rendered, prompt, (size_t)before_reply * sizeof(*prompt));
+    memcpy(p->rendered + before_reply, reply, (size_t)rn * sizeof(*reply));
+    p->generated = asterism_malloc((size_t)p->generated_n * sizeof(*history));
+    memcpy(p->generated, history, (size_t)hn * sizeof(*history));
+    memcpy(p->generated + hn, reply + rn - 2, 2 * sizeof(*reply));
+}
+
+int32_t *chat_continue(const chat_prefix *p, const int32_t *ids, int *n) {
+    if (!p->rendered || *n <= p->rendered_n || *n >= p->capacity ||
+        memcmp(p->rendered, ids, (size_t)p->rendered_n * sizeof(*ids))) return NULL;
+    int extra = *n - p->rendered_n;
+    if (extra >= p->capacity - p->generated_n) return NULL;
+    int32_t *out = asterism_malloc((size_t)(p->generated_n + extra) * sizeof(*out));
+    memcpy(out, p->generated, (size_t)p->generated_n * sizeof(*out));
+    memcpy(out + p->generated_n, ids + p->rendered_n, (size_t)extra * sizeof(*out));
+    *n = p->generated_n + extra;
+    return out;
+}
+
 // Jinja's `trim` (Python str.strip())
 static char *trimmed(const jval *content, size_t *len) {
     sbuf s = {0};

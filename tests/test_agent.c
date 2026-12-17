@@ -384,6 +384,46 @@ static void test_tools(void) {
     HAS(r, work);
     HAS(r, "exit code 0");
     free(r);
+    if (os_exists("/bin/bash")) {
+        r = call(&ok, "run_command", "{\"command\":\"(exit 2) 2>&1 | tail -30\"}");
+        CHECK(!ok);
+        HAS(r, "exit code 2");
+        free(r);
+    }
+    if (os_exists("/usr/bin/python3")) {
+        r = call(&ok, "test_terminal", "{\"command\":\"cat\",\"send\":\"hello\",\"expect\":\"hello\"}");
+        CHECK(ok);
+        HAS(r, "PASS: command displayed 'hello'");
+        free(r);
+        r = call(&ok, "test_terminal", "{\"command\":\"sh -c 'read x'\",\"send\":\"hello\",\"expect\":\"hello\"}");
+        CHECK(!ok);   // the terminal's own echo cannot pass the check
+        HAS(r, "exited");
+        free(r);
+        r = call(&ok, "test_terminal",
+                 "{\"command\":\"sh -c 'read x; echo diagnostic; for i in $(seq 1 24); do printf "
+                 "\\\"|%%78s|\\\\n\\\" x; done'\",\"send\":\"hello\",\"expect\":\"missing\"}");
+        CHECK(!ok);
+        HAS(r, "diagnostic");
+        free(r);
+        r = call(&ok, "test_terminal",
+                 "{\"command\":\"sh -c 'printf \\\"\\\\033[?1049h\\\\033[H\\\"; seq 24; read x; echo ready'\","
+                 "\"send\":\"go\",\"expect\":\"ready\"}");
+        CHECK(ok);
+        HAS(r, "scroll the title");
+        HAS(r, "PASS: command");
+        free(r);
+        r = call(&ok, "run_command", "{\"command\":\"mkfifo left right\"}");
+        CHECK(ok);
+        free(r);
+        r = call(&ok, "test_terminal",
+                 "{\"command\":\"sh -c 'read x; echo $x > left; cat right'\","
+                 "\"peer\":\"sh -c 'cat left; read x; echo $x > right; sleep 2'\","
+                 "\"send\":\"alpha\",\"reply\":\"beta\"}");
+        CHECK(ok);
+        HAS(r, "PASS: peer displayed 'alpha'");
+        HAS(r, "PASS: command displayed 'beta'");
+        free(r);
+    }
     r = call(&ok, "run_command", "{\"command\":\"exit 3\"}");
     CHECK(!ok);
     HAS(r, "exit code 3");
@@ -408,14 +448,42 @@ static void test_tools(void) {
     HAS(r, "http");
     free(r);
 
-    char *all = tools_json();
+    char *all = tools_json(false);
     jval *v = json_parse(all, strlen(all), NULL, 0);
-    CHECK(v && v->type == JARR && v->len == 17);
+    CHECK(v && v->type == JARR && v->len == 17u + os_exists("/usr/bin/python3") + test_ui_available(NULL));
     for (size_t i = 0; v && i < v->len; i++) {
         const char *name = json_str(json_path(json_at(v, i), "function.name"), "");
         CHECK(tool_find(name) != NULL);
         CHECK(json_path(json_at(v, i), "function.parameters") != NULL);
     }
+    json_free(v);
+    free(all);
+
+    // Every advertised tool and argument must survive the shorter local format.
+    all = tools_json(true);
+    v = json_parse(all, strlen(all), NULL, 0);
+    char *system = prompt_system(all);
+    CHECK(v && v->type == JARR && v->len == 17u + os_exists("/usr/bin/python3") + test_ui_available(NULL));
+    CHECK(strlen(system) < strlen(all) / 2);
+    HAS(system, "plan(steps:[{step,status:pending|in_progress|completed}])");
+    HAS(system, "read_file(path,offset?:int,limit?:int)");
+    HAS(system, "skill(action:use|create|list,name?");
+    CHECK(!!strstr(system, "outside_sandbox?:bool") == sandbox_ready());
+    CHECK(!!strstr(system, "test_ui(") == test_ui_available(NULL));
+    for (size_t i = 0; v && i < v->len; i++) {
+        const jval *fn = json_get(json_at(v, i), "function");
+        const char *name = json_str(json_get(fn, "name"), "");
+        char *start = tool_printf("\n%s(", name);
+        const char *line = strstr(system, start);
+        CHECK(line != NULL);
+        const jval *props = json_path(fn, "parameters.properties");
+        for (const jval *arg = props ? props->child : NULL; arg && line; arg = arg->next) {
+            const char *key = strstr(line + strlen(start), arg->key);
+            CHECK(key && key < strchr(line + 1, '\n'));
+        }
+        free(start);
+    }
+    free(system);
     json_free(v);
     free(all);
 
@@ -452,6 +520,7 @@ static void test_permissions(void) {
     CHECK(risk("move_path", "{\"from\":\"a\",\"to\":\"b\"}") == RISK_WRITE);
     CHECK(risk("move_path", "{\"from\":\"a\",\"to\":\"/tmp/b\"}") == RISK_EXEC);
     CHECK(risk("delete_path", "{\"path\":\"a\"}") == RISK_EXEC);
+    CHECK(risk("test_terminal", "{\"command\":\"ls\"}") == (sandbox_ready() ? RISK_WRITE : RISK_EXEC));
     CHECK(risk("run_command", "{\"command\":\"ls\"}") == RISK_READ);   // the judge: it only reads
     CHECK(risk("run_command", "{\"command\":\"make\"}") == (sandbox_ready() ? RISK_WRITE : RISK_EXEC));
     CHECK(risk("run_command", "{\"command\":\"make\",\"outside_sandbox\":true}") == RISK_EXEC);
@@ -513,6 +582,76 @@ static void test_judge(void) {
 }
 
 // The sandbox: writes only in the work and files folders, no network, keys hidden.
+static void test_interfaces(void) {
+    puts("isolated UI tests");
+    bool ok;
+    char *r = call(&ok, "test_ui", "{\"kind\":\"invalid\",\"steps\":[\"key:a\"]}");
+    CHECK(!ok);
+    free(r);
+    if (test_ui_available("web")) {
+        const char *html = "<canvas></canvas><script>let active=false;onkeydown=e=>active=e.code==='Space';"
+                           "onkeyup=e=>{if(e.code==='KeyP')document.title='paused'};"
+                           "ontouchstart=()=>document.title=active?'restarted':'bad';</script>";
+        CHECK(os_write_file(tmp_path("work/demo.html"), html, strlen(html)));
+        char *shot = NULL;
+        g_ctx.picture = &shot;
+        r = call(&ok, "test_ui", "{\"path\":\"demo.html\",\"screenshot\":true,\"steps\":[\"key:Space\","
+                 "\"assert:active\",\"tap:canvas\",\"assert:document.title==='restarted'\","
+                 "\"key:KeyP\",\"assert:document.title==='paused'\"]}");
+        HAS(r, "3 inputs, 3 checks");
+        HAS(r, "Touch gestures: 1");
+        CHECK(ok && shot && tool_picture_kind(shot));
+        free(shot);
+        g_ctx.picture = NULL;
+        free(r);
+        r = call(&ok, "test_ui", "{\"path\":\"demo.html\",\"steps\":[\"assert:!active\",\"key:Space\"]}");
+        CHECK(!ok);
+        HAS(r, "end with an assertion");
+        free(r);
+        html = "<script>throw Error('broken game')</script><p>Ready</p>";
+        CHECK(os_write_file(tmp_path("work/demo.html"), html, strlen(html)));
+        r = call(&ok, "test_ui", "{\"path\":\"demo.html\",\"steps\":[\"expect:Ready\"]}");
+        CHECK(!ok);
+        HAS(r, "broken game");
+        free(r);
+    }
+    if (test_ui_available("tui")) {
+        const char *menu = "echo Ready; read a; echo ok-$a; read b";
+        CHECK(os_write_file(tmp_path("work/menu.sh"), menu, strlen(menu)));
+        r = call(&ok, "test_ui", "{\"kind\":\"tui\",\"command\":\"[\\\"sh\\\",\\\"%s/menu.sh\\\"]\","
+                 "\"steps\":[\"expect:Ready\",\"text:Hi\",\"key:Enter\",\"expect:ok-Hi\"]}", g_ctx.workdir);
+        CHECK(ok);
+        HAS(r, "2 inputs, 2 checks");
+        free(r);
+        for (int code = 0; code <= 7; code += 7) {
+            r = call(&ok, "test_ui", "{\"kind\":\"tui\",\"command\":\"sh -c 'echo Ready; read a; exit %d'\","
+                     "\"steps\":[\"expect:Ready\",\"key:Enter\",\"exit:0\"]}", code);
+            CHECK(ok == (code == 0));
+            HAS(r, code ? "app exited with 7" : "clean exit");
+            free(r);
+        }
+        r = call(&ok, "test_ui", "{\"kind\":\"tui\",\"command\":\"sh -c 'echo Ready; read a; echo ok-$a; read b'\","
+                 "\"steps\":\"[\\\"expect:Ready\\\",\\\"text:Hi\\\",\\\"key:Enter\\\",\\\"expect:ok-Hi\\\"]\"}");
+        HAS(r, "2 inputs, 2 checks");
+        CHECK(ok);
+        free(r);
+    }
+    if (test_ui_available("gui") && os_exists("/usr/bin/Xwayland") && os_exists("/usr/lib/libXtst.so.6")
+        && os_exists("/usr/share/tessdata/eng.traineddata")) {
+        const char *app = "import tkinter as t\nr=t.Tk()\nl=t.Label(r,text='Waiting',font=('Sans',32))\n"
+                          "l.pack(expand=True)\nr.bind('<Button-1>',lambda e:l.configure(text='Clicked'))\n"
+                          "r.bind('<space>',lambda e:l.configure(text='Success'))\nr.mainloop()\n";
+        CHECK(os_write_file(tmp_path("work/demo.py"), app, strlen(app)));
+        r = call(&ok, "test_ui", "{\"kind\":\"gui\",\"command\":\"python3 demo.py\",\"steps\":[\"expect:Waiting\","
+                 "\"click:480,320\",\"expect:Clicked\",\"key:Space\",\"expect:Success\"]}");
+        if (!strstr(r, "No module named")) {
+            HAS(r, "2 inputs, 3 checks");
+            CHECK(ok);
+        }
+        free(r);
+    }
+}
+
 static void test_sandbox(void) {
     puts("sandbox");
     if (!sandbox_ready()) { puts("  (no bubblewrap here: skipped)"); return; }
@@ -564,8 +703,9 @@ static void test_plan(void) {
     CHECK(!plan_of("{}", err));
     CHECK(!plan_of("{\"steps\":[{\"step\":\"a\",\"status\":\"done\"}]}", err));
     HAS(err, "status");
-    CHECK(!plan_of("{\"steps\":[{\"step\":\"a\",\"status\":\"in_progress\"},{\"step\":\"b\",\"status\":\"in_progress\"}]}", err));
-    HAS(err, "one step");
+    p = plan_of("{\"steps\":[{\"step\":\"a\",\"status\":\"in_progress\"},{\"step\":\"b\",\"status\":\"in_progress\"}]}", err);
+    CHECK(p && !strcmp(p, "[{\"step\":\"a\",\"status\":\"in_progress\"},{\"step\":\"b\",\"status\":\"pending\"}]"));
+    free(p);
     CHECK(!plan_of("{\"steps\":[{\"step\":\"\",\"status\":\"pending\"}]}", err));
 
     bool ok;
@@ -613,6 +753,24 @@ static void test_plan(void) {
 
 static void test_prompt(void) {
     puts("prompt");
+    char large[900];
+    memset(large, 'A', sizeof(large) - 1);
+    large[sizeof(large) - 1] = 0;
+    char *duplicate_reads = tool_printf("[{\"role\":\"user\",\"content\":\"review\"},"
+        "{\"role\":\"tool\",\"name\":\"read_file\",\"ok\":true,\"content\":\"%s\"},"
+        "{\"role\":\"tool\",\"name\":\"read_file\",\"ok\":true,\"content\":\"%s\"},"
+        "{\"role\":\"tool\",\"name\":\"read_file\",\"ok\":true,\"content\":\"%s!\"}]", large, large, large);
+    jval *dup = json_parse(duplicate_reads, strlen(duplicate_reads), NULL, 0);
+    char *body = prompt_request("sys", "ctx", dup, "low", "[]", NULL, 8192, false);
+    jval *response = json_parse(body, strlen(body), NULL, 0);
+    const jval *items = json_get(response, "messages");
+    HAS(json_str(json_get(json_at(items, 2), "content"), ""), large);
+    HAS(json_str(json_get(json_at(items, 3), "content"), ""), "identical");
+    HAS(json_str(json_get(json_at(items, 4), "content"), ""), "AAAA!");
+    json_free(response);
+    json_free(dup);
+    free(body);
+    free(duplicate_reads);
     const char *small = "[{\"role\":\"user\",\"content\":\"hi\",\"t\":1},"
                         "{\"role\":\"assistant\",\"content\":\"\",\"reasoning_content\":\"think\",\"stats\":{},"
                         "\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{}\"}}]},"
@@ -629,6 +787,21 @@ static void test_prompt(void) {
     const jval *tc = json_get(json_at(m, 2), "tool_calls");
     CHECK(tc && tc->len == 1 && !strcmp(json_str(json_path(json_at(tc, 0), "function.name"), ""), "read_file"));
     CHECK(!strcmp(json_str(json_get(json_at(m, 3), "tool_call_id"), ""), "c1"));
+    json_free(r);
+    free(req);
+    json_free(msgs);
+    const char *history = "[{\"role\":\"assistant\",\"content\":\"prior\",\"reasoning_content\":\"old\"},"
+                          "{\"role\":\"user\",\"content\":\"summary\",\"compact\":true,\"kept\":0},"
+                          "{\"role\":\"assistant\",\"content\":\"current\",\"reasoning_content\":\"recent\"}]";
+    msgs = json_parse(history, strlen(history), NULL, 0);
+    req = prompt_bounded("SYSTEM", "[CTX]", msgs, "medium", "[]", NULL, 8192, false, 384);
+    r = json_parse(req, strlen(req), NULL, 0);
+    m = json_get(r, "messages");
+    CHECK(json_int(json_get(r, "asterism_thinking_tokens"), -1) == 384);
+    CHECK(!json_get(r, "tools") && json_get(r, "asterism_tool_schemas"));
+    CHECK(!json_get(json_at(m, 2), "reasoning_content"));
+    CHECK(!strcmp(json_str(json_get(json_at(m, 2), "content"), ""), "prior"));
+    CHECK(!strcmp(json_str(json_get(json_at(m, 3), "reasoning_content"), ""), "recent"));
     json_free(r);
     free(req);
     json_free(msgs);
@@ -694,7 +867,7 @@ static void test_compact(void) {
     const int tokens = prompt_tokens(msgs, 5000);
     CHECK(tokens == 2100 + 19 * 1500 + 50 + (3000 + 64) / 2);
     CHECK(prompt_full(msgs, 5000, 32768) && prompt_full(msgs, 5000, 40000) && !prompt_full(msgs, 5000, 40960));
-    CHECK(prompt_summary_tokens(4096) == 1024 && prompt_summary_tokens(32768) == 4096 && prompt_summary_tokens(1 << 20) == 4096);
+    CHECK(prompt_summary_tokens(4096) == 1024 && prompt_summary_tokens(32768) == 1536 && prompt_summary_tokens(1 << 20) == 1536);
 
     // the newest replies with their results, about an eighth of the context
     const int kept = prompt_tail(msgs, 32768);
@@ -705,7 +878,7 @@ static void test_compact(void) {
 
     char *ask = prompt_compact_ask(32768);
     HAS(ask, "## Facts");
-    HAS(ask, "600 words");
+    HAS(ask, "300 words");
     free(ask);
     char *ledger = prompt_ledger(NULL, msgs, kept, "## Goal\nmake it build", 32768);
     HAS(ledger, "1. fix the build; do not touch main.c");
@@ -836,6 +1009,16 @@ static void test_allow(void) {
     CHECK(allow_remove("pa", 0));
     CHECK(!allow_has("pa", "run_command", make, RISK_EXEC));
     CHECK(!allow_remove("pa", 7));
+    const char *args = "{\"command\":\"cat\",\"send\":\"x\",\"peer\":\"cat\"}";
+    jval *term = json_parse(args, strlen(args), NULL, 0);
+    CHECK(allow_add("pa", "test_terminal", term, RISK_WRITE));
+    CHECK(allow_has("pa", "test_terminal", term, RISK_WRITE));
+    CHECK(!allow_has("pa", "test_terminal", term, RISK_EXEC));
+    const char *other_args = "{\"command\":\"cat\",\"send\":\"x\",\"peer\":\"sh\"}";
+    jval *term2 = json_parse(other_args, strlen(other_args), NULL, 0);
+    CHECK(!allow_has("pa", "test_terminal", term2, RISK_WRITE));
+    json_free(term);
+    json_free(term2);
     allow_delete_project("pa");
     CHECK(!allow_has("pa", "web", page, RISK_EXEC));
     json_free(make);
@@ -912,7 +1095,14 @@ static void test_memory(void) {
     CHECK(msgs != NULL);
     diary_turn("pm", "Build", msgs, 0);
     json_free(msgs);
-    char *ctx = prompt_context(&s, &p, tmp_path("work"), tmp_path("files"));
+    CHECK(os_write_file(tmp_path("work/present.c"), "PRIVATE_CONTENT", 15));
+    CHECK(os_write_file(tmp_path("work/.hidden-test"), "hidden", 6));
+    char *ctx = prompt_context(&s, &p, tmp_path("work"), tmp_path("files"), false);
+    CHECK(!strstr(ctx, "present.c"));
+    free(ctx);
+    ctx = prompt_context(&s, &p, tmp_path("work"), tmp_path("files"), true);
+    HAS(ctx, "'present.c'");
+    CHECK(!strstr(ctx, ".hidden-test") && !strstr(ctx, "PRIVATE_CONTENT"));
     HAS(ctx, "The user's rules:\n- Answer in Italian");
     HAS(ctx, "Memory: 2 notes");
     HAS(ctx, "- Asked: Fix the build please");
@@ -945,9 +1135,17 @@ static void test_memory(void) {
     out = tool_run("skill", "{\"action\":\"use\",\"name\":\"none\"}", &mc, &ok);
     CHECK(!ok);
     free(out);
-    char *tj = tools_json();
+    char *tj = tools_json(false);
     HAS(tj, "The skills: release-notes");
     free(tj);
+    tj = tools_json(true);
+    HAS(tj, "release-notes");
+    CHECK(!strstr(tj, "When the user asks"));
+    free(tj);
+    out = tool_run("skill", "{\"action\":\"list\"}", &mc, &ok);
+    CHECK(ok);
+    HAS(out, "release-notes: When the user asks");
+    free(out);
     if (saved) setenv("HOME", saved, 1);
     free(saved);
     free(home);
@@ -1149,6 +1347,7 @@ int main(void) {
     test_paths();
     test_run();
     test_tools();
+    test_interfaces();
     test_permissions();
     test_judge();
     test_sandbox();

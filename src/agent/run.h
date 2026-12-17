@@ -12,7 +12,7 @@
 #include "store.h"
 
 // model_url: OpenAI-compatible base, e.g. http://127.0.0.1:8080/v1; api_key may be NULL
-void run_init(const char *model_url, const char *api_key);
+void run_init(const char *model_url, const char *api_key, bool local);
 const char *run_model_url(void);
 const char *run_model_key(void);
 bool run_any(void);                 // a turn runs, or a message is being read ahead

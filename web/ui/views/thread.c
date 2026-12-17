@@ -351,7 +351,7 @@ static bool is_last_assistant(const jval *m) {
     return true;
 }
 
-// the harness told the model that its plan is not finished
+// A plan reminder, a verification request or a budget report from the harness
 static bool is_note(const jval *m) { return json_bool(json_get(m, "note"), false); }
 // the summary that replaced the older messages in the model's context
 static bool is_compact(const jval *m) { return json_bool(json_get(m, "compact"), false); }
@@ -374,7 +374,11 @@ static int undo_anchor(void) {
 
 static void message(buf *b, int k, const jval *m) {
     const char *role = role_of(m);
-    if (is_note(m)) buf_s(b, "<div class=\"pnote\">↻ Plan not finished: going on</div>");
+    if (is_note(m)) {
+        buf_s(b, "<div class=\"pnote\">");
+        buf_esc(b, json_str(json_get(m, "title"), "↻ Plan not finished: going on"));
+        buf_s(b, "</div>");
+    }
     else if (is_undo(m)) buf_s(b, "<div class=\"pnote\">↶ Changes undone</div>");
     else if (is_event(m)) {
         buf_f(b, "<details class=\"compact event\" data-k=\"e%d\"><summary>⚙ ", k);

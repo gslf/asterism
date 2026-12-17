@@ -1,5 +1,5 @@
 // The night work (night.h). It runs when no turn has run for IDLE_SECS and the last run is EVERY_SECS old, and stops
-// between its steps as soon as a turn starts.
+// even during a model call when a foreground turn starts.
 #define _GNU_SOURCE
 #include "night.h"
 
@@ -56,7 +56,7 @@ static bool stopping(void) {
     pthread_mutex_lock(&g_mu);
     const bool s = g_stop;
     pthread_mutex_unlock(&g_mu);
-    return s || run_any();   // the user came back: the rest waits for the next night
+    return s || g_cancel || run_any();   // the user came back: the rest waits for the next night
 }
 
 static void no_text(void *ud, const char *r, size_t nr, const char *c, size_t nc) {}
@@ -80,9 +80,15 @@ static int session_facts(const session_info *s) {
     if (replied) {
         char *wd = store_workdir(s), *fd = store_files_dir(s->id);
         char *workdir = os_abspath(wd, NULL), *files = os_abspath(fd, NULL);
-        char *system = prompt_system(), *context = run_context(s, &p, workdir, files, msgs), *tools = tools_json();
+        char *tools = tools_json(g_auto), *system = prompt_system(g_auto ? tools : NULL);
+        char *context = run_context(s, &p, workdir, files, msgs);
         // as the session's own requests start, so the engine resumes from them
-        char *req = prompt_request(system, context, msgs, s->effort, tools, ASK, FACTS_TOKENS, run_vision());
+        char *req = prompt_request(system, context, msgs, s->effort, g_auto ? "[]" : tools, ASK, FACTS_TOKENS, run_vision());
+        if (g_auto) {   // local model only
+            char *bg = tool_printf("{\"asterism_background\":true,%s", req + 1);
+            free(req);
+            req = bg;
+        }
         const model_cb cb = {.on_text = no_text, .on_call = no_call, .cancel = &g_cancel};
         model_reply rep;
         model_chat(run_model_url(), run_model_key(), req, &cb, &rep);
@@ -115,7 +121,7 @@ static bool any_body(void *ud, const char *data, size_t n) { return true; }
 
 // The opening of a new session of project p, read and kept by the engine.
 static bool project_opening(const project *p) {
-    char *system = prompt_system(), *head = prompt_context_project(p), *tools = tools_json();
+    char *tools = tools_json(g_auto), *system = prompt_system(g_auto ? tools : NULL), *head = prompt_context_project(p);
     jw w;
     jw_init(&w);
     jw_obj(&w);
@@ -125,7 +131,7 @@ static bool project_opening(const project *p) {
     settings_get(&st);
     jw_kstr(&w, "reasoning_effort", st.effort);
     jw_key(&w, "tools");
-    jw_raw(&w, tools);
+    jw_raw(&w, g_auto ? "[]" : tools);
     jw_key(&w, "messages");
     jw_arr(&w);
     jw_obj(&w);
@@ -188,6 +194,7 @@ static void *loop(void *arg) {
                                      now - last_run() >= EVERY_SECS);
         if (!due) continue;
         g_asked = false;
+        g_cancel = 0;
         g_running = true;
         pthread_mutex_unlock(&g_mu);
         night_work();
@@ -204,6 +211,12 @@ void night_start(bool automatic) {
     g_stop = false;
     g_cancel = 0;
     if (!g_started) g_started = pthread_create(&g_thread, NULL, loop, NULL) == 0;
+    pthread_mutex_unlock(&g_mu);
+}
+
+void night_interrupt(void) {
+    pthread_mutex_lock(&g_mu);
+    if (g_running) g_cancel = 1;
     pthread_mutex_unlock(&g_mu);
 }
 

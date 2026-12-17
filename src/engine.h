@@ -41,18 +41,23 @@ void engine_close(asterism_engine *e);
 tokenizer *engine_tokenizer(asterism_engine *e);
 const char *engine_model_name(asterism_engine *e);
 const char *engine_chat_template(asterism_engine *e);
+// The evaluated token sequence. Borrowed until the next engine operation.
+const int32_t *engine_history(const asterism_engine *e, int *n, int *capacity);
 int engine_eos(asterism_engine *e);      // <|im_end|>: end of an assistant turn
 int engine_eot(asterism_engine *e);      // <|endoftext|>
 
 typedef struct {
     sampler_params sp;
     int max_tokens;
+    int thinking_limit, thinking_end, thinking_nl;  // initial reasoning budget and delimiter tokens (0: no cap)
     const int32_t *stop_ids;
     int n_stop;
     bool spec;           // allow speculative decoding for this request
     // only read the prompt, up to its last token, and generate nothing: the next request that starts the same way
     // resumes there (a message read while it is being typed)
     bool read_only;
+    bool background;     // short prefill batches so idle work can yield promptly
+    bool (*cancelled)(void *ud);
     // while the prompt is read: tokens read so far of those to read, after each chunk (NULL: not told)
     void (*on_prefill)(void *ud, int done, int total);
 } gen_opts;

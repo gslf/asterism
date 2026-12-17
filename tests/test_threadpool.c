@@ -32,6 +32,16 @@ int main(void) {
     for (int i = 0; i < 4; i++) assert(s->chunks[i] > 0);
     tp_reset_stats(p);
     assert(tp_get_stats(p)->jobs == 0);
+    // A worker can miss a tiny dispatch but must participate in the next
+    // per-thread barrier exactly once. Switch contexts every dispatch.
+    atomic_int small[2] = {0}, each[4] = {0};
+    for (int i = 1; i <= 1000; i++) {
+        if (i % 50 == 0) usleep(2000);
+        tp_for(p, 2, 1, count, small);
+        tp_each(p, count, each);
+        for (int j = 0; j < 2; j++) assert(atomic_load(&small[j]) == i);
+        for (int j = 0; j < 4; j++) assert(atomic_load(&each[j]) == i);
+    }
     tp_destroy(p);
     puts("Thread pool: no lost or duplicate work across idle wakeups");
 }

@@ -38,6 +38,8 @@ With CUDA, the experts on the GPU run there while the CPU does the rest.
 
 ## Prefill
 
-A prompt is read in chunks of up to 512 tokens. In each layer the tokens are grouped by expert, so each expert is read once per chunk and used for all its tokens.
+A prompt is read in chunks of up to 512 tokens. In each layer the tokens are grouped by expert, so each expert is read once per chunk and used for all its tokens. For chunks larger than eight tokens, the cache adds the number of routed tokens to each requested CPU expert’s score. This helps keep frequently used experts in RAM between chunks.
+
+The engine pins every cache hit for the current layer before it reserves slots for missing experts. It starts those reads before computing the shared expert. As each CPU expert finishes, the same thread checks completed reads and refills the SSD queue. The final sum still follows router rank.
 
 Short prompts are the hard case: 100 tokens already use most of the 512 experts of a layer, each for a token or two. A short prompt waits on the SSD unless most experts are already in RAM.

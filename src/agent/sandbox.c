@@ -94,6 +94,41 @@ char **sandbox_argv(const char *shell, const char *cmd, const char *workdir, con
     return a.v;
 }
 
+// No host display, user environment, or external network. The only possible
+// writable bind is one fresh screenshot file, never the session directory.
+char **sandbox_ui_argv(const char *workdir, const char *capture, const char *driver) {
+    argv_t a = {0};
+    const char *args[] = {
+        bwrap_path(), "--unshare-all", "--die-with-parent", "--new-session", "--clearenv",
+        "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "HOME", "/tmp/home",
+        "--setenv", "LANG", "C.UTF-8", "--setenv", "XDG_RUNTIME_DIR", "/tmp/runtime",
+        "--ro-bind", "/usr", "/usr", "--ro-bind", "/etc", "/etc", "--ro-bind-try", "/bin", "/bin",
+        "--ro-bind-try", "/lib", "/lib", "--ro-bind-try", "/lib64", "/lib64",
+        "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--dir", "/tmp/home",
+        "--perms", "0700", "--dir", "/tmp/runtime", "--ro-bind", workdir, "/project", NULL
+    };
+    for (int i = 0; args[i]; i++) push(&a, args[i]);
+    int n;
+    char **secrets = tool_secret_places(&n);
+    for (int i = 0; i < n; i++) {
+        if (!os_inside(secrets[i], workdir) || !os_exists(secrets[i])) continue;
+        char *dest = tool_printf("/project/%s", secrets[i] + strlen(workdir));
+        if (os_is_dir(secrets[i])) push(&a, "--tmpfs");
+        else { push(&a, "--ro-bind"); push(&a, "/dev/null"); }
+        push(&a, dest);
+        free(dest);
+    }
+    os_free_list(secrets, n);
+    if (capture) {
+        push(&a, "--bind");
+        push(&a, capture);
+        push(&a, "/capture.png");
+    }
+    const char *run[] = {"--chdir", "/project", "--", "/usr/bin/python3", "-I", "-c", driver, NULL};
+    for (int i = 0; run[i]; i++) push(&a, run[i]);
+    return a.v;
+}
+
 void sandbox_free(char **argv) {
     for (char **p = argv; p && *p; p++) free(*p);
     free(argv);

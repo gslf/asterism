@@ -23,6 +23,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -70,6 +71,9 @@ class Model:
     requests = []
     lock = threading.Lock()
     searches = []   # the queries the fake SearXNG server got
+    hold = None
+    blocked = threading.Event()
+    disconnected = threading.Event()
     read_aheads = []   # the messages being typed, read ahead
     odd = set()     # requests made while an MCP server was set up: they have one tool more
 
@@ -127,6 +131,10 @@ def turn_text(msgs):   # the user message that started the turn (notes from the 
     return ""
 
 
+UDP_TASK = ("Write a client and a server application in C that can exchange text over UDP.\n"
+            "No third libraries are allowed.\n\nThe TUI must be pretty.")
+
+
 PLAN = [{"step": "first", "status": "in_progress"}, {"step": "second", "status": "pending"}]
 
 
@@ -171,7 +179,17 @@ class ModelHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        if self.path.endswith("/read_ahead"):
+        # Simulate an engine still prefilling with no response bytes to read.
+        draft = self.path.endswith("/read_ahead")
+        if ((Model.hold == "night" and last_user_text(body["messages"]).startswith("[Night work")) or
+                (Model.hold == "draft" and draft)):
+            Model.hold = None
+            self.connection.settimeout(8)
+            Model.blocked.set()
+            if self.connection.recv(1) == b"":
+                Model.disconnected.set()
+            return
+        if draft:
             with Model.lock:
                 Model.read_aheads.append(body)
             data = b'{"object":"read_ahead","read":10}'
@@ -199,6 +217,74 @@ class ModelHandler(BaseHTTPRequestHandler):
             elif msgs[-1]["role"] == "tool" and last.startswith("error: no tools now"):
                 finish = "stop"
                 self.chunk({"content": "## Facts\n- the code is 4711"})
+            elif text == UDP_TASK:
+                # Replay the tool pattern of a stale plan, including changes across several files.
+                count = sum(m["role"] == "tool" for m in msgs)
+                if count == 0:
+                    finish = self.call("plan", {"steps": PLAN})
+                elif count <= 4:
+                    finish = self.call("write_file", {"path": f"unit{count}.c", "content": "/* test */"})
+                elif count == 5:
+                    finish = self.call("read_file", {"path": "unit1.c"})
+                elif count == 6:
+                    finish = self.call("plan", {"steps": [dict(s, status="completed") for s in PLAN]})
+                else:
+                    self.chunk({"content": "Done."})
+                    finish = "stop"
+            elif text == "host scratch":
+                finish = self.call("write_file", {"path": "/tmp/asterism-scratch-check.py", "content": "pass"})
+            elif turn_text(msgs) == "web evidence":
+                count = sum(m["role"] == "tool" for m in msgs)
+                if count == 0:
+                    finish = self.call("write_file", {"path": "demo.html", "content":
+                        "<button onclick=\"this.innerText='Done'\">Start</button>"})
+                elif count == 1:
+                    finish = self.call("test_ui", {"path": "demo.html", "steps": ["inspect"]})
+                elif count == 2 and text.startswith(NOTE):
+                    finish = self.call("test_ui", {"path": "demo.html", "steps": ["click:button", "expect:Done"]})
+                else:
+                    self.chunk({"content": "Verified." if count == 3 else "Premature."})
+                    finish = "stop"
+            elif turn_text(msgs) == "terminal evidence":
+                count = sum(m["role"] == "tool" for m in msgs)
+                if count == 0 or (count == 3 and text.startswith(NOTE)):
+                    finish = self.call("test_terminal", {"command": "cat", "send": "hi", "expect": "hi"})
+                elif count == 1:
+                    finish = self.call("write_file", {"path": "changed.txt", "content": "changed"})
+                elif count == 2:
+                    finish = self.call("run_command", {"command": "ls"})
+                elif count == 3 and not text.startswith(NOTE):
+                    self.chunk({"content": "Premature."})
+                    finish = "stop"
+                else:
+                    self.chunk({"content": "Verified."})
+                    finish = "stop"
+            elif text == "verify fix":
+                count = sum(m["role"] == "tool" for m in msgs)
+                if count == 0:
+                    finish = self.call("run_command", {"command": "test -f marker.txt"})
+                elif count == 1:
+                    finish = self.call("write_file", {"path": "marker.txt", "content": "fixed"})
+                else:
+                    self.chunk({"content": "Fixed."})
+                    finish = "stop"
+            elif msgs[-1]["role"] == "user" and text.startswith(NOTE) and "verify fix" in turn_text(msgs):
+                finish = self.call("run_command", {"command": "test -f marker.txt"})
+            elif text == "truncated tool":
+                self.call("write_file", {"path": "must-not-exist", "content": "partial"})
+                return  # no finish event
+            elif text == "flip edits":
+                count = sum(m["role"] == "tool" for m in msgs)
+                if count == 0:
+                    finish = self.call("write_file", {"path": "flip.txt", "content": "aaa"})
+                else:
+                    before, after = ("aaa", "bbb") if count % 2 else ("bbb", "aaa")
+                    finish = self.call("edit_file", {"path": "flip.txt", "old_text": before, "new_text": after})
+            elif text == "distinct errors":
+                finish = self.call("read_file", {"path": "nonexistent-" + str(len(msgs))})
+            elif text == "silent model":
+                time.sleep(3)
+                finish = "stop"
             elif "go in circles" in turn_text(msgs):   # the same call, the same result, again and again
                 finish = self.call("run_command", {"command": "echo same"})
             elif msgs[-1]["role"] == "tool":
@@ -245,7 +331,7 @@ class ModelHandler(BaseHTTPRequestHandler):
                 finish = self.call("ask_user", {"question": "Which color?", "options": ["red", "blue"]})
             elif "notify me" in text:
                 finish = self.call("notify", {"text": "ping from aster"})
-            elif "slow" in text:
+            elif "slow" in text and text != "slow close after done":
                 for i in range(150):
                     self.chunk({"content": f"w{i} "})
                     time.sleep(0.2)
@@ -258,6 +344,9 @@ class ModelHandler(BaseHTTPRequestHandler):
             self.chunk({}, finish, {"timings": {"prompt_n": 40000 if full else 100, "prompt_cached": 60, "predicted_n": 7,
                                                 "predicted_per_second": 9.5, "ttft_ms": 250}})
             self.wfile.write(b"data: [DONE]\n\n")
+            if text == "slow close after done":
+                self.wfile.flush()
+                time.sleep(3)
         except (BrokenPipeError, ConnectionResetError):
             pass
 
@@ -428,7 +517,10 @@ def test_project_and_tools(api, tmp):
     reqs = Model.requests[n0:]
     check(len(reqs) == 2, "two model calls")
     first = reqs[0]
-    check(first["stream"] and first["reasoning_effort"] == "high" and len(first["tools"]) == 17, "request shape")
+    check(first["max_tokens"] == 8192 and "asterism_thinking_tokens" not in first, "bounded, portable model request")
+    names = {t["function"]["name"] for t in first["tools"]}
+    check(first["stream"] and first["reasoning_effort"] == "high" and len(names) == len(first["tools"]), "request shape")
+    check(("test_terminal" in names) == os.path.exists("/usr/bin/python3") and "mcp" not in names, "optional tools")
     check(first["messages"][1]["content"].startswith("[Session context: project Demo, work folder " + folder),
           "the first message starts with the session's context")
     check(reqs[1]["messages"][:2] == first["messages"][:2], "the prompt only grows at the end")
@@ -606,6 +698,8 @@ def test_compaction(api, project):
     c = [m for m in s["messages"] if m.get("compact")]
     check(len(c) == 1 and c[0]["summary"] == "## Facts\n- the code is 4711" and c[0]["content"].endswith("the code is 4711"),
           f"a summary given as a tool call is asked for again: {c}")
+    check(c[0]["stats"]["generated"] == 14, "both attempts count toward the budget")
+    check(reqs[0]["max_tokens"] == reqs[1]["max_tokens"] == 1536, "short summary budget")
     check(len(reqs) == 3 and [m["role"] for m in reqs[1]["messages"][-3:]] == ["user", "assistant", "tool"] and
           reqs[1]["messages"][:-2] == reqs[0]["messages"], "after the first request, with the call refused")
     check(last_user_text(reqs[2]["messages"]) == "what next" and "the code is 4711" in reqs[2]["messages"][1]["content"],
@@ -637,6 +731,24 @@ def test_night(api, project):
     api.post(f"/api/sessions/{sid}/send", {"text": "a new day"})
     api.idle(sid)
     check(Model.requests[-1]["messages"][1]["content"].startswith(head), "a new session starts with that opening")
+    api.req("DELETE", f"/api/sessions/{sid}")
+
+
+def test_priority(api, project):
+    print("foreground priority")
+    sid = api.post("/api/sessions", {"project": project["id"]})["session"]["id"]
+    for job in ("draft", "night"):
+        Model.blocked.clear()
+        Model.disconnected.clear()
+        Model.hold = job
+        if job == "draft":
+            api.post(f"/api/sessions/{sid}/draft", {"text": "still typing"})
+        else:
+            api.post("/api/night")
+        check(Model.blocked.wait(5), f"{job} started")
+        api.post(f"/api/sessions/{sid}/send", {"text": "foreground question"})
+        check(Model.disconnected.wait(3), f"foreground turn releases blocked {job} socket")
+        api.idle(sid)
     api.req("DELETE", f"/api/sessions/{sid}")
 
 
@@ -693,7 +805,7 @@ def test_tools(api, sid, folder):
     api.post(f"/api/sessions/{sid}/send", {"text": "list the mcp tools"})
     r = api.idle(sid)["messages"][-2]["content"]
     check("calc:\n- add: Add two numbers.\n- greet: Say hello\n" in r, f"its tools: {r}")
-    check(len(Model.requests[first]["tools"]) == 18, "the mcp tool is offered")
+    check(any(t["function"]["name"] == "mcp" for t in Model.requests[first]["tools"]), "the mcp tool is offered")
     api.post(f"/api/sessions/{sid}/send", {"text": 'mcp add {"a": 2, "b": 3}'})
     check(api.idle(sid)["messages"][-2]["content"] == "5", "a call and its result")
     api.post(f"/api/sessions/{sid}/send", {"text": "mcp greet {}"})
@@ -761,11 +873,122 @@ def test_loop(api, sid):
     api.post(f"/api/sessions/{sid}", {"mode": mode})
 
 
+def test_stalls(api, project, folder):
+    print("turn guards")
+    sid = api.post("/api/sessions", {"project": project["id"]})["session"]["id"]
+    api.post(f"/api/sessions/{sid}/send", {"text": UDP_TASK})
+    results = [m for m in api.idle(sid)["messages"] if m["role"] == "tool"]
+    check(any("Verify the requested behavior" in m["content"] for m in results), "remind across different filenames")
+    check(any("Reconcile the plan" in m["content"] for m in results), "remind while tools are still running")
+    sid = api.post("/api/sessions", {"project": project["id"]})["session"]["id"]
+    api.post(f"/api/sessions/{sid}", {"mode": "full"})
+    api.post(f"/api/sessions/{sid}/send", {"text": "verify fix"})
+    turn = api.idle(sid)["messages"]
+    check([m["ok"] for m in turn if m["role"] == "tool"] == [False, True, True], "rerun a failed check after a fix")
+    check(sum(1 for m in turn if m.get("note")) == 1, "one verification reminder")
+    sandbox = any("outside_sandbox" in t["function"]["parameters"]["properties"] for t in Model.requests[-1]["tools"])
+    if sandbox:
+        sid = api.post("/api/sessions", {"project": project["id"]})["session"]["id"]
+        api.post(f"/api/sessions/{sid}", {"mode": "auto"})
+        api.post(f"/api/sessions/{sid}/send", {"text": "host scratch"})
+        a = api.approval(sid)
+        results = [m for m in api.session(sid)["messages"] if m["role"] == "tool"]
+        check(len(results) == 1 and not results[0]["ok"] and "host /tmp" in results[0]["content"],
+              "warn before writing a scratch file outside the sandbox, then ask on retry")
+        check(a["tool"] == "write_file", "retry still needs permission")
+        api.post(f"/api/sessions/{sid}/stop")
+        api.idle(sid)
+    if os.path.exists("/usr/bin/python3"):
+        sid = api.post("/api/sessions", {"project": project["id"]})["session"]["id"]
+        api.post(f"/api/sessions/{sid}", {"mode": "full"})
+        api.post(f"/api/sessions/{sid}/send", {"text": "terminal evidence"})
+        turn = api.idle(sid)["messages"]
+        results = [m for m in turn if m["role"] == "tool"]
+        check([m["name"] for m in results] == ["test_terminal", "write_file", "run_command", "test_terminal"],
+              "a directory listing cannot verify changes after a terminal check")
+        check(all(m["ok"] for m in results) and "PASS: command" in results[-1]["content"], "actual PTY output")
+        check(sum(1 for m in turn if m.get("note")) == 1 and turn[-1]["content"] == "Verified.",
+              "one stale test reminder, then a final answer")
+    if (sandbox and all(os.path.exists("/usr/bin/" + name) for name in ("chromium", "chromedriver", "python3"))):
+        sid = api.post("/api/sessions", {"project": project["id"]})["session"]["id"]
+        api.post(f"/api/sessions/{sid}", {"mode": "auto"})
+        api.post(f"/api/sessions/{sid}/send", {"text": "web evidence"})
+        turn = api.idle(sid, timeout=45)["messages"]
+        results = [m for m in turn if m["role"] == "tool"]
+        check([m["name"] for m in results] == ["write_file", "test_ui", "test_ui"], "verify new HTML before finishing")
+        check("Visible: Start" in results[1]["content"], "inspection alone cannot verify behavior")
+        check("test_ui" in results[0]["content"] and results[-1]["ok"] and "expect:Done" in results[-1]["content"],
+              "direct real browser check in auto mode")
+        check("Touch untested" in results[-1]["content"], "mouse clicks are not touch evidence")
+        check(sum(1 for m in turn if m.get("note")) == 1 and turn[-1]["content"] == "Verified.",
+              "one UI reminder, then a final answer")
+    for prompt, reason, calls in (("flip edits", "reversed earlier changes", 5),
+                                  ("distinct errors", "six consecutive failed calls", 6),
+                                  ("truncated tool", "incomplete model stream", 0)):
+        sid = api.post("/api/sessions", {"project": project["id"]})["session"]["id"]
+        seq = api.session(sid)["seq"]
+        api.post(f"/api/sessions/{sid}/send", {"text": prompt})
+        s = api.idle(sid)
+        errors = [e["text"] for e in api.events(sid, seq, 0.3) if e["type"] == "error"]
+        check(any(reason in e for e in errors), f"{prompt}: {errors}")
+        results = [m for m in s["messages"] if m["role"] == "tool"]
+        check(len(results) == calls, f"{prompt} ended after {len(results)} calls")
+        if prompt == "flip edits":
+            check("undoes an earlier edit" in results[2]["content"], "warn on the first direct reversal")
+    check(not os.path.exists(os.path.join(folder, "must-not-exist")), "an interrupted stream cannot change files")
+
+
+def test_budgets(tmp, mport):
+    print("token and time budgets")
+    port = free_port()
+    env = dict(os.environ, ASTERISM_TURN_TOKENS="14", ASTERISM_TURN_SECONDS="1")
+    path = os.path.join(tmp, "budget-data")
+    with subprocess.Popen([BIN, "serve", "--model-url", f"http://127.0.0.1:{mport}/v1", "--data", path,
+                           "--port", str(port)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as proc:
+        try:
+            api = Api(port)
+            wait_for(lambda: socket.socket().connect_ex(("127.0.0.1", port)) == 0, 10, "budget server")
+            for text, reason in (("go in circles", "token"), ("silent model", "time"), ("slow close after done", None)):
+                sid = api.post("/api/sessions", {"project": "chat", "mode": "full"})["session"]["id"]
+                api.post(f"/api/sessions/{sid}", {"mode": "full"})
+                seq = api.session(sid)["seq"]
+                n = len(Model.requests)
+                api.post(f"/api/sessions/{sid}/send", {"text": text})
+                api.idle(sid, 5)
+                errors = [e["text"] for e in api.events(sid, seq, 0.3) if e["type"] == "error"]
+                if reason is None:
+                    check(not errors and api.session(sid)["messages"][-1]["content"].endswith(text),
+                          "a complete SSE response need not wait for the connection to close")
+                else:
+                    check(errors == [f"stopped: turn {reason} budget exhausted"], f"{reason} limit: {errors}")
+                if reason == "time":
+                    messages = api.session(sid)["messages"]
+                    check(messages[-2].get("error") == "stopped: turn time budget exhausted", "saved reason matches the time limit")
+                    check(messages[-1].get("note") and "time limit" in messages[-1]["title"], "time limit report")
+                if reason == "token":
+                    check("Foreground command results: 2 (0 failed)" in api.session(sid)["messages"][-1].get("title", ""),
+                          "token limit report counts commands without claiming success")
+                    check([r["max_tokens"] for r in Model.requests[n:]] == [14, 7], "debit each model call")
+                    check("at most 7 more" in Model.requests[n + 1]["messages"][-1]["content"],
+                          "a budget reminder does not rewrite the cached prefix")
+        finally:
+            proc.terminate()
+
+
 def test_search(api, sid):
     print("search")
     r = api.get("/api/search?q=GO%20circles")
     check(any(x["session"] == sid and x["n"] >= 0 and "go in circles" in x["text"] for x in r), f"the message is found: {r[:2]}")
     check(api.get("/api/search?q=circles%20nowhere") == [], "every word must be there")
+
+    def concurrent_read(i):
+        path = f"/api/sessions/{sid}" if i % 2 else "/api/search?q=circles%20nowhere"
+        with urllib.request.urlopen(api.base + path, timeout=10) as response:
+            result = json.load(response)
+        return result["session"]["id"] == sid if i % 2 else result == []
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        check(all(pool.map(concurrent_read, range(48))), "concurrent session paths and search words stay separate")
 
 
 def test_undo(api, sid, folder):
@@ -1153,6 +1376,9 @@ def main():
         test_files(api, sid)
         test_pictures(api, sid, os.path.join(tmp, "proj"))
         test_tools(api, sid, os.path.join(tmp, "proj"))
+        test_stalls(api, project, os.path.join(tmp, "proj"))
+        test_priority(api, project)
+        test_budgets(tmp, mport)
         test_loop(api, sid)
         test_search(api, sid)
         test_undo(api, sid, os.path.join(tmp, "proj"))

@@ -6,8 +6,48 @@
 #include "../src/quant.h"
 #include "../src/util.h"
 
+// Decode uses 64-element groups, prefill uses 256. Check packed lane order,
+// sums and rounding independently of the kernels that consume them.
+static void test_activations(void) {
+    enum { K = 576 };
+    float x[K];
+    for (int i = 0; i < K; i++) x[i] = i < 256 ? 0 : (float)((i * 73) % 509 - 254) * .5f;
+    asterism_act a;
+    asterism_act_alloc(&a, K);
+    asterism_act_quantize(&a, x, K, 0, 0);
+    asterism_xq q;
+    asterism_xq_alloc(&q, 1, K);
+    asterism_xq_quantize(&q, x, K, 1, K, 0, 0);
+    for (int mode = 0; mode < 2; mode++) {
+        const int block = mode ? ASTERISM_KB : ASTERISM_GROUP;
+        for (int i = 0; i < K; i += block) {
+            const int end = i + block < K ? i + block : K;
+            float peak = 0;
+            for (int k = i; k < end; k++) peak = fmaxf(peak, fabsf(x[k]));
+            float scale = peak / 127.0f, inv = scale ? 1.0f / scale : 0;
+            assert((mode ? q.s : a.s)[i / block] == scale);
+            int sum = 0, four = 0;
+            for (int k = i; k < end; k++) {
+                int v = (int)lrintf(x[k] * inv);
+                assert((mode ? q.q : a.q)[k] == v);
+                sum += v;
+                four += v;
+                if (k % 4 == 3) {
+                    if (!mode) assert(a.nb4[k / 4] == -ASTERISM_LUT_BIAS * four);
+                    four = 0;
+                }
+            }
+            if (mode) assert(q.sum[i / block] == sum);
+            else assert(a.bsum[i / block] == scale * sum);
+        }
+    }
+    asterism_act_free(&a);
+    asterism_xq_free(&q);
+}
+
 int main(void) {
-    enum { R = 9, C = 320, N = 17 };
+    test_activations();
+    enum { R = 9, C = 1088, N = 17 };  // two full groups of eight scales plus a tail
     float W[R * C], x[C], ref[N * R], out[N * R];
     int types[] = {ASTERISM_T_Q4L, ASTERISM_T_Q8G};
     int counts[] = {1, 2, 3, 4, 7, 8, 9, N};

@@ -63,7 +63,34 @@ static void run(const char *name, const char *out, bool thinking, const char *to
     json_free(tools);
 }
 
+static void test_continuation(void) {
+    chat_prefix p = {0};
+    const int32_t key[] = {7, 8, 9, 10, 11, 12, 13, 14};
+    const int32_t generated[] = {7, 8, 99, 98, 97};
+    const int32_t want[] = {7, 8, 99, 98, 97, 11, 12, 13, 14};
+    chat_prefix_save(&p, key, 2, key + 2, 4, generated, 5, 10);
+    int n = 8;
+    int32_t *ids = chat_continue(&p, key, &n);
+    if (!ids || n != 9 || memcmp(ids, want, sizeof(want))) fails++;
+    free(ids);
+    for (int i = 0; i < 6; i++) {
+        int32_t edited[8];
+        memcpy(edited, key, sizeof(key));
+        edited[i]++;
+        n = 8;
+        if (chat_continue(&p, edited, &n) || n != 8) fails++;
+    }
+    n = 6;
+    if (chat_continue(&p, key, &n)) fails++;
+    chat_prefix_save(&p, key, 2, key + 2, 4, generated, 5, 9);
+    n = 8;
+    if (chat_continue(&p, key, &n) || n != 8) fails++;
+    chat_prefix_free(&p);
+    if (chat_continue(&p, key, &n)) fails++;
+}
+
 int main(void) {
+    test_continuation();
     const char *tools = "[{\"type\":\"function\",\"function\":{\"name\":\"run_c\",\"parameters\":{\"type\":\"object\",\"properties\":"
                         "{\"source\":{\"type\":\"string\"},\"timeout\":{\"type\":\"number\"},\"args\":{\"type\":\"array\"}}}}}]";
     run("think + answer", "Let me think.\nOK\n</think>\n\nThe answer is 42.", true, NULL, "Let me think.\nOK", "The answer is 42.", NULL);

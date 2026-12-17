@@ -205,7 +205,7 @@ static bool on_event(void *ud, const char *data) {
             else show_result(m);
         } else if (json_bool(json_get(m, "note"), false)) {
             to_mode(f, 0);
-            printf(DIM "↻ plan not finished: going on" RESET "\n");
+            printf(DIM "%s" RESET "\n", json_str(json_get(m, "title"), "↻ plan not finished: going on"));
         } else if (json_bool(json_get(m, "undo"), false)) {
             to_mode(f, 0);
             printf(DIM "↶ changes undone" RESET "\n");

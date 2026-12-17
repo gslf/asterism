@@ -27,13 +27,15 @@
 #include "goal.h"
 #include "hclient.h"
 #include "model.h"
+#include "night.h"
 #include "os.h"
 #include "prompt.h"
+#include "sandbox.h"
 #include "store.h"
 #include "tools/tools.h"
 #include "undo.h"
 
-#define MAX_STEPS 200          // model calls in one turn
+#define MAX_STEPS 64           // model calls in one turn
 #define MAX_CALLS 16           // tool calls shown live per model call
 #define MAX_QUEUED 8           // messages waiting for the next step
 #define MAX_NOTES 3            // notes in a row about an unfinished plan that did not move
@@ -59,6 +61,8 @@ typedef struct {
     const char *state;   // writing, waiting (for the user's OK), running, done
 } live_call;
 
+enum { CHECK_CONSOLE = 1, CHECK_WEB = 2, CHECK_GUI = 4, CHECK_TUI = 8, CHECK_UI = CHECK_WEB | CHECK_GUI | CHECK_TUI };
+
 typedef struct run {
     char sid[32];
     volatile int cancel;             // the user stopped the turn
@@ -71,7 +75,18 @@ typedef struct run {
     bool ended;                      // a new message starts a new turn now
     uint64_t seen[MAX_SEEN];         // the calls of this turn with their results (hashes), and how often each came
     int seen_n[MAX_SEEN], nseen;
-    bool looped;                     // a call came back LOOP_STOP times the same
+    bool looped, tmp_warned;
+    const char *stall;
+    int failures, reversals, edits, inspections;
+    uint64_t last_path, last_read, edit[16];
+    unsigned next_edit;
+    bool check_failed, changed_since_failure, reminded;
+    unsigned pending_checks, passed_checks;  // a check of one interface cannot clear a failure on another
+    int remaining, token_limit, warning_level;
+    int writes, commands, command_errors, pending_steps, since_plan, unchecked;
+    double deadline;
+    pthread_t timer;
+    bool timer_started, timed_out;
     buf reasoning, content;          // the model call in progress
     live_call calls[MAX_CALLS];
     int ncalls;
@@ -100,8 +115,19 @@ static run *g_runs;
 static double g_activity;   // when a turn last started or ended, or the user last typed (g_mu)
 static bool g_down;   // the server is stopping: no turn starts
 static char g_url[1024], g_key[256];
+static bool g_local;
+static volatile int g_cancel_draft;   // foreground work takes over the current prefix
 
-void run_init(const char *model_url, const char *api_key) {
+static int limit_env(const char *name, int fallback) {
+    const char *s = getenv(name);
+    if (!s || !*s) return fallback;
+    char *end;
+    long n = strtol(s, &end, 10);
+    return !*end && n > 0 && n <= 1000000 ? (int)n : fallback;
+}
+
+void run_init(const char *model_url, const char *api_key, bool local) {
+    g_local = local;
     snprintf(g_url, sizeof(g_url), "%s", model_url);
     while (*g_url && g_url[strlen(g_url) - 1] == '/') g_url[strlen(g_url) - 1] = 0;
     snprintf(g_key, sizeof(g_key), "%s", api_key ? api_key : "");
@@ -520,6 +546,97 @@ static int repeats(run *r, const char *name, const char *args, const char *resul
     return 1;
 }
 
+// Catch changing arguments that an exact repeat counter misses. A single undo is normal;
+// repeated oscillation on the same edits, even with reads in between, is not.
+static const char *observe(run *r, const tool_ctx *ctx, const char *name, const jval *a, bool ok, bool inspected) {
+    const bool ui = !strcmp(name, "test_ui");
+    const char *kind = arg_str(a, "kind", "web");
+    unsigned check = !strcmp(name, "test_terminal") ? CHECK_CONSOLE : !ui || inspected ? 0 :
+                     !strcmp(kind, "web") ? CHECK_WEB : !strcmp(kind, "gui") ? CHECK_GUI :
+                     !strcmp(kind, "tui") ? CHECK_TUI : 0;
+    const bool command = check || (!strcmp(name, "run_command") && !arg_bool(a, "background", false));
+    const bool after_write = r->unchecked > 0;
+    const bool inspection = command && !check && judge_reads_only(ctx, arg_str(a, "command", ""));
+    const bool write = !strcmp(name, "edit_file") || !strcmp(name, "write_file");
+    if (command) {
+        r->commands++;
+        if (!inspection) r->unchecked = 0;
+        if (check) {
+            if (ok) { r->passed_checks |= check; r->pending_checks &= ~check; }
+            else r->pending_checks |= check;
+        }
+        if (!ok) { r->check_failed = true; r->command_errors++; }
+        else if (!inspection) r->check_failed = r->changed_since_failure = false;
+        r->edits = 0;
+    }
+    if (!ok) {
+        if (++r->failures >= 6) r->stall = "stopped after six consecutive failed calls";
+        if (r->failures == 3) return "Several calls failed. Check the actual error, change approach or report the blocker.";
+        if (ui) return "Use the failing step and last screen. Fix the issue or incorrect assertion, then rerun test_ui.";
+        if (command && (r->pending_checks & CHECK_WEB)) return "Use test_ui on the HTML file directly, without a browser script.";
+        if (command) return "If this was a check, address its failure and rerun it before unrelated changes.";
+        return NULL;
+    }
+    r->failures = 0;
+    if (inspected) return "Inspection only. Test the requested behavior with inputs and assertions next.";
+    if (check && r->pending_checks) return "Other checks remain failed or stale. Verify them before concluding.";
+    if (ui) return "Only the listed checks passed. If they cover the request, conclude now.";
+    if (check) return "The terminal assertions passed. If they cover the request, mark finished plan steps now "
+                         "and give the user the run commands and results. Do not add optional features.";
+    if (command && !inspection) {
+        if (r->pending_checks & CHECK_UI)
+            return "Verify the current build with test_ui and actual controls.";
+        if (r->pending_checks & CHECK_CONSOLE)
+            return "Rerun test_terminal on the current build to verify the change.";
+        if (!after_write || !os_exists("/usr/bin/python3")) return NULL;
+        return "Build or command succeeded. Check behavior with test_ui for web/GUI/TUI or test_terminal for "
+               "console peers when available, then conclude.";
+    }
+    if (!write && strcmp(name, "read_file")) return NULL;
+    char *path = tool_path(ctx, arg_str(a, "path", ""));
+    uint64_t file = fnv(14695981039346656037ULL, path);
+    free(path);
+    if (!write) {
+        if (file != r->last_read) r->inspections = 0;
+        r->last_read = file;
+        if (++r->inspections == 4) return "You have inspected this file several times. Use a focused check or act on what you found.";
+        return NULL;
+    }
+    r->inspections = 0;
+    r->writes++;
+    r->pending_checks |= r->passed_checks;
+    r->passed_checks = 0;
+    r->unchecked++;
+    bool recheck = r->check_failed && !r->changed_since_failure;
+    if (recheck) r->changed_since_failure = true;
+    if (file != r->last_path) r->edits = 0;
+    r->last_path = file;
+    r->edits++;
+    if (!strcmp(name, "edit_file")) {
+        const char *old = arg_str(a, "old_text", ""), *new_text = arg_str(a, "new_text", "");
+        const uint64_t undo = fnv(fnv(file, new_text), old);
+        bool reversed = false;
+        for (int j = 0; j < 16; j++) if (r->edit[j] == undo) reversed = true;
+        r->edit[r->next_edit++ % 16] = fnv(fnv(file, old), new_text);
+        if (reversed) {
+            if (++r->reversals >= 3) r->stall = "stopped: repeated edits reversed earlier changes";
+            return "This undoes an earlier edit. Run a focused verification now. Avoid another speculative change.";
+        }
+    }
+    const char *ext = strrchr(arg_str(a, "path", ""), '.');
+    if (ext && (!strcasecmp(ext, ".html") || !strcasecmp(ext, ".htm")) && test_ui_available("web"))
+        r->pending_checks |= CHECK_WEB;
+    if (r->pending_checks & CHECK_UI)
+        return "Run test_ui directly when ready. Use real inputs and check the resulting state. No scratch scripts.";
+    if (r->commands && r->unchecked == 1 && os_exists("/usr/bin/python3"))
+        return "Rebuild compiled programs before retesting. Use test_ui for web/GUI/TUI or test_terminal for "
+               "console peers if available. Rerun failed checks.";
+    if (r->edits == 5 || r->unchecked == 4 || recheck) {
+        return "Verify the requested behavior now. Rerun any failing check before further refinements.";
+    }
+    return NULL;
+}
+
 // the paths a file tool is about to change, as they are, so the turn can be undone
 static void save_for_undo(run *r, const tool_ctx *ctx, const char *name, const jval *a) {
     if (strcmp(name, "write_file") && strcmp(name, "edit_file") && strcmp(name, "move_path") && strcmp(name, "delete_path"))
@@ -541,7 +658,7 @@ static void do_call(run *r, const tool_ctx *ctx, const jval *call, int i) {
     jval *a = json_parse(args, strlen(args), err, sizeof(err));
     const tool *t = tool_find(name);
     char *result = NULL, *plan = NULL, *picture = NULL;
-    bool ok = false;
+    bool ok = false, inspected = false;
     if (!t) result = tool_printf("error: there is no tool called %s", name);
     else if (!a || a->type != JOBJ) result = tool_printf("error: the arguments are not a JSON object (%s)", err);
     else if (!strcmp(name, "ask_user")) {
@@ -554,23 +671,45 @@ static void do_call(run *r, const tool_ctx *ctx, const jval *call, int i) {
         // after a denial, nothing that writes runs unasked in this turn: the model must not reach the same end another way
         const bool needs = (tool_needs_ok(s.mode, risk) || (r->denied && risk >= RISK_WRITE && strcmp(s.mode, "full"))) &&
                            !allow_has(s.project, name, a, risk);
-        const int answer = needs ? ask(r, i, name, a, risk) : 1;
+        // File tools see the host, while sandboxed commands see a private /tmp.
+        // Warn once before prompting for an external write. A deliberate retry
+        // still needs the ordinary approval and never gains access implicitly.
+        const bool tmp = needs && risk == RISK_EXEC && !r->denied && !r->tmp_warned && !strcmp(s.mode, "auto") &&
+                         !strcmp(name, "write_file") && !strncmp(arg_str(a, "path", ""), "/tmp/", 5) && sandbox_ready();
+        const int answer = needs && !tmp ? ask(r, i, name, a, risk) : 1;
         if (answer == 2 && allow_add(s.project, name, a, risk)) ev_changed("projects");
         if (!answer) r->denied = true;
         if (r->cancel) result = tool_printf("error: stopped by the user");
-        else if (answer < 0) result = tool_printf("error: not run: the user wrote a message instead of answering");
+        else if (tmp) {
+            r->tmp_warned = true;
+            result = tool_printf("Not written: the host /tmp is invisible to sandboxed commands. "
+                                 "Use test_ui for web/GUI/TUI or test_terminal for console checks, or keep scratch files in the work folder. "
+                                 "If a host file is actually required, repeat the call to request permission.");
+        } else if (answer < 0) result = tool_printf("error: not run: the user wrote a message instead of answering");
         else if (!answer) result = tool_printf("error: the user did not allow this call");
         else {
             call_state(r, i, "running");
             save_for_undo(r, ctx, name, a);
             tool_ctx c = *ctx;
             c.picture = &picture;
+            c.inspection = &inspected;
             result = tool_run(name, args, &c, &ok);
             if (ok && !strcmp(name, "plan")) plan = plan_json(a, err, sizeof(err));
         }
     }
-    json_free(a);
-    if (result && t) {
+    if (result) {
+        const char *hint = observe(r, ctx, name, a, ok, inspected);
+        if (plan) {
+            jval *steps = json_parse(plan, strlen(plan), NULL, 0);
+            r->pending_steps = plan_left(steps, NULL);
+            r->since_plan = 0;
+            if (!r->pending_steps && r->passed_checks && !r->pending_checks && !r->check_failed)
+                hint = "Plan complete and interactive check passed. Give your final answer now.";
+            json_free(steps);
+        } else if (r->pending_steps && ++r->since_plan >= 5 && !hint) {
+            r->since_plan = 0;
+            hint = "Reconcile the plan with the files and results now. Mark completed work, then test the core behavior.";
+        }
         const int n = repeats(r, name, args, result);
         if (n == LOOP_WARN) {
             char *more = tool_printf("%s\n[Note from the harness: this call gave this same result %d times in this turn. "
@@ -579,7 +718,31 @@ static void do_call(run *r, const tool_ctx *ctx, const jval *call, int i) {
             free(result);
             result = more;
         } else if (n >= LOOP_STOP) r->looped = true;
+        else if (hint) {
+            char *more = tool_printf("%s\n[Note from the harness: %s]", result, hint);
+            free(result);
+            result = more;
+        }
     }
+    // Put budget pressure at the growing end of the prompt. Updating the system text
+    // on every step would evict the entire cached prefix.
+    double seconds = r->deadline ? r->deadline - os_time() : 0;
+    double fraction = (double)r->remaining / r->token_limit;
+    if (r->deadline && seconds / (r->deadline - r->started) < fraction)
+        fraction = seconds / (r->deadline - r->started);
+    int level = fraction <= 0.2 ? 2 : fraction <= 0.5 ? 1 : 0;
+    if (result && level > r->warning_level && r->remaining && (!r->deadline || seconds > 0)) {
+        char time_left[64] = "";
+        if (r->deadline) snprintf(time_left, sizeof(time_left), " and %.0f seconds", seconds);
+        char *more = tool_printf("%s\n[Note from the harness: at most %d more generated tokens%s. "
+                                 "%s]", result, r->remaining, time_left, level == 1 ?
+                                 "Finish the core deliverable and verify it before any extras." :
+                                 "Conclude with the verified result and any remaining blockers. Avoid new scope.");
+        free(result);
+        result = more;
+        r->warning_level = level;
+    }
+    json_free(a);
     call_state(r, i, "done");
     tool_message(r->sid, id, name, result ? result : "", ok, plan, picture);
     free(result);
@@ -588,6 +751,29 @@ static void do_call(run *r, const tool_ctx *ctx, const jval *call, int i) {
 }
 
 /* ---------------- the turn ---------------- */
+
+static void note_locked(run *r, const char *title, const char *content) {
+    jw w;
+    jw_init(&w);
+    jw_obj(&w);
+    jw_kstr(&w, "role", "user");
+    if (title) jw_kstr(&w, "title", title);
+    jw_kstr(&w, "content", content);
+    jw_kbool(&w, "note", true);
+    jw_kint(&w, "t", (int64_t)os_time());
+    jw_obj_end(&w);
+    save_locked(r->sid, w.buf, NULL);
+    jw_free(&w);
+}
+
+// Report observed tool outcomes only. No extra inference or claims that a task passed.
+static void budget_note_locked(run *r) {
+    char text[320];
+    snprintf(text, sizeof(text), "Turn stopped at the %s limit. Successful file writes/edits: %d. "
+             "Foreground command results: %d (%d failed). Open plan steps: %d. Completion unconfirmed.",
+             r->timed_out ? "time" : "token", r->writes, r->commands, r->command_errors, r->pending_steps);
+    note_locked(r, text, text);
+}
 
 // The turn ends, unless the user wrote meanwhile (force: it ends anyway, and their messages are saved for the next
 // turn). From here a new message starts a new turn. False when the turn goes on.
@@ -600,6 +786,7 @@ static bool end_turn(run *r, bool force) {
         free(changed);
         return ended;
     }
+    if (r->timed_out || (force && !r->remaining)) budget_note_locked(r);
     ev_emit(r->sid, changed);
     free(changed);
     for (int i = 0; i < r->nevents; i++) {
@@ -623,8 +810,29 @@ static bool end_turn(run *r, bool force) {
     return true;
 }
 
+// Use the same cancellation path as Stop, including during prefill, a tool or a silent stream.
+static void *turn_timer(void *arg) {
+    run *r = arg;
+    struct timespec until = {.tv_sec = (time_t)r->deadline,
+                             .tv_nsec = (long)((r->deadline - (time_t)r->deadline) * 1e9)};
+    pthread_mutex_lock(&g_mu);
+    while (!r->ended && !r->cancel) {
+        if (os_time() >= r->deadline) {
+            r->cancel = r->interrupt = 1;
+            r->timed_out = true;
+            emit_error(r->sid, "stopped: turn time budget exhausted");
+            pthread_cond_broadcast(&g_cv);
+            break;
+        }
+        pthread_cond_timedwait(&g_cv, &g_mu, &until);
+    }
+    pthread_mutex_unlock(&g_mu);
+    return NULL;
+}
+
 static void finish(run *r) {
     end_turn(r, true);
+    if (r->timer_started) pthread_join(r->timer, NULL);
     for (int i = 0; i < MAX_CALLS; i++) free(r->calls[i].args.p);
     free(r->reasoning.p);
     free(r->content.p);
@@ -703,6 +911,25 @@ static jval *refused_calls(const char *ask, const model_reply *rep) {
     return v;
 }
 
+// All generations, including compaction retries, spend the same turn budget.
+static void generate(run *r, const char *system, const char *context, const jval *msgs, const char *effort,
+                     const char *tools, const char *ask, int limit, bool summary, const model_cb *cb, model_reply *rep) {
+    if (limit > r->remaining) limit = r->remaining;
+    int thinking = summary ? 96 : !strcmp(effort, "low") ? 128 : !strcmp(effort, "medium") ? 384 : 1536;
+    if (thinking > limit / 3) thinking = limit / 3;
+    char *req = prompt_bounded(system, context, msgs, effort, tools, ask, limit, run_vision(), g_local ? thinking : -1);
+    model_chat(g_url, g_key, req, cb, rep);
+    free(req);
+    pthread_mutex_lock(&g_mu);
+    if (r->timed_out) snprintf(rep->err, sizeof(rep->err), "stopped: turn time budget exhausted");
+    pthread_mutex_unlock(&g_mu);
+    if (rep->gen_tokens <= 0) {   // usage is optional on external streaming APIs
+        size_t bytes = strlen(rep->content) + strlen(rep->reasoning) + (rep->tool_calls ? strlen(rep->tool_calls) : 0);
+        rep->gen_tokens = (int)(bytes / 3 + 1);
+    }
+    r->remaining = rep->gen_tokens < r->remaining ? r->remaining - rep->gen_tokens : 0;
+}
+
 // The session no longer fits the context. The model writes a summary at the end of the prompt the engine has
 // already read, so it reads almost nothing new; the summary, with what the harness knows exactly, and the newest
 // messages replace the rest. A message of the user does not stop it: it goes in after. A summary that comes as tool
@@ -710,25 +937,25 @@ static jval *refused_calls(const char *ask, const model_reply *rep) {
 static void compact(run *r, const char *system, const char *context, const char *tools, const jval *msgs,
                     const char *effort, int ctx) {
     char *ask = prompt_compact_ask(ctx);
-    char *req = prompt_request(system, context, msgs, effort, tools, ask, prompt_summary_tokens(ctx), run_vision());
     reset_live(r);
     emit_compacting(r, true);
     const model_cb cb = {.on_text = on_text, .on_call = no_call, .on_progress = on_progress, .ud = r, .cancel = &r->cancel};
     model_reply rep;
-    model_chat(g_url, g_key, req, &cb, &rep);
-    free(req);
-    if (!r->cancel && !rep.err[0] && blank(rep.content) && rep.tool_calls) {
+    generate(r, system, context, msgs, effort, tools, ask, prompt_summary_tokens(ctx), true, &cb, &rep);
+    if (!r->cancel && r->remaining && !rep.err[0] && blank(rep.content) && rep.tool_calls) {
         jval *more = refused_calls(ask, &rep), *all = (jval *)msgs;   // put after the messages for this request only
         jval **end = &all->child;
         while (*end) end = &(*end)->next;
         if (more) { *end = more->child; all->len += more->len; }
-        req = prompt_request(system, context, msgs, effort, tools, NULL, prompt_summary_tokens(ctx), run_vision());
-        if (more) { *end = NULL; all->len -= more->len; }
-        json_free(more);
+        const int first = rep.gen_tokens;
+        const double seconds = rep.gen_tps > 0 ? first / rep.gen_tps : 0;
         model_reply_free(&rep);
         reset_live(r);
-        model_chat(g_url, g_key, req, &cb, &rep);
-        free(req);
+        generate(r, system, context, msgs, effort, tools, NULL, prompt_summary_tokens(ctx), true, &cb, &rep);
+        if (more) { *end = NULL; all->len -= more->len; }
+        json_free(more);
+        if (seconds && rep.gen_tps > 0) rep.gen_tps = (first + rep.gen_tokens) / (seconds + rep.gen_tokens / rep.gen_tps);
+        rep.gen_tokens += first;
     }
     free(ask);
     if (!r->cancel) {
@@ -762,12 +989,13 @@ char *run_context(const session_info *s, const project *p, const char *workdir, 
     for (const jval *m = msgs->child; m; m = m->next, k++)
         if (json_bool(json_get(m, "compact"), false)) at = k;
     char head[24];
-    snprintf(head, sizeof(head), "%d\n", at);
+    const bool preview = g_local && !tool_needs_ok(s->mode, RISK_READ);
+    snprintf(head, sizeof(head), "%d %d\n", at, preview);
     char *path = store_context_file(s->id);
     char *saved = os_read_file(path, NULL), *c;
     if (saved && !strncmp(saved, head, strlen(head))) c = strdup(saved + strlen(head));
     else {
-        c = prompt_context(s, p, workdir, files);
+        c = prompt_context(s, p, workdir, files, preview);
         char *all = tool_printf("%s%s", head, c);
         os_write_file(path, all, strlen(all));
         free(all);
@@ -781,8 +1009,12 @@ static void *turn(void *arg) {
     run *r = arg;
     session_info s;
     project p;
-    char *wd = NULL, *workdir = NULL, *files = NULL, *system = NULL, *context = NULL, *tools = tools_json();
+    char *wd = NULL, *workdir = NULL, *files = NULL, *system = NULL, *context = NULL, *tools = tools_json(g_local);
     bool stopped = true;   // the turn did not end well: stopped, failed, or cut short
+    if (r->deadline) {
+        r->timer_started = pthread_create(&r->timer, NULL, turn_timer, r) == 0;
+        if (!r->timer_started) { emit_error(r->sid, "cannot start the turn timer"); goto out; }
+    }
     if (!store_session_get(r->sid, &s) || !store_project_get(s.project, &p)) { emit_error(r->sid, "the session or its project is gone"); goto out; }
     wd = store_workdir(&s);
     char *fd = store_files_dir(r->sid);
@@ -796,17 +1028,24 @@ static void *turn(void *arg) {
         free(e);
         goto out;
     }
-    system = prompt_system();
+    system = prompt_system(g_local ? tools : NULL);
     jval *first = store_messages(r->sid);
     context = run_context(&s, &p, workdir, files, first);
     json_free(first);
     const tool_ctx ctx = {.workdir = workdir, .files_dir = files, .session = r->sid, .project = s.project, .cancel = &r->cancel};
     const model_cb cb = {.on_text = on_text, .on_call = on_call, .on_progress = on_progress, .ud = r, .cancel = &r->interrupt};
-    size_t fixed = strlen(system) + strlen(context) + strlen(tools);
+    size_t fixed = strlen(system) + strlen(context) + (g_local ? 0 : strlen(tools));
     settings st;
-    int step = 0, notes = 0, plan_at = -1;
+    int step = 0, notes = 0, best_done = 0;
     for (; step < MAX_STEPS && !r->cancel; step++) {
-        if (take_queued(r)) notes = 0;
+        if (take_queued(r)) {
+            notes = best_done = r->failures = r->reversals = r->edits = r->inspections = r->nseen = 0;
+            memset(r->edit, 0, sizeof(r->edit));
+            r->check_failed = r->changed_since_failure = r->reminded = false;
+            r->passed_checks = r->pending_checks = 0;
+            r->unchecked = 0;
+        }
+        if (!r->remaining) { emit_error(r->sid, "stopped: turn token budget exhausted"); break; }
         settings_get(&st);
         if (!store_session_get(r->sid, &s)) break;
         jval *msgs = store_messages(r->sid);
@@ -814,39 +1053,41 @@ static void *turn(void *arg) {
             compact(r, system, context, tools, msgs, s.effort, st.context);
             json_free(msgs);
             if (r->cancel) break;
+            if (!r->remaining) { emit_error(r->sid, "stopped: turn token budget exhausted"); break; }
             msgs = store_messages(r->sid);
             free(context);
             context = run_context(&s, &p, workdir, files, msgs);
-            fixed = strlen(system) + strlen(context) + strlen(tools);
+            fixed = strlen(system) + strlen(context) + (g_local ? 0 : strlen(tools));
         }
         int at;
         const jval *plan = plan_latest(msgs, r->from, &at);
         char *note = plan ? plan_note(plan) : NULL;   // what to say if the model stops now
-        if (at != plan_at) {   // the plan moved
-            plan_at = at;
+        int done = plan ? (int)plan->len - plan_left(plan, NULL) : 0;
+        if (done > best_done) {   // resubmitting the same unfinished plan is not progress
+            best_done = done;
             notes = 0;
         }
         char *left = note ? tool_printf("the plan was left unfinished: %d of %d steps not done", plan_left(plan, NULL),
                                         (int)plan->len) : NULL;
-        char *req = prompt_request(system, context, msgs, s.effort, tools, NULL, 0, run_vision());
-        json_free(msgs);
         reset_live(r);
         model_reply rep;
-        model_chat(g_url, g_key, req, &cb, &rep);
-        free(req);
+        generate(r, system, context, msgs, s.effort, tools, NULL, 8192, false, &cb, &rep);
+        json_free(msgs);
         const bool cut = rep.err[0] && r->interrupt && !r->cancel;   // the user wrote: their message goes in now
-        const bool failed = (rep.err[0] && !cut) || !strcmp(rep.finish, "length");
-        const bool calls = rep.tool_calls && !failed && !cut;
+        bool failed = (rep.err[0] && !cut) || !strcmp(rep.finish, "length");
+        const bool calls = rep.tool_calls && !failed && !cut && !r->cancel;
         if (rep.content[0] || rep.reasoning[0] || calls) save_reply(r, &rep, calls, cut);
         if (rep.err[0] && !cut && !r->cancel) emit_error(r->sid, rep.err);
-        else if (!strcmp(rep.finish, "length")) emit_error(r->sid, "the reply was cut: it reached the token limit");
+        else if (!strcmp(rep.finish, "length")) emit_error(r->sid, r->remaining ?
+            "the reply was cut: it reached the token limit" : "stopped: turn token budget exhausted");
         if (calls) {
             char err[64];
             jval *arr = json_parse(rep.tool_calls, strlen(rep.tool_calls), err, sizeof(err));
             int i = 0;
             for (const jval *c = arr ? arr->child : NULL; c; c = c->next, i++) {
                 // every call gets a result, so the conversation stays well formed
-                const char *skip = r->cancel ? "error: stopped by the user"
+                const char *skip = r->stall || r->looped ? "error: skipped after repeated calls"
+                                 : r->cancel ? "error: stopped by the user"
                                  : waiting(r) ? "error: not run: the user wrote a new message first" : NULL;
                 if (skip) tool_message(r->sid, json_str(json_get(c, "id"), ""), json_str(json_path(c, "function.name"), ""),
                                        skip, false, NULL, NULL);
@@ -855,29 +1096,40 @@ static void *turn(void *arg) {
             json_free(arr);
         }
         model_reply_free(&rep);
+        if (r->stall) { emit_error(r->sid, r->stall); free(note); free(left); break; }
         if (r->looped) {
             char e[96];
             snprintf(e, sizeof(e), "stopped: the same call gave the same result %d times", LOOP_STOP);
             emit_error(r->sid, e);
+            free(note);
+            free(left);
             end_turn(r, true);
             break;
         }
         bool go_on = calls || cut || (!failed && !r->cancel && (waiting(r) || told(r)));
+        // Never replay arbitrary commands automatically. Ask once for evidence after a failed
+        // command and subsequent edits, even when the plan has already been marked done.
+        const bool retest = r->pending_checks != 0;
+        const bool verify = !note && !r->denied && (retest || r->changed_since_failure) && !r->reminded;
+        if (!go_on && verify && !failed && !r->cancel) {
+            note = strdup((r->pending_checks & CHECK_UI) ?
+                          "[Note from the harness: verify the current UI with test_ui, using real controls and "
+                          "checks, or state the blocker. Respect permissions and user limits.]" : retest ?
+                          "[Note from the harness: the terminal test failed or is out of date. Rerun test_terminal "
+                          "after fixing any failure, or state the blocker. Respect permissions and user limits.]" :
+                          "[Note from the harness: files changed after a command failed. If it was a relevant check, "
+                          "verify the fix now or state what is still unverified. Respect permissions and user limits.]");
+            r->reminded = true;
+            notes = 0;
+        }
         if (!go_on && note && !failed && !r->cancel) {
             if (notes < MAX_NOTES) {
-                jw w;
-                jw_init(&w);
-                jw_obj(&w);
-                jw_kstr(&w, "role", "user");
-                jw_kstr(&w, "content", note);
-                jw_kbool(&w, "note", true);
-                jw_kint(&w, "t", (int64_t)(os_time()));
-                jw_obj_end(&w);
-                save_message(r->sid, w.buf, NULL);
-                jw_free(&w);
+                pthread_mutex_lock(&g_mu);
+                note_locked(r, verify ? ((r->pending_checks & CHECK_UI) ? "Checking the interface" : "Checking changes after a failed command") : NULL, note);
+                pthread_mutex_unlock(&g_mu);
                 notes++;
                 go_on = true;
-            } else emit_error(r->sid, left);
+            } else { emit_error(r->sid, left); failed = true; }
         }
         free(note);
         free(left);
@@ -984,6 +1236,9 @@ static run *new_run(const char *sid, const char *msg) {
     run *r = calloc(1, sizeof(run));
     snprintf(r->sid, sizeof(r->sid), "%s", sid);
     r->started = os_time();
+    r->remaining = r->token_limit = limit_env("ASTERISM_TURN_TOKENS", 32768);
+    int seconds = limit_env("ASTERISM_TURN_SECONDS", 0);
+    if (seconds) r->deadline = r->started + seconds;
     r->next = g_runs;
     g_runs = r;
     r->from = save_locked(sid, msg, NULL);
@@ -991,6 +1246,8 @@ static run *new_run(const char *sid, const char *msg) {
 }
 
 static bool launch(run *r, char *err, size_t errlen) {
+    g_cancel_draft = 1;
+    night_interrupt();
     emit_busy(r->sid, true);
     pthread_t t;
     pthread_attr_t at;
@@ -1092,11 +1349,12 @@ static void *draft_read(void *arg) {
         char *wd = store_workdir(&s), *fd = store_files_dir(d->sid);
         char *workdir = os_abspath(wd, NULL), *files = os_abspath(fd, NULL);
         jval *msgs = store_messages(d->sid);
-        char *system = prompt_system(), *context = run_context(&s, &p, workdir, files, msgs), *tools = tools_json();
+        char *tools = tools_json(g_local), *system = prompt_system(g_local ? tools : NULL);
+        char *context = run_context(&s, &p, workdir, files, msgs);
         settings st;
         settings_get(&st);
         // a conversation about to be compacted starts otherwise: nothing to read ahead
-        if (!prompt_full(msgs, strlen(system) + strlen(context) + strlen(tools), st.context)) {
+        if (!prompt_full(msgs, strlen(system) + strlen(context) + (g_local ? 0 : strlen(tools)), st.context)) {
             char *msg = user_message(d->sid, d->text, (const char *const *)d->files, d->nfiles, false);
             char perr[64];
             jval *m = json_parse(msg, strlen(msg), perr, sizeof(perr));
@@ -1105,12 +1363,12 @@ static void *draft_read(void *arg) {
             while (*last) last = &(*last)->next;
             *last = m;
             msgs->len++;
-            char *req = prompt_request(system, context, msgs, s.effort, tools, NULL, 0, run_vision());
+            char *req = prompt_bounded(system, context, msgs, s.effort, tools, NULL, 0, run_vision(), g_local ? 0 : -1);
             char url[1100], auth[300] = "";
             snprintf(url, sizeof(url), "%s/read_ahead", g_url);
             if (*g_key) snprintf(auth, sizeof(auth), "Authorization: Bearer %s\r\n", g_key);
             hc_result res;
-            free(hc_fetch("POST", url, auth, req, &res));   // only the local engine knows it; others say 404
+            hc_request("POST", url, auth, req, strlen(req), NULL, NULL, &g_cancel_draft, &res);
             free(req);
         }
         json_free(msgs);
@@ -1127,6 +1385,7 @@ static void *draft_read(void *arg) {
     free(d);
     pthread_mutex_lock(&g_mu);
     g_drafting = false;
+    pthread_cond_broadcast(&g_cv);
     pthread_mutex_unlock(&g_mu);
     return NULL;
 }
@@ -1136,10 +1395,11 @@ bool run_draft(const char *sid, const char *text, const char *const *files, int 
     if (!store_session_get(sid, &s) || (!*text && !nfiles)) return false;
     pthread_mutex_lock(&g_mu);
     const bool go = !g_down && !g_runs && !g_drafting;   // a turn anywhere keeps the engine busy
-    if (go) g_drafting = true;
+    if (go) { g_cancel_draft = 0; g_drafting = true; }
     g_activity = os_time();
     pthread_mutex_unlock(&g_mu);
     if (!go) return false;
+    night_interrupt();
     draft *d = calloc(1, sizeof(draft));
     snprintf(d->sid, sizeof(d->sid), "%s", sid);
     d->text = strdup(text);
@@ -1442,9 +1702,10 @@ char *run_active_json(void) {
 void run_shutdown(void) {
     pthread_mutex_lock(&g_mu);
     g_down = true;
+    g_cancel_draft = 1;
     for (run *r = g_runs; r; r = r->next) r->cancel = r->interrupt = 1;
     pthread_cond_broadcast(&g_cv);
-    for (int i = 0; g_runs && i < 20; i++) {   // up to 10 s for commands to be killed and replies saved
+    for (int i = 0; (g_runs || g_drafting) && i < 20; i++) {   // up to 10 s for commands to be killed and replies saved
         struct timespec dl;
         clock_gettime(CLOCK_REALTIME, &dl);
         dl.tv_nsec += 500000000L;

@@ -87,14 +87,21 @@ Open <http://127.0.0.1:8080> once the server prints `serving on http://127.0.0.1
 
 - **Projects and sessions** are in the sidebar. A project can have a work folder; chats outside any project go to **Chat**.
 - **The mode** (manual, auto, full) decides which tool calls need your OK. [The assistant](docs/AGENT.md) explains the tools.
-- **Thinking** sets the reasoning effort. At *high* the model may think for minutes before it answers; *medium* or *low* suit quick questions, *none* answers directly.
+- **Thinking** sets the reasoning effort. The built-in assistant allows up to 128 reasoning tokens per reply at *low*, 384 at *medium* and 1536 at *high*. *None* answers directly. Context summaries use at most 96 reasoning tokens.
 - **While it works** you can send another message: the model reads it at its next step. Longer tasks show their plan above the message box.
+- **Interface tests** on Linux can exercise local web games, desktop windows and terminal screens with real inputs. See [the assistant guide](docs/AGENT.md) for dependencies and examples.
 - **Undo changes** under a reply puts back the files that turn changed.
 - **Pictures** (PNG, JPEG) you attach are shown to the model, and so are the screenshots the assistant takes. Each costs up to 640 tokens and about 10 seconds to read.
 - **Long sessions** are compacted when they fill the context: a summary replaces the oldest messages for the model, and the whole session stays saved.
 - **Asters** are agents that run on a schedule, e.g. every hour check something and act on it.
 - **Settings** connects a Telegram bot, to use the assistant from your phone.
 - **Monitor** shows live speed, expert-cache hit rate, MTP acceptance and where each token's time goes.
+
+### Assistant limits
+
+By default a turn can use up to 32,768 generated tokens and 64 steps. There is no wall-clock limit unless you set one. An explicit time limit includes approval waits. Each regular reply can use up to 8,192 tokens. Summaries and retries share the turn budget. Set `ASTERISM_TURN_TOKENS` or `ASTERISM_TURN_SECONDS` to a positive integer up to 1,000,000 before starting the server to change the respective turn limit. With an external model, the assistant requests a reply limit and estimates usage if the server omits it.
+
+The assistant receives reminders as the budget runs low, when a plan goes stale and after edits without a check. On a time or token stop, a session note reports tool outcomes and open plan steps. Repeated identical calls, consecutive failures and edits that undo each other can stop a turn earlier. The session keeps the files and messages. You can inspect them, send a follow-up or use Undo. Pending steps stay visible when a plan update lists several active steps. Only the first stays active.
 
 ### The terminal
 

@@ -12,6 +12,7 @@ typedef struct {
 } skill;
 
 int skills_find(skill **out);   // every skill once (asterism's own win over a namesake); free(*out)
+char *skills_names(void);       // sorted names only for the local prompt, NULL when none
 char *skills_lines(void);       // "name: description; ..." with descriptions cut short, NULL when none
 char *skill_read(const char *name, char *err, size_t errlen);   // the instructions and the list of its files
 bool skill_create(const char *name, const char *description, const char *body, char *err, size_t errlen);

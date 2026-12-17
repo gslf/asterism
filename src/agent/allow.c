@@ -68,6 +68,12 @@ static bool save(const char *project, const jval *rules, int skip, const char *t
 
 // What a rule of this call must match: the command, the site, or nothing (any call of the tool).
 static char *match_of(const char *tool, const jval *args) {
+    if (!strcmp(tool, "test_terminal") || !strcmp(tool, "test_ui")) {
+        jw w;
+        jw_init(&w);
+        jw_val(&w, args);   // both programs and the exact input are part of the approval
+        return w.buf;
+    }
     if (!strcmp(tool, "run_command")) {
         const char *c = json_str(json_get(args, "command"), "");
         while (*c == ' ' || *c == '\t' || *c == '\n') c++;
