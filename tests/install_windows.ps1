@@ -26,10 +26,15 @@ $env:ASTERISM_INSTALL_ROOT = $root
 $programs = [Environment]::GetFolderPath('Programs')
 $link = (New-Object -ComObject WScript.Shell).CreateShortcut("$programs\Asterism.lnk")
 if ($link.TargetPath -ne "$root\asterism-launch.exe") { throw 'Incorrect shortcut' }
-$launcher = Start-Process -FilePath $link.TargetPath -PassThru
-foreach ($i in 1..60) {
+$launcher = Start-Process -FilePath $link.TargetPath -WorkingDirectory $link.WorkingDirectory -PassThru
+foreach ($i in 1..100) {
     if (Test-Path "$root\.instance") { break }
+    if ($launcher.HasExited) { break }
     Start-Sleep -Milliseconds 500
+}
+if (!(Test-Path "$root\.instance")) {
+    if (Test-Path "$root\launcher.log") { Get-Content "$root\launcher.log" -Tail 10 }
+    throw "Launcher failed to start the installed server (exit code $($launcher.ExitCode))"
 }
 $port = (Get-Content "$root\.instance").Split(' ')[0]
 $server = "http://127.0.0.1:$port"

@@ -33,6 +33,15 @@ static unsigned long pid;
 static int port;
 static bool managed;
 
+#ifdef _WIN32
+static void launch_error(const char *action, DWORD code) {
+    FILE *f = fopen("launcher.log", "a");
+    if (!f) return;
+    fprintf(f, "%s (code %lu)\n", action, (unsigned long)code);
+    fclose(f);
+}
+#endif
+
 static bool write_marker(const char *name, const char *value) {
     FILE *f = fopen(".launch.tmp", "wb");
     if (!f) return false;
@@ -50,12 +59,15 @@ static bool start_server(const char *version) {
     if (managed) snprintf(bin, sizeof(bin), "%s/releases/%s/asterism" EXE_SUFFIX, root, version);
     else snprintf(bin, sizeof(bin), "%s/asterism" EXE_SUFFIX, root);
 #ifdef _WIN32
+    // Use a native absolute executable path even when the install folder contains spaces.
+    for (char *p = bin; *p; p++) if (*p == '/') *p = '\\';
     char cmd[4500];
     snprintf(cmd, sizeof(cmd), "\"%s\" serve --host 127.0.0.1 --port %d", bin, port);
     STARTUPINFOA si = {.cb = sizeof(si)};
     PROCESS_INFORMATION pi;
     SetEnvironmentVariableA("ASTERISM_INSTALL_ROOT", root);
-    BOOL started = CreateProcessA(bin, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
+    BOOL started = CreateProcessA(bin, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, root, &si, &pi);
+    if (!started) launch_error("CreateProcess failed", GetLastError());
     SetEnvironmentVariableA("ASTERISM_INSTALL_ROOT", NULL);
     if (!started) return false;
     CloseHandle(pi.hThread);
@@ -118,10 +130,19 @@ static bool boot(const char *version) {
     if (!start_server(version)) return false;
     double end = asterism_now() + 45;
     while (asterism_now() < end) {
-        if (child_status(false) != -1) return false;
+        int rc = child_status(false);
+        if (rc != -1) {
+#ifdef _WIN32
+            launch_error("Server exited during startup", (DWORD)rc);
+#endif
+            return false;
+        }
         if (healthy(version)) return true;
         pause_ms(150);
     }
+#ifdef _WIN32
+    launch_error("Server health check timed out on port", port);
+#endif
     abort_start();
     return false;
 }
@@ -224,7 +245,8 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR args, int show) {
     HANDLE lock = CreateFileA(".launcher.lock", GENERIC_WRITE, 0, NULL, OPEN_ALWAYS, 0, NULL);
     if (lock == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_SHARING_VIOLATION ? reopen() : 1;
     int rc = supervise();
-    if (rc) MessageBoxA(NULL, "The Asterism server could not start or stopped unexpectedly.", "Asterism", MB_ICONERROR);
+    if (rc && !getenv("ASTERISM_NO_BROWSER"))
+        MessageBoxA(NULL, "The Asterism server could not start or stopped unexpectedly.", "Asterism", MB_ICONERROR);
     return rc;
 }
 #else
