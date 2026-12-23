@@ -293,8 +293,13 @@ double os_mtime(const char *path) {
 bool os_mkdirs(const char *path) {
     char tmp[4096];
     snprintf(tmp, sizeof(tmp), "%s", path);
+    if (!*tmp) return false;
     for (char *p = tmp + 1; *p; p++) {
         if (*p != '/' && *p != '\\') continue;
+#ifdef _WIN32
+        // The drive prefix in C:\Users is not a directory named "C:".
+        if (p == tmp + 2 && tmp[1] == ':') continue;
+#endif
         char c = *p;
         *p = 0;
         if (!os_is_dir(tmp) && mkdir_one(tmp) != 0 && errno != EEXIST) return false;

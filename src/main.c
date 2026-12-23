@@ -25,7 +25,6 @@
 #include "fetch.h"
 #include "release.h"
 #ifdef _WIN32
-#include <io.h>
 #include <process.h>
 #endif
 #include "gguf.h"
@@ -440,8 +439,7 @@ static int cmd_run(int argc, char **argv, bool bench) {
 static int cmd_serve(int argc, char **argv) {
 #ifdef _WIN32
     // The desktop launcher starts the server without a console.
-    if (getenv("ASTERISM_INSTALL_ROOT") && _fileno(stderr) < 0)
-        freopen("launcher.log", "a", stderr);
+    if (getenv("ASTERISM_INSTALL_ROOT")) freopen("launcher.log", "a", stderr);
 #endif
     cli c;
     memset(&c, 0, sizeof(c));
