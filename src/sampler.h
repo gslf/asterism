@@ -33,6 +33,8 @@ int sampler_sample(sampler *s, float *logits, const int32_t *history, int n_hist
 // Final sampling distribution (sparse, sorted by probability) after penalties, temperature, top-k,
 // top-p and min-p. Returns the number of entries; *idx/*prob point into the sampler's buffers.
 int sampler_dist(sampler *s, float *logits, const int32_t *history, int n_history, const int **idx, const float **prob);
+// Apply temperature, Min P and Top P to the first count ranked IDs in s->idx.
+int sampler_filter_sorted(sampler *s, const float *logits, int count);
 // probability of `tok` under the same transformation (used for speculative acceptance)
 float sampler_prob_of(sampler *s, const float *logits, int tok);
 int argmax_f32(const float *x, int n);

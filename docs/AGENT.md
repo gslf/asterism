@@ -4,7 +4,7 @@
 
 `asterism serve` also runs an assistant on top of the model. It can read and change files and documents, run commands, use the web, look at pictures, remember things, message your phone and run scheduled agents (asters). You use it from the web UI, from the terminal (`asterism chat`) or from Telegram.
 
-The engine itself never runs code. The assistant talks to the model through the same `/v1` API as any other program. `--model-url URL` points it at another OpenAI-compatible server instead, and then no model is loaded.
+The engine itself never runs code. The assistant talks to the model through the same `/v1` API as any other program. Choose the engine and model in [Settings or the CLI](../README.md#choose-an-engine-and-model). With vLLM or Ollama, the agent sends the selected model ID to the runtime. Use `--model-url URL` to override the default endpoint.
 
 ## Projects and sessions
 

@@ -38,7 +38,14 @@ void view_found(buf *b);      // the results
 /* asters.c, settings.c, monitor.c, modal.c */
 void view_asters(buf *b);
 void view_settings(buf *b);
+void view_updates(buf *b);
+const jval *inference_choice(const char **engine);
+void view_downloads(buf *b);
 void view_monitor(buf *b);
+void view_api(buf *b);
+void view_api_status(buf *b);
+void view_explore(buf *b);
+void view_candidates(buf *b);
 void view_modal(buf *b);
 void view_modal_err(buf *b);
 

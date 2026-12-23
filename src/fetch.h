@@ -1,14 +1,12 @@
-// Download of the converted model from Hugging Face.
 #ifndef ASTERISM_FETCH_H
 #define ASTERISM_FETCH_H
 
-#include <stdbool.h>
-#include <stddef.h>
+#include "catalog.h"
 
-#define FETCH_MODEL_NAME "qwen3.8-flash-next-q4q8.asterism.gguf"
-
-// Puts the published model files that are missing into dir (made when missing): the model and its vision encoder.
-// Shows curl's progress on the terminal. false: the model is not there, err says why.
-bool asterism_fetch_model(const char *dir, char *err, size_t errlen);
+// Download a catalog entry, checking all files and resuming partial downloads.
+bool asterism_fetch_model(const jval *model, const char *dir, char *err, size_t errlen);
+void fetch_progress(jw *w);
+int64_t disk_free(const char *dir);
+int run_program(char *const argv[]);
 
 #endif

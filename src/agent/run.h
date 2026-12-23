@@ -12,9 +12,19 @@
 #include "store.h"
 
 // model_url: OpenAI-compatible base, e.g. http://127.0.0.1:8080/v1; api_key may be NULL
-void run_init(const char *model_url, const char *api_key, bool local);
+void run_init(const char *model_url, const char *api_key, bool local, const char *engine, const char *model);
+typedef struct {
+    int running, completed, input, output;
+    double seconds;
+} run_usage;
+run_usage run_last_usage(void);
 const char *run_model_url(void);
+const char *run_engine(void);
+const char *run_model_id(void);
 const char *run_model_key(void);
+bool run_pause(void);
+void run_resume(void);
+bool run_ready(void);
 bool run_any(void);                 // a turn runs, or a message is being read ahead
 bool run_vision(void);              // the model reads pictures (the local engine with its vision encoder says so)
 double run_last_activity(void);     // when a turn last started or ended, or the user last typed

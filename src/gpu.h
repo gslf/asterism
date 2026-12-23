@@ -2,13 +2,16 @@
 #define ASTERISM_GPU_H
 #include "engine_internal.h"
 #include "cuda_head.h"
+bool gpu_module_present(void);
+bool gpu_capacity(uint64_t *available, int *capability);
+void gpu_measure(double *compute, double *bandwidth);
 typedef struct gpu_head gpu_head;
 gpu_head *gpu_open(const lin *w, bool verbose);
 bool gpu_submit(gpu_head *g, const lin *w, asterism_act *acts, const float *x, int stride, int n);
 bool gpu_finish(gpu_head *g, float *out, int stride, int n);
 bool gpu_gather(gpu_head *g, const float *x, const int32_t *ids, int count, float *out);
 typedef struct gpu_expert_cache gpu_expert_cache;
-gpu_expert_cache *gpu_experts_open(asterism_engine *e, int keys);
+gpu_expert_cache *gpu_experts_open(asterism_engine *e, int keys, uint64_t host_cache_bytes);
 void gpu_experts_close(gpu_expert_cache *g);
 void gpu_mixer_load(gpu_expert_cache *g,hcw *w,int id);
 bool gpu_mixer_submit(gpu_expert_cache *g,int id,const float *x,int n);

@@ -31,6 +31,9 @@ int os_run_logged(char *const argv[], const char *cwd, const char *log, double t
 // Start argv in its own process group with pipes: *to is its standard input, *from its output; its errors go to
 // errlog (NULL: nowhere). env_more: more "NAME=value" (NULL-terminated, may be NULL). The pid, or -1.
 int os_start(char *const argv[], const char *cwd, char *const env_more[], const char *errlog, int *to, int *from);
+#ifndef _WIN32
+int os_spawn_group(char *const argv[]);
+#endif
 void os_stop(int pid);   // kill it and what it started, and reap it
 bool os_readable(int fd, int ms);   // whether fd (from os_start) has something to read within ms
 bool os_mkdirs(const char *path);              // like mkdir -p

@@ -18,21 +18,26 @@
 #include "store.h"
 #include "telegram.h"
 
-static bool g_engine, g_on;
+static bool g_services, g_on;
+
+void agent_services(bool local) {
+    night_start(local);
+    if (g_services) return;
+    g_services = true;
+    asters_start();
+    goal_resume_all();
+    tg_start();
+}
 
 bool agent_start(const agent_opts *o, char *err, size_t errlen) {
     char *dir = o->data_dir ? strdup(o->data_dir) : os_data_dir();
     bool ok = store_open(dir, err, errlen);
     free(dir);
     if (!ok) return false;
-    g_engine = o->engine;
-    run_init(o->model_url, o->api_key, o->engine);
-    asters_start();
-    goal_resume_all();   // goals that were running when the server stopped
-    night_start(o->engine);
-    tg_start();
+    run_init(o->model_url, o->api_key, o->engine, o->inference_engine, o->model_id);
+    if (*o->model_url) agent_services(o->engine);
     g_on = true;
-    fprintf(stderr, "asterism: agent data in %s, model at %s\n", store_root(), o->model_url);
+    fprintf(stderr, "asterism: agent data in %s\n", store_root());
     return true;
 }
 
@@ -106,11 +111,11 @@ bool agent_http(http_req *r, http_conn *c) {
     settings st;
     if (!from_here) settings_get(&st);
     if (!g_on) http_send_json(c, 503, "{\"error\":\"the agent is not running\"}");
-    else if (from_here && host_ok && origin_ok) api_handle(r, c, g_engine);
+    else if (from_here && host_ok && origin_ok) api_handle(r, c);
     else if (from_here || !has_host || !origin_ok || !st.remote_key[0])
         http_send_json(c, 403, "{\"error\":\"the agent API answers only to this machine and to pages it serves\"}");
     else if (!strcmp(r->path, "/api/login") && !strcmp(r->method, "POST")) login(r, c, st.remote_key);
     else if (!has_key(r, st.remote_key)) http_send_json(c, 401, "{\"error\":\"the key is needed\"}");
-    else api_handle(r, c, g_engine);
+    else api_handle(r, c);
     return true;
 }

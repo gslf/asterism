@@ -55,3 +55,4 @@ for i, c in enumerate(cases):
         print("CASE", i, "differs")
         for l in difflib.unified_diff(ref.splitlines(), mine.splitlines(), lineterm="", n=1): print("  ", l[:200])
 print(f"{ok}/{len(cases)} templates identical")
+sys.exit(ok != len(cases))

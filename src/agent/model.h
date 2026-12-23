@@ -14,6 +14,7 @@ typedef struct {
     void (*on_progress)(void *ud, int done, int total, double secs);
     void *ud;
     volatile int *cancel;
+    struct activity *activity;
 } model_cb;
 
 typedef struct {

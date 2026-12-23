@@ -1,6 +1,8 @@
 // HTTP front-end: OpenAI-compatible API, web UI, diagnostics endpoints and the agent's API (src/agent).
 #define _GNU_SOURCE
 #include "server.h"
+#include "release.h"
+#include <unistd.h>
 
 #include <pthread.h>
 #include <signal.h>
@@ -10,9 +12,15 @@
 #include <strings.h>
 #include <time.h>
 
+#include "agent/hclient.h"
+#include "agent/run.h"
 #include "chat.h"
 #include "diag.h"
 #include "http.h"
+#include "runtime.h"
+#include "gpu_metrics.h"
+#include "openai.h"
+#include "explore.h"
 #include "util.h"
 
 // The web UI: a page, its style, the JavaScript bridge and the UI itself, C compiled to WebAssembly (web/ui).
@@ -39,11 +47,15 @@ typedef struct {
     const char *api_key;
     const char *effort;     // default reasoning effort (asterism serve --effort)
     bool keeps_reasoning;   // the client sends the reasoning back: learned from its last request with an assistant message
-    char model_id[64];
+    char model_id[256];
     volatile int stop;
 } srv;
 
 static srv g_srv;
+
+void server_request_exit(bool restart) {
+    g_srv.stop = restart ? RESTART_RELEASE : 1;
+}
 
 static void publish_diag(bool force) {
     if (!g_srv.eng) return;
@@ -1157,23 +1169,133 @@ static void handle_completion(http_req *r, http_conn *c, bool chat, bool anthrop
     json_free(req);
 }
 
-static void handle(http_req *r, http_conn *c, void *ud) {
-    (void)ud;
+// Preserve the upstream event stream, including tool call deltas and usage.
+typedef struct {
+    http_conn *client;
+    hc_result *result;
+    bool started, skip;
+    sse_parser parser;
+    activity *call;
+} relay;
+
+static bool observe_event(void *ud, const char *data) {
+    if (!strcmp(data, "[DONE]")) return true;
+    jval *event = json_parse(data, strlen(data), NULL, 0);
+    activity_update(ud, event);
+    json_free(event);
+    return true;
+}
+
+static bool forward_chunk(void *ud, const char *data, size_t n) {
+    relay *p = ud;
+    if (p->result->status != 200) return false;
+    if (!p->started) {
+        p->started = true;
+        if (!http_sse_begin(p->client)) return false;
+    }
+    // Observe usage without re-encoding the provider's stream.
+    if (p->parser.len + n > (1u << 20)) p->skip = true;
+    if (!p->skip) sse_feed(&p->parser, data, n, observe_event, p->call);
+    return http_write_raw(p->client, data, n);
+}
+
+static void external_completion(http_req *r, http_conn *c, api_entry *entry) {
+    char err[256], url[1100], headers[350] = "X-Asterism-Forwarded: 1\r\n";
+    if (http_header(r, "X-Asterism-Forwarded", err, sizeof(err))) {
+        send_error(c, 503, "model URL loops back to Asterism");
+        return;
+    }
+    jval *req = json_parse(r->body, r->body_len, err, sizeof(err));
+    if (!req || req->type != JOBJ) {
+        json_free(req);
+        send_error(c, 400, "expected a JSON object");
+        return;
+    }
+    bool stream = json_bool(json_get(req, "stream"), false);
+    jw w;
+    jw_init(&w);
+    jw_obj(&w);
+    jw_kstr(&w, "model", run_model_id());
+    settings st;
+    settings_get(&st);
+    sampling_fields(&w, &st, req, run_engine());
+    for (const jval *field = req->child; field; field = field->next) {
+        if (!strcmp(field->key, "model")) continue;
+        jw_key(&w, field->key);
+        jw_val(&w, field);
+    }
+    jw_obj_end(&w);
+    json_free(req);
+    snprintf(url, sizeof(url), "%s%s", run_model_url(), r->path + 3);
+    if (*run_model_key()) snprintf(headers + strlen(headers), sizeof(headers) - strlen(headers),
+                                  "Authorization: Bearer %s\r\n", run_model_key());
+    hc_result res;
+    activity call;
+    activity_begin(&call, true);
+    if (entry) entry->stream = stream;
+    if (stream) {
+        relay p = {.client = c, .result = &res, .call = &call};
+        hc_request("POST", url, headers, w.buf, w.len, forward_chunk, &p, NULL, &res);
+        sse_free(&p.parser);
+        if (!p.started) send_error(c, res.status >= 400 ? res.status : 503,
+                                   *res.err ? res.err : "model server did not return a stream");
+    } else {
+        char *data = hc_fetch("POST", url, headers, w.buf, &res);
+        if (data && res.status == 200 && strlen(data) < (1u << 20)) observe_event(&call, data);
+        if (data) http_send_json(c, res.status, data);
+        else send_error(c, 503, res.err);
+        free(data);
+    }
+    activity_end(&call);
+    if (entry) { entry->input = call.input; entry->output = call.output; }
+    jw_free(&w);
+}
+
+static void inference(http_req *r, http_conn *c, api_entry *entry) {
     const bool get = !strcmp(r->method, "GET"), post = !strcmp(r->method, "POST");
-    if (agent_http(r, c)) return;
-    if (get && (!strcmp(r->path, "/") || !strcmp(r->path, "/index.html"))) {
-        http_send(c, 200, "text/html; charset=utf-8", web_index, sizeof(web_index) - 1);
+    const char *model = g_srv.eng ? g_srv.model_id : run_model_id();
+    if (!strcmp(r->path, "/v1/inspect")) {
+        // Only the child implements the private inspection endpoint.
+        if (!g_srv.eng || !post) { send_error(c, 404, "not found"); return; }
+        if (!check_auth(r, c)) return;
+        char err[128];
+        jval *req = json_parse(r->body, r->body_len, err, sizeof(err));
+        jw result;
+        jw_init(&result);
+        pthread_mutex_lock(&g_srv.mu);
+        const char *error = explore_local(g_srv.eng, req, &result);
+        publish_diag(true);
+        pthread_mutex_unlock(&g_srv.mu);
+        if (error) send_error(c, 400, error);
+        else http_send_json(c, 200, result.buf);
+        jw_free(&result);
+        json_free(req);
         return;
     }
-    if (get && !strcmp(r->path, "/style.css")) { http_send(c, 200, "text/css; charset=utf-8", web_css, sizeof(web_css) - 1); return; }
-    if (get && !strcmp(r->path, "/app.js")) { http_send(c, 200, "text/javascript; charset=utf-8", web_js, sizeof(web_js) - 1); return; }
-    if (get && !strcmp(r->path, "/app.wasm")) { http_send(c, 200, "application/wasm", web_wasm, sizeof(web_wasm)); return; }
-    if (get && !strcmp(r->path, "/health")) { http_send_json(c, 200, "{\"status\":\"ok\"}"); return; }
-    if (!g_srv.eng && (!strncmp(r->path, "/v1/", 4) || !strcmp(r->path, "/metrics") || !strcmp(r->path, "/tokenize"))) {
-        send_error(c, 503, "no local engine: this server uses a model served elsewhere (--model-url)");
+    if (!g_srv.eng && !strcmp(run_engine(), INTERNAL_ENGINE)) {
+        // Only expose inference routes on the private worker. Preserve query
+        // strings for tracing, and SSE boundaries for both chat protocols.
+        if (post && (!strcmp(r->path, "/v1/completions") || !strcmp(r->path, "/v1/chat/completions") ||
+                     !strcmp(r->path, "/v1/messages"))) {
+            if (check_auth(r, c)) external_completion(r, c, entry);
+            return;
+        }
+        if (post && (!strcmp(r->path, "/v1/read_ahead") || !strcmp(r->path, "/v1/messages/count_tokens")) &&
+            !check_auth(r, c)) return;
+        char url[3300];
+        const char *base = run_model_url();
+        snprintf(url, sizeof(url), "%.*s%s%s%s", (int)strlen(base)-3, base, r->path, *r->query ? "?" : "", r->query);
+        hc_result res;
+        char auth[300] = "";
+        if (*run_model_key()) snprintf(auth, sizeof(auth), "Authorization: Bearer %s\r\n", run_model_key());
+        char *data = hc_fetch(r->method, url, auth, post ? r->body : NULL, &res);
+        if (!data) send_error(c, 503, res.err);
+        else if (!strcmp(r->path, "/metrics")) http_send(c, res.status, "text/plain; version=0.0.4", data, strlen(data));
+        else http_send_json(c, res.status, data);
+        free(data);
         return;
     }
-    if (get && !strcmp(r->path, "/v1/models")) {
+    if (get && !strcmp(r->path, "/v1/models") && *model) {
         jw w;
         jw_init(&w);
         jw_obj(&w);
@@ -1181,11 +1303,11 @@ static void handle(http_req *r, http_conn *c, void *ud) {
         jw_key(&w, "data");
         jw_arr(&w);
         jw_obj(&w);
-        jw_kstr(&w, "id", g_srv.model_id);
+        jw_kstr(&w, "id", model);
         jw_kstr(&w, "object", "model");
         jw_kint(&w, "created", 1761177600);
         jw_kstr(&w, "owned_by", "asterism");
-        jw_kbool(&w, "vision", engine_has_vision(g_srv.eng));   // reads image_url parts (PNG, JPEG)
+        jw_kbool(&w, "vision", g_srv.eng && engine_has_vision(g_srv.eng));   // reads image_url parts (PNG, JPEG)
         jw_obj_end(&w);
         jw_arr_end(&w);
         jw_obj_end(&w);
@@ -1193,10 +1315,18 @@ static void handle(http_req *r, http_conn *c, void *ud) {
         jw_free(&w);
         return;
     }
+    if (!g_srv.eng && (!strncmp(r->path, "/v1/", 4) || !strcmp(r->path, "/metrics") || !strcmp(r->path, "/tokenize"))) {
+        if (post && (!strcmp(run_engine(), "vllm") || !strcmp(run_engine(), "ollama")) &&
+            (!strcmp(r->path, "/v1/chat/completions") || !strcmp(r->path, "/v1/completions"))) {
+            if (check_auth(r, c)) external_completion(r, c, entry);
+        } else send_error(c, 503, "this endpoint needs the local engine");
+        return;
+    }
     if (get && !strcmp(r->path, "/v1/diag")) {
         pthread_mutex_lock(&g_srv.diag_mu);
         char *p = asterism_strdup(g_srv.diag_json);
         pthread_mutex_unlock(&g_srv.diag_mu);
+        p = monitor_add_gpus(p, false);
         http_send_json(c, 200, p);
         free(p);
         return;
@@ -1205,6 +1335,7 @@ static void handle(http_req *r, http_conn *c, void *ud) {
         pthread_mutex_lock(&g_srv.diag_mu);
         char *p = asterism_strdup(g_srv.metrics);
         pthread_mutex_unlock(&g_srv.diag_mu);
+        p = monitor_add_gpus(p, true);
         http_send(c, 200, "text/plain; version=0.0.4", p, strlen(p));
         free(p);
         return;
@@ -1253,6 +1384,59 @@ static void handle(http_req *r, http_conn *c, void *ud) {
     send_error(c, 404, "not found");
 }
 
+static void handle(http_req *r, http_conn *c, void *ud) {
+    const bool get = !strcmp(r->method, "GET");
+    const char *route = openai_path(r->path);
+    if (ud && !route) { send_error(c, 404, "not found"); return; }
+    if (!g_srv.eng && route) {
+        api_entry entry;
+        if (!openai_begin(&entry, r, (int)(intptr_t)ud, route)) {
+            send_error(c, 404, "OpenAI API unavailable on this port");
+            return;
+        }
+        if (runtime_enter()) {
+            inference(r, c, &entry);
+            runtime_leave();
+        } else send_error(c, 503, "the inference engine is changing");
+        openai_end(&entry, c);
+        return;
+    }
+    if (!g_srv.eng && agent_http(r, c)) return;
+    if (get && (!strcmp(r->path, "/") || !strcmp(r->path, "/index.html"))) {
+        http_send(c, 200, "text/html; charset=utf-8", web_index, sizeof(web_index) - 1);
+        return;
+    }
+    if (get && !strcmp(r->path, "/style.css")) { http_send(c, 200, "text/css; charset=utf-8", web_css, sizeof(web_css) - 1); return; }
+    if (get && !strcmp(r->path, "/app.js")) { http_send(c, 200, "text/javascript; charset=utf-8", web_js, sizeof(web_js) - 1); return; }
+    if (get && !strcmp(r->path, "/app.wasm")) { http_send(c, 200, "application/wasm", web_wasm, sizeof(web_wasm)); return; }
+    if (get && !strcmp(r->path, "/health")) {
+        char msg[160];
+        snprintf(msg, sizeof(msg), "{\"status\":\"ok\",\"app\":\"asterism\",\"pid\":%lu,\"version\":\"%s\"}",
+                 (unsigned long)getpid(), ASTERISM_VERSION);
+        http_send_json(c, 200, msg);
+        return;
+    }
+    if (get && !g_srv.eng && (!strcmp(r->path, "/v1/diag") || !strcmp(r->path, "/metrics"))) {
+        bool prometheus = !strcmp(r->path, "/metrics");
+        char *data = monitor_add_gpus(runtime_monitor(prometheus), prometheus);
+        if (data) {
+            if (prometheus) http_send(c, 200, "text/plain; version=0.0.4", data, strlen(data));
+            else http_send_json(c, 200, data);
+            free(data);
+            return;
+        }
+    }
+    if (!strncmp(r->path, "/v1/", 4) || !strcmp(r->path, "/metrics") || !strcmp(r->path, "/tokenize")) {
+        if (g_srv.eng) inference(r, c, NULL);
+        else if (runtime_enter()) {
+            inference(r, c, NULL);
+            runtime_leave();
+        } else send_error(c, 503, "the inference engine is changing");
+        return;
+    }
+    send_error(c, 404, "not found");
+}
+
 static void on_sigint(int s) { (void)s; g_srv.stop = 1; }
 
 int server_run(asterism_engine *e, const char *host, int port, const char *api_key, const char *effort,
@@ -1264,14 +1448,18 @@ int server_run(asterism_engine *e, const char *host, int port, const char *api_k
     pthread_mutex_init(&g_srv.mu, NULL);
     pthread_mutex_init(&g_srv.diag_mu, NULL);
     publish_diag(true);
-    snprintf(g_srv.model_id, sizeof(g_srv.model_id), "%s", e ? engine_model_name(e) : "none");
+    snprintf(g_srv.model_id, sizeof(g_srv.model_id), "%s", agent ? agent->model_id : engine_model_name(e));
     signal(SIGINT, on_sigint);
     signal(SIGTERM, on_sigint);
     char err[512];
-    if (!agent_start(agent, err, sizeof(err))) { fprintf(stderr, "asterism: %s\n", err); return 1; }
+    if (agent && !agent_start(agent, err, sizeof(err))) { fprintf(stderr, "asterism: %s\n", err); return 1; }
     fprintf(stderr, "asterism: serving on http://%s:%d  (web UI, /api, /v1/chat/completions, /v1/diag, /metrics)\n", host, port);
+    if (agent) {
+        runtime_start();
+        openai_start(port, host, api_key && *api_key, handle);
+    }
     int rc = http_serve(host, port, handle, NULL, &g_srv.stop);
-    agent_stop();
+    if (agent) { openai_stop(); runtime_stop(); agent_stop(); }
     chat_prefix_free(&g_srv.prefix);
-    return rc;
+    return g_srv.stop == RESTART_RELEASE ? RESTART_RELEASE : rc;
 }

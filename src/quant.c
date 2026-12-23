@@ -1,7 +1,7 @@
 #include "quant.h"
 
 #include <float.h>
-#include <immintrin.h>
+#include "simd.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,7 +18,7 @@
 #define asterism_matvec_rows asterism_matvec_rows_vnni
 #define asterism_matmul_rows asterism_matmul_rows_vnni
 #define asterism_gemm_rows asterism_gemm_rows_vnni
-#elif !defined(__AVXVNNI__) && !defined(__AVX512VNNI__)
+#elif !defined(__aarch64__) && !defined(__AVXVNNI__) && !defined(__AVX512VNNI__)
 #define QUANT_DISPATCH
 #define asterism_matvec_rows asterism_matvec_rows_avx2
 #define asterism_matmul_rows asterism_matmul_rows_avx2
@@ -743,7 +743,9 @@ static inline __m256i dot_u8s8(__m256i acc, __m256i u, __m256i s) {
 
 #if !defined(QUANT_VNNI) && !defined(QUANT_DISPATCH)
 const char *asterism_kernel_isa(void) {
-#if defined(__AVX512VNNI__) && defined(__AVX512VL__)
+#if defined(__aarch64__)
+    return "NEON (SIMDe)";
+#elif defined(__AVX512VNNI__) && defined(__AVX512VL__)
     return "AVX2+AVX512-VNNI(ymm)";
 #elif defined(__AVXVNNI__)
     return "AVX2+AVX-VNNI";

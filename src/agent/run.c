@@ -12,14 +12,17 @@
 // saved messages: run_snapshot then gives a state that matches the event stream exactly up to its number.
 #define _GNU_SOURCE
 #include "run.h"
+#include "activity.h"
 
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
 #include "../json.h"
+#include "../util.h"
 #include "allow.h"
 #include "changes.h"
 #include "diary.h"
@@ -113,9 +116,22 @@ static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_cv = PTHREAD_COND_INITIALIZER;
 static run *g_runs;
 static double g_activity;   // when a turn last started or ended, or the user last typed (g_mu)
+static bool g_switching;
 static bool g_down;   // the server is stopping: no turn starts
 static char g_url[1024], g_key[256];
 static bool g_local;
+static run_usage usage;
+
+run_usage run_last_usage(void) {
+    pthread_mutex_lock(&g_mu);
+    run_usage copy = usage;
+    pthread_mutex_unlock(&g_mu);
+    return copy;
+}
+static const char *g_engine = "external", *g_model = "asterism";
+
+const char *run_engine(void) { return g_engine; }
+const char *run_model_id(void) { return g_model; }
 static volatile int g_cancel_draft;   // foreground work takes over the current prefix
 
 static int limit_env(const char *name, int fallback) {
@@ -126,20 +142,35 @@ static int limit_env(const char *name, int fallback) {
     return !*end && n > 0 && n <= 1000000 ? (int)n : fallback;
 }
 
-void run_init(const char *model_url, const char *api_key, bool local) {
+static atomic_int g_vision = -1;
+
+void run_init(const char *model_url, const char *api_key, bool local, const char *engine, const char *model) {
+    pthread_mutex_lock(&g_mu);
+    g_vision = -1;
     g_local = local;
+    usage = (run_usage){0};
+    activity_reset();
+    g_engine = engine;
+    g_model = model;
     snprintf(g_url, sizeof(g_url), "%s", model_url);
     while (*g_url && g_url[strlen(g_url) - 1] == '/') g_url[strlen(g_url) - 1] = 0;
     snprintf(g_key, sizeof(g_key), "%s", api_key ? api_key : "");
     g_activity = os_time();   // idle time counts from the start
+    pthread_mutex_unlock(&g_mu);
 }
 
 const char *run_model_url(void) { return g_url; }
 const char *run_model_key(void) { return g_key; }
 
-static int g_vision = -1;   // unknown until the model's server answers
+bool run_ready(void) {
+    pthread_mutex_lock(&g_mu);
+    bool ready = *g_url && !g_switching;
+    pthread_mutex_unlock(&g_mu);
+    return ready;
+}
 
 bool run_vision(void) {
+    if (!strcmp(g_engine, "vllm") || !strcmp(g_engine, "ollama")) return false;
     if (g_vision >= 0) return g_vision;
     char url[1100], auth[300] = "";
     snprintf(url, sizeof(url), "%s/models", g_url);
@@ -918,9 +949,27 @@ static void generate(run *r, const char *system, const char *context, const jval
     int thinking = summary ? 96 : !strcmp(effort, "low") ? 128 : !strcmp(effort, "medium") ? 384 : 1536;
     if (thinking > limit / 3) thinking = limit / 3;
     char *req = prompt_bounded(system, context, msgs, effort, tools, ask, limit, run_vision(), g_local ? thinking : -1);
-    model_chat(g_url, g_key, req, cb, rep);
+    pthread_mutex_lock(&g_mu);
+    usage.running++;
+    pthread_mutex_unlock(&g_mu);
+    double start = asterism_now();
+    activity call;
+    model_cb tracked = *cb;
+    tracked.activity = &call;
+    activity_begin(&call, false);
+    int result = model_chat(g_url, g_key, req, &tracked, rep);
+    activity_end(&call);
+    double seconds = asterism_now() - start;
     free(req);
     pthread_mutex_lock(&g_mu);
+    usage.running--;
+    // Save reported counts before the turn budget estimates missing usage.
+    if (!result) {
+        usage.completed++;
+        usage.input = rep->prompt_tokens;
+        usage.output = rep->gen_tokens;
+        usage.seconds = seconds;
+    }
     if (r->timed_out) snprintf(rep->err, sizeof(rep->err), "stopped: turn time budget exhausted");
     pthread_mutex_unlock(&g_mu);
     if (rep->gen_tokens <= 0) {   // usage is optional on external streaming APIs
@@ -1290,6 +1339,11 @@ bool run_send(const char *sid, const char *text, const char *const *files, int n
     }
     if (!text || (!*text && !nfiles)) { snprintf(err, errlen, "the message is empty"); return false; }
     pthread_mutex_lock(&g_mu);
+    if (g_down || g_switching || !*g_url) {
+        pthread_mutex_unlock(&g_mu);
+        snprintf(err, errlen, "the inference engine is unavailable");
+        return false;
+    }
     run *r = find(sid);
     if (r) {   // the turn is running: the message waits for its next step
         const char *no = r->cancel ? "the session is stopping: send it again in a moment"
@@ -1326,6 +1380,20 @@ typedef struct {
 } draft;
 
 static bool g_drafting;   // one read at a time (g_mu)
+
+bool run_pause(void) {
+    pthread_mutex_lock(&g_mu);
+    bool ok = !g_down && !g_runs && !g_drafting && !g_switching;
+    if (ok) g_switching = true;
+    pthread_mutex_unlock(&g_mu);
+    return ok;
+}
+
+void run_resume(void) {
+    pthread_mutex_lock(&g_mu);
+    g_switching = false;
+    pthread_mutex_unlock(&g_mu);
+}
 
 bool run_any(void) {
     pthread_mutex_lock(&g_mu);
@@ -1394,7 +1462,8 @@ bool run_draft(const char *sid, const char *text, const char *const *files, int 
     session_info s;
     if (!store_session_get(sid, &s) || (!*text && !nfiles)) return false;
     pthread_mutex_lock(&g_mu);
-    const bool go = !g_down && !g_runs && !g_drafting;   // a turn anywhere keeps the engine busy
+    const bool go = !g_down && !g_switching && *g_url && !g_runs && !g_drafting &&
+                    strcmp(g_engine, "vllm") && strcmp(g_engine, "ollama");
     if (go) { g_cancel_draft = 0; g_drafting = true; }
     g_activity = os_time();
     pthread_mutex_unlock(&g_mu);
@@ -1439,7 +1508,7 @@ static char *event_message(const char *title, const char *text, bool steer) {
 
 bool run_start(const char *sid, char *(*make)(const char *sid, int at, void *ud), void *ud, char *err, size_t errlen) {
     pthread_mutex_lock(&g_mu);
-    if (g_down || find(sid)) {
+    if (g_down || g_switching || !*g_url || find(sid)) {
         pthread_mutex_unlock(&g_mu);
         snprintf(err, errlen, "%s", g_down ? "the server is stopping" : "the session is busy");
         return false;
@@ -1457,6 +1526,10 @@ bool run_tell(const char *sid, const char *title, const char *text) {
     session_info s;
     if (!store_session_get(sid, &s)) return false;
     pthread_mutex_lock(&g_mu);
+    if (g_down || g_switching || !*g_url) {
+        pthread_mutex_unlock(&g_mu);
+        return false;
+    }
     run *r = find(sid);
     if (r) {   // at the turn's next step; it does not cut the model's reply, nor answer what waits for the user
         const bool room = r->nevents < MAX_QUEUED;
@@ -1497,7 +1570,7 @@ bool run_edit(const char *sid, int at, const char *text, const char *const *file
     if (!*text && !nfiles) { snprintf(err, errlen, "the message is empty"); return false; }
     pthread_mutex_lock(&g_mu);
     jval *msgs = store_messages(sid);
-    const char *no = g_down ? "the server is stopping" : find(sid) ? "the session is busy: stop it first"
+    const char *no = g_switching || !*g_url ? "the inference engine is unavailable" : g_down ? "the server is stopping" : find(sid) ? "the session is busy: stop it first"
                    : !user_turn_at(msgs, at) ? "that is not a message of yours" : NULL;
     json_free(msgs);
     if (no) {

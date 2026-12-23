@@ -44,6 +44,9 @@ typedef struct {
     long long tg_owner;   // the Telegram user who controls the agent, 0 = not paired yet
     char tg_api[256];     // Telegram API address (tests use a local fake)
     char tg_session[32];  // the session Telegram messages go to
+    char inference_engine[32], model_id[96];  // next launch, empty for automatic setup
+    double temperature, min_p, top_p;
+    int top_k;
     int context;          // model context in tokens, for trimming long sessions
     bool sandbox_net;     // commands in the sandbox may use the network
     char search_url[512];         // a SearXNG server for web searches, "" = Wikipedia only
@@ -81,7 +84,11 @@ bool store_truncate(const char *id, int n);                    // keep the first
 // A new session with the first n messages of id (same project, mode, effort, context), working in its files folder.
 bool store_branch(const char *id, int n, session_info *out);
 
+bool sampling_update(settings *s, const jval *v);
+void sampling_fields(jw *w, const settings *s, const jval *overrides, const char *engine);
+void settings_read(const char *dir, settings *s);  // before the agent starts
 void settings_get(settings *s);
+bool settings_select(const char *engine, const char *model);
 bool settings_put(const settings *s);
 
 // JSON of a project or session for the API

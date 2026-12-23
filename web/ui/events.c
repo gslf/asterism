@@ -25,7 +25,7 @@ static void append(buf *b, const char *s) { if (s) buf_s(b, s); }
 static void on_message(jval *ev) {
     const int n = (int)json_int(json_get(ev, "n"), -1);
     if (!S.msgs || n < S.nmsgs) return;      // already here
-    if (n > S.nmsgs) { open_session(S.cur); return; }   // one went missing: load the session again
+    if (n > S.nmsgs) { reload_session(); return; }   // one went missing: load the session again
     jval *m = jtake(ev, "message");
     if (!m) return;
     jpush(S.msgs, m);
@@ -123,7 +123,7 @@ static void session_event(const char *type, jval *ev) {
         if (S.goal && S.goal->type != JOBJ) { json_free(S.goal); S.goal = NULL; }
         S.dirty |= R_PLAN;
     } else if (!strcmp(type, "rewound")) {   // an earlier message was edited: the rest is gone
-        open_session(S.cur);
+        reload_session();
     } else if (!strcmp(type, "undo")) {
         S.undo = (int)json_int(json_get(ev, "turn"), -1);
         S.dirty |= R_HIST;
@@ -193,7 +193,7 @@ void app_event(const char *json) {
     const char *type = json_str(json_get(ev, "type"), "");
     if (!strcmp(type, "reset")) {   // the page fell too far behind: load everything again
         refetch(F_STATE | F_SESSIONS | F_ASTERS);
-        if (S.cur[0]) open_session(S.cur);
+        if (S.cur[0]) reload_session();
         json_free(ev);
         return;
     }

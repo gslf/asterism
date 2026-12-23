@@ -4,7 +4,7 @@
 // storage type; activations stay f32 between operators. Recurrent parts (Gated DeltaNet, its short convolution,
 // the PLE convolution) advance token by token; projections, attention and experts are batched over the chunk.
 #define _GNU_SOURCE
-#include <immintrin.h>
+#include "simd.h"
 #include <math.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -1164,6 +1164,11 @@ static void moe_block(asterism_engine *e, const q_layer *L, int l, int n, const 
             w[k] = pr[sel[k]];
             sum += w[k];
         }
+        if (e->inspect_routing && l < Q_N_LAYER) {
+            memcpy(e->inspect_routing->ids[l], sel, sizeof(sel));
+            memcpy(e->inspect_routing->weights[l], w, sizeof(w));
+            e->inspect_routing->layers = l + 1;
+        }
         diag_routing(l, sel, w, Q_TOPK, e->n_past + t);
         if (n == 1 && e->pred_valid[l]) {         // how well the previous layer's lookahead predicted this routing
             int covered = 0;
@@ -1691,7 +1696,7 @@ void q_gpu_close(asterism_engine *e) {
 }
 
 // The exact candidate rows normally come from the file. Keep a second,
-// optional copy in VRAM only if sparse gathers agree and beat warmed reads.
+// optional copy in VRAM when sparse gathers agree, subject to optional benchmarking.
 static void init_gpu_candidates(asterism_engine *e, const float *x) {
     if (!e->two_stage || e->head.type != ASTERISM_T_F16) return;
     lin exact;
@@ -1718,7 +1723,7 @@ static void init_gpu_candidates(asterism_engine *e, const float *x) {
         double end = asterism_now();
         if (i) { tc = fmin(tc, middle - start); tg = fmin(tg, end - middle); }
     }
-    if (tg < tc) e->gpu_candidates = g;
+    if (!e->benchmark_cuda || tg < tc) e->gpu_candidates = g;
     else gpu_close(g);
     LOGI("exact candidate rows: CPU %.2f ms, CUDA %.2f ms, selected %s", tc*1e3, tg*1e3,
          e->gpu_candidates ? "CUDA" : "CPU");
@@ -1753,7 +1758,7 @@ void q_gpu_init(asterism_engine *e) {
         if (!isfinite(cpu[i]) || cpu[i] != gpu[i]) ok = false;
     }
     free(cpu); free(gpu);
-    if (ok && tg < tc) e->gpu_head = gpu_matrix;
+    if (ok && (!e->benchmark_cuda || tg < tc)) e->gpu_head = gpu_matrix;
     else gpu_close(gpu_matrix);
     if (ok) LOGI("LM head: CPU %.2f ms, CUDA %.2f ms, selected %s", tc*1e3, tg*1e3,
                  e->gpu_head ? "CUDA" : "CPU");

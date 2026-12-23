@@ -119,6 +119,13 @@ static int spawn(char *const argv[], const char *cwd, posix_spawn_file_actions_t
     return spawn_env(argv, cwd, fa, pid, NULL);
 }
 
+int os_spawn_group(char *const argv[]) {
+    posix_spawn_file_actions_t fa;
+    posix_spawn_file_actions_init(&fa);
+    pid_t pid;
+    return spawn(argv, NULL, &fa, &pid) ? -1 : pid;
+}
+
 int os_start(char *const argv[], const char *cwd, char *const env_more[], const char *errlog, int *to, int *from) {
     int inp[2], outp[2];
     if (pipe2(inp, O_CLOEXEC) < 0) return -1;

@@ -78,6 +78,14 @@ static inline int q_dn_index(int l) { return l - l / 4; }     // for l % 4 != 3 
 #define Q_FF 640
 #define Q_SHARED_FF 640
 
+// Optional inspection of the last input position. Probabilities are the
+// router softmax before renormalizing the selected experts for the FFN.
+struct q_routing {
+    int layers;
+    int32_t ids[Q_N_LAYER][Q_TOPK];
+    float weights[Q_N_LAYER][Q_TOPK];
+};
+
 // Per-layer n-gram embedding (layer 1)
 #define Q_PLE_LAYER 1
 #define Q_NG_HEADS 16                       // (ngram_size - 1) * heads_per_ngram

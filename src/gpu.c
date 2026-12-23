@@ -112,7 +112,7 @@ struct gpu_expert_cache {
     bool failed;
 };
 
-gpu_expert_cache *gpu_experts_open(asterism_engine *e, int keys) {
+gpu_expert_cache *gpu_experts_open(asterism_engine *e, int keys, uint64_t host_cache_bytes) {
 #ifdef ASTERISM_CPU_ONLY
     return NULL;
 #endif
@@ -141,7 +141,19 @@ gpu_expert_cache *gpu_experts_open(asterism_engine *e, int keys) {
         gpu_mixer_load(g,&L->mhc,2*l+1);
         L->gpu_shared = gpu_expert_shared(g,l,&L->sh_gu,&L->sh_down);
     }
-    g->capacity = reserve(g->ctx, keys);
+    int slots = keys;
+#if defined(_WIN32) && defined(__aarch64__)
+    // CUDA allocations can consume Windows commit on unified-memory systems.
+    // The host cache is allocated next. Leave room for it and the vision encoder.
+    MEMORYSTATUSEX mem = {.dwLength = sizeof(mem)};
+    if (GlobalMemoryStatusEx(&mem)) {
+        const uint64_t keep = host_cache_bytes + (2ull << 30);
+        const uint64_t available = ASTERISM_MIN(mem.ullAvailPageFile, mem.ullAvailPhys);
+        const uint64_t room = available > keep ? available - keep : 0;
+        slots = (int)ASTERISM_MIN((uint64_t)keys, room / e->blob_bytes);
+    }
+#endif
+    g->capacity = slots ? reserve(g->ctx, slots) : 0;
     if (!g->capacity) { gpu_experts_close(g); return NULL; }
     g->down = e->gu_bytes;
     g->slots = asterism_calloc(keys, sizeof(int));
@@ -254,4 +266,58 @@ bool gpu_prefill_run(gpu_prefill *p, gpu_head *g, const asterism_xq *x, float *o
 }
 void gpu_prefill_close(gpu_prefill *p) {
     if (p) { p->destroy(p->ctx); free(p); }
+}
+
+// Query the driver directly so a CPU-only Asterism distribution can still
+// discover CUDA for another engine. Use its first visible device throughout.
+bool gpu_module_present(void) {
+#ifdef ASTERISM_CPU_ONLY
+    return false;
+#else
+    module lib = load_module();
+    if (!lib) return false;
+    bool ok = symbol(lib, "asterism_cuda_create") != NULL;
+    unload(lib);
+    return ok;
+#endif
+}
+
+bool gpu_capacity(uint64_t *available, int *capability) {
+#ifdef _WIN32
+    module lib = LoadLibraryExW(L"nvcuda.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+#else
+    module lib = dlopen("libcuda.so.1", RTLD_NOW | RTLD_LOCAL);
+#endif
+    if (!lib) return false;
+    int (*init)(unsigned) = (void *)symbol(lib, "cuInit");
+    int (*device)(int *, int) = (void *)symbol(lib, "cuDeviceGet");
+    int (*cc)(int *, int *, int) = (void *)symbol(lib, "cuDeviceComputeCapability");
+    int (*retain)(void **, int) = (void *)symbol(lib, "cuDevicePrimaryCtxRetain");
+    int (*release)(int) = (void *)symbol(lib, "cuDevicePrimaryCtxRelease_v2");
+    int (*push)(void *) = (void *)symbol(lib, "cuCtxPushCurrent_v2");
+    int (*pop)(void **) = (void *)symbol(lib, "cuCtxPopCurrent_v2");
+    int (*info)(size_t *, size_t *) = (void *)symbol(lib, "cuMemGetInfo_v2");
+    int dev, major, minor;
+    void *ctx;
+    size_t total;
+    bool ok = false;
+    if (init && device && cc && retain && release && push && pop && info &&
+        !init(0) && !device(&dev, 0) && !cc(&major, &minor, dev) && !retain(&ctx, dev)) {
+        if (!push(ctx)) {
+            ok = !info(available, &total);
+            *capability = major * 10 + minor;
+            pop(&ctx);
+        }
+        release(dev);
+    }
+    unload(lib);
+    return ok;
+}
+
+void gpu_measure(double *compute, double *bandwidth) {
+    module lib = load_module();
+    if (!lib) return;
+    void (*probe)(double *, double *) = (void *)symbol(lib, "asterism_cuda_probe");
+    if (probe) probe(compute, bandwidth);
+    unload(lib);
 }

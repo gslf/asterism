@@ -27,3 +27,8 @@ __pycache__/
 
 # local editor / agent settings
 /.claude/
+/asterism-launch
+/.launcher.lock
+/.instance
+/.launch.tmp
+/launcher.log

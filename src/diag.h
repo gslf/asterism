@@ -8,7 +8,11 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#ifdef __aarch64__
+#include "util.h"
+#else
 #include <x86intrin.h>
+#endif
 
 #include "json.h"
 
@@ -86,7 +90,13 @@ extern diag_state g_diag;
 
 void diag_init(int n_layers, int n_experts, int topk);
 void diag_reset(void);
-static inline uint64_t diag_tsc(void) { return __rdtsc(); }
+static inline uint64_t diag_tsc(void) {
+#ifdef __aarch64__
+    return asterism_now_ns();
+#else
+    return __rdtsc();
+#endif
+}
 
 // stage timing: uint64_t t = diag_tsc(); ...; diag_add(DG_X, layer, t, bytes, flops);
 void diag_add(diag_stage s, int layer, uint64_t t0, uint64_t bytes, uint64_t flops);

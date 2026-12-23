@@ -39,7 +39,7 @@ static void test_expert_batch(void) {
     e->expert_type = ASTERISM_T_Q4L;
     e->gu_bytes = asterism_qmat_bytes(ASTERISM_T_Q4L,2*Q_FF,Q_H);
     e->blob_bytes = e->gu_bytes + asterism_qmat_bytes(ASTERISM_T_Q4L,Q_H,Q_FF);
-    gpu_expert_cache *g = gpu_experts_open(e,Q_TOPK);
+    gpu_expert_cache *g = gpu_experts_open(e,Q_TOPK,0);
     assert(g);
     uint8_t *blob = asterism_aligned(64,e->blob_bytes);
     make_expert_matrix(blob,2*Q_FF,Q_H,256,15);

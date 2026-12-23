@@ -1,7 +1,7 @@
 #define _GNU_SOURCE
 #include "diag.h"
 
-#include <immintrin.h>
+#include "simd.h"
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -25,10 +25,10 @@ const char *diag_phase_name(diag_phase p) { return p < DG_N_PHASES ? phase_names
 
 static double measure_tsc_hz(void) {
     double t0 = asterism_now();
-    uint64_t c0 = __rdtsc();
+    uint64_t c0 = diag_tsc();
     while (asterism_now() - t0 < 0.05) _mm_pause();
     double t1 = asterism_now();
-    uint64_t c1 = __rdtsc();
+    uint64_t c1 = diag_tsc();
     return (double)(c1 - c0) / (t1 - t0);
 }
 
@@ -64,7 +64,7 @@ void diag_reset(void) {
 }
 
 void diag_add(diag_stage s, int layer, uint64_t t0, uint64_t bytes, uint64_t flops) {
-    uint64_t t1 = __rdtsc();
+    uint64_t t1 = diag_tsc();
     uint64_t dt = t1 - t0;
     diag_counter *c = &g_diag.stage[g_diag.phase][s];
     c->cycles += dt;
@@ -200,7 +200,7 @@ void trace_token_boundary(void) {
         if (!g_trace) g_trace = asterism_malloc(sizeof(tev) * TRACE_CAP);
         atomic_store(&g_trace_n, 0);
         g_trace_tokens_left = pending;
-        g_trace_t0 = __rdtsc();
+        g_trace_t0 = diag_tsc();
         g_trace_on = true;
         return;
     }

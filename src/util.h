@@ -17,7 +17,9 @@
 #define asterism_aligned_free free
 #endif
 
-#define ASTERISM_VERSION "2.2.2"
+#ifndef ASTERISM_VERSION
+#define ASTERISM_VERSION "2.3.0"
+#endif
 
 #define ASTERISM_MIN(a, b) ((a) < (b) ? (a) : (b))
 #define ASTERISM_MAX(a, b) ((a) > (b) ? (a) : (b))
@@ -51,6 +53,7 @@ void *asterism_mmap_anon(size_t n, bool huge);   // anonymous mapping (zeroed)
 void asterism_munmap(void *p, size_t n);
 char *asterism_read_file(const char *path, size_t *len);
 char *asterism_strdup(const char *s);
+const char *asterism_model_root(void);
 const char *asterism_exe_dir(void);              // the folder of the program, "." when unknown
 char *asterism_base64(const void *data, size_t n);           // malloc'ed, NUL terminated
 void *asterism_unbase64(const char *s, size_t *n);           // malloc'ed; NULL when s is not base64

@@ -86,7 +86,7 @@ void open_draft(const char *project) {
     close_session();
     snprintf(S.draft_project, sizeof(S.draft_project), "%s", project && *project ? project : "chat");
     S.draft_mode[0] = S.draft_effort[0] = 0;
-    S.view = V_CHAT;
+    go_view(V_CHAT);
     S.dirty |= R_ALL & ~R_MODAL;
     save_pref("last", "");
     js_op("focus", "#input");
@@ -194,7 +194,11 @@ void open_session(const char *id) {
         snprintf(S.cur, sizeof(S.cur), "%s", id);
         S.dirty |= R_ALL & ~R_MODAL;
     }
-    S.view = V_CHAT;
+    if (S.view != V_CHAT) go_view(V_CHAT);
+    reload_session();
+}
+
+void reload_session(void) {
     S.loading = true;
     buf u = {0};
     url_of(&u, NULL);

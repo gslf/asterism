@@ -76,8 +76,7 @@ static void nav(buf *b, const char *v, view_id id, const char *icon, const char 
           S.view == id ? " active" : "", v, icon, label);
 }
 
-void view_side(buf *b) {
-    buf_f(b, "<div class=\"brand\">%sasterism</div>", LOGO);
+static void navigation(buf *b) {
     buf_s(b, "<button class=\"newchat\" data-a=\"new\" data-v=\"chat\">+ New chat</button><div class=\"tree\">");
     for (const jval *p = json_get(S.st, "projects") ? json_get(S.st, "projects")->child : NULL; p; p = p->next)
         project_block(b, p);
@@ -85,34 +84,85 @@ void view_side(buf *b) {
     nav(b, "chat", V_CHAT, "💬", "Chat");
     nav(b, "search", V_SEARCH, "🔍", "Search");
     nav(b, "asters", V_ASTERS, "⁂", "Asters");
+    nav(b, "explore", V_EXPLORE, "⑂", "Explorer");
     nav(b, "monitor", V_MONITOR, "📈", "Monitor");
+    nav(b, "api", V_API, "⇄", "API");
     nav(b, "settings", V_SETTINGS, "⚙", "Settings");
-    buf_s(b, "</div><div class=\"modelcard\" id=\"card\">");
+    buf_s(b, "</div>");
+}
+
+void view_side(buf *b) {
+    buf_f(b, "<div class=\"brand\">%sasterism</div>", LOGO);
+    if (S.setup) {
+        buf_s(b, "<div class=\"grow\"></div>");
+        nav(b, "api", V_API, "⇄", "API");
+        nav(b, "settings", V_SETTINGS, "⚙", "Settings");
+    } else navigation(b);
+    if (S.view != V_SETTINGS) {
+        buf_s(b, "<div id=\"side-downloads\" data-s=\"transfer-list\">");
+        view_downloads(b);
+        buf_s(b, "</div>");
+    }
+    buf_s(b, "<div class=\"modelcard\" id=\"card\">");
     view_card(b);
     buf_s(b, "</div>");
 }
 
+static void signal_row(buf *b, const char *label, const char *name, const char *state, int pct) {
+    bool loading = !strcmp(state, "loading") || !strcmp(state, "installing") || !strcmp(state, "initializing");
+    bool ready = !strcmp(state, "ready");
+    const char *text = ready ? "Ready" : !strcmp(state, "installing") ? "Installing" :
+        !strcmp(state, "initializing") ? "Initializing" : loading ? "Loading" :
+        !strcmp(state, "offline") ? "Offline" : !strcmp(state, "failed") ? "Failed" : *name ? "Not loaded" : "Not selected";
+    buf_f(b, "<div class=\"signal\"><span>%s</span><span class=\"lamp %s\">", label,
+          ready ? "green" : loading ? "yellow" : "red");
+    if (loading && pct >= 0) buf_f(b, "Weights %d%%", pct);
+    else buf_s(b, text);
+    buf_s(b, "</span></div><b title=\"");
+    buf_esc(b, name);
+    buf_s(b, "\">");
+    buf_esc(b, *name ? name : "—");
+    buf_s(b, "</b>");
+}
+
 static void status(buf *b) {
-    if (!json_bool(json_get(S.st, "engine"), false)) {
-        buf_s(b, "<b>External model</b><span class=\"dot ok\"></span><span class=\"mu\">");
-        buf_esc(b, json_str(json_get(S.st, "model_url"), ""));
-        buf_s(b, "</span>");
-        return;
+    const jval *r = S.readiness ? S.readiness : json_get(S.st, "readiness");
+    const char *engine = json_str(json_get(r, "engine"), json_str(json_get(S.st, "inference_engine"), ""));
+    const char *model = json_str(json_get(r, "model"), json_str(json_get(S.st, "model_id"), ""));
+    const char *es = json_str(json_get(r, "engine_state"), "unloaded");
+    const char *ms = json_str(json_get(r, "model_state"), "unloaded");
+    bool activating = json_bool(json_get(r, "activating"), false);
+    // In Settings, show a pending selection without claiming it is loaded.
+    // Once activation starts, follow the server, including any rollback.
+    if (!activating && S.view == V_SETTINGS && (*S.inference_engine || *S.model_id || !*engine || !strcmp(engine, "setup"))) {
+        const char *selected = engine;
+        const jval *choice = inference_choice(&selected);
+        if (choice) {
+            const char *id = json_str(json_get(choice, "id"), "");
+            if (strcmp(selected, engine)) es = ms = "unloaded";
+            else if (strcmp(id, model)) ms = "unloaded";
+            engine = selected;
+            model = id;
+        }
     }
-    const char *state = json_str(json_get(S.diag, "state"), "");
-    buf_s(b, "<b>");
-    buf_esc(b, json_str(json_get(S.diag, "model"), "Qwen3.8-Flash-Next"));
-    buf_f(b, "</b><span class=\"dot %s\"></span>", !S.diag ? "" : !strcmp(state, "idle") ? "ok" : "busy");
-    if (!S.diag) buf_s(b, "starting…");
-    else {
-        buf_esc(b, state);
-        buf_f(b, " · %.2f tok/s", json_num(json_path(S.diag, "diag.decode_tps_8"), 0));
+    if (S.offline || S.readiness_down) es = ms = "offline";
+    signal_row(b, "Engine", engine, es, -1);
+    signal_row(b, "Model", model, ms, (int)json_int(json_get(r, "weights_percent"), -1));
+    if (S.diag && !S.diag_down && !strcmp(ms, "ready") && json_num(json_get(S.diag, "active_calls"),0) > 0) {
+        double rate = json_num(json_get(S.diag, "call_tps"), S.live_tps);
+        if (rate > 0) buf_f(b, "<div class=\"model-speed\">Generating · %.1f tok/s</div>", rate);
+        else buf_f(b, "<div class=\"model-speed\">Active · %.1f s</div>", json_num(json_get(S.diag, "call_seconds"),0));
+    }
+    if (S.diag && !S.diag_down && !strcmp(ms, "ready") && !strcmp(engine, "asterism-inferenz")) {
+        buf_s(b, "<div class=\"model-speed\">");
+        buf_esc(b, json_str(json_get(S.diag, "state"), ""));
+        buf_f(b, " · %.2f tok/s</div>", json_num(json_path(S.diag, "diag.decode_tps_8"), 0));
     }
 }
 
 // the model and the server's state, then the version of the server
 void view_card(buf *b) {
-    if (S.offline) { buf_s(b, "<b>⁂ asterism</b><span class=\"dot bad\"></span>the server does not answer"); return; }
+    if (S.offline && !S.st) { buf_s(b, "<b>⁂ asterism</b><span class=\"dot bad\"></span>the server does not answer"); return; }
     if (!S.st) { buf_s(b, "<b>⁂ asterism</b><span class=\"dot\"></span>connecting…"); return; }
     status(b);
     buf_s(b, "<div class=\"ver\">⁂ asterism ");

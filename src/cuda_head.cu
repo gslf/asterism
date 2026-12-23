@@ -266,7 +266,10 @@ EXPORT int asterism_cuda_moe_reserve(void *ctx, int max_slots) {
 
     size_t avail, total;
     if (cudaMemGetInfo(&avail, &total) != cudaSuccess) return 0;
-    int slots = (int)std::min((size_t)max_slots, avail / b->blob);
+    // Keep room for the web process to query capacity and run the short CUDA probe.
+    constexpr size_t reserve = 512ull << 20;
+    if (avail <= reserve) return 0;
+    int slots = (int)std::min((size_t)max_slots, (avail - reserve) / b->blob);
     // The driver's estimate can exceed the largest single allocation.
     // Keep the common case to one allocation and back off on actual OOM.
     int step = 1;
@@ -280,4 +283,42 @@ EXPORT int asterism_cuda_moe_reserve(void *ctx, int max_slots) {
         step = std::min(64, step * 2);
     }
     return 0;
+}
+
+__global__ static void probe_fma(float *out) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    float x = float(i), y = x + 1, z = x + 2, w = x + 3;
+    for (int j = 0; j < 1024; j++) {
+        x = fmaf(x, .99999f, .01f);
+        y = fmaf(y, .99999f, .02f);
+        z = fmaf(z, .99999f, .03f);
+        w = fmaf(w, .99999f, .04f);
+    }
+    out[i] = x + y + z + w;
+}
+
+EXPORT void asterism_cuda_probe(double *compute, double *bandwidth) {
+    constexpr int n = 1 << 20, bytes = 64 << 20, reps = 8;
+    float *p = nullptr;
+    cudaEvent_t a = nullptr, b = nullptr;
+    float ms;
+    if (cudaMalloc(&p, bytes * 2) != cudaSuccess || cudaEventCreate(&a) != cudaSuccess ||
+        cudaEventCreate(&b) != cudaSuccess) goto done;
+    cudaMemset(p, 0, bytes);
+    probe_fma<<<n / 256, 256>>>(p);
+    cudaEventRecord(a);
+    for (int i = 0; i < reps; ++i) probe_fma<<<n / 256, 256>>>(p);
+    cudaEventRecord(b);
+    if (!cudaEventSynchronize(b) && !cudaEventElapsedTime(&ms, a, b) && ms > 0)
+        *compute = 8.0 * 1024 * n * reps / (ms * 1e6);
+    cudaEventRecord(a);
+    for (int i = 0; i < reps; ++i)
+        if (cudaMemcpyAsync(p + bytes / sizeof(float), p, bytes, cudaMemcpyDeviceToDevice)) goto done;
+    cudaEventRecord(b);
+    if (!cudaEventSynchronize(b) && !cudaEventElapsedTime(&ms, a, b) && ms > 0)
+        *bandwidth = 2.0 * bytes * reps / (ms * 1e6);
+done:
+    if (a) cudaEventDestroy(a);
+    if (b) cudaEventDestroy(b);
+    if (p) cudaFree(p);
 }

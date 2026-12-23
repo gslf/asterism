@@ -177,7 +177,7 @@ struct asterism_engine {
     float *gpu_att_rows;
     uint64_t gpu_att_calls;
     uint64_t gpu_routes, cpu_routes, gpu_shared_routes;
-    bool cpu_decode_step, measuring_placement;
+    bool benchmark_cuda, cpu_decode_step, measuring_placement;
     struct {
         int steps;
         bool decided, prefer_cpu;
@@ -191,6 +191,7 @@ struct asterism_engine {
     double head_sigma;       // running RMS error of the screen on rescored rows (sets the candidate margin)
     uint64_t head_rows, head_cands;
     // experts
+    struct q_routing *inspect_routing;
     ec_cache *ec;
     bool ec_all_resident;
     int32_t pred[Q_N_LAYER + 1][Q_TOPK];  // lookahead: experts predicted for each layer at the previous one

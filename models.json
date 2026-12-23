@@ -1,0 +1,83 @@
+{
+  "asterism-inferenz": {
+    "qwen3.8-flash-next": {
+      "format": "asterism-gguf",
+      "repo": "gioeleslfierro/qwen3.8-flash-next-asterism",
+      "revision": "ab447156a874c8a7d6a8864511849c7a3341eff6",
+      "files": {
+        "qwen3.8-flash-next-q4q8.asterism.gguf": 123643334656,
+        "qwen3.8-flash-next-vision.asterism.gguf": 904753152
+      },
+      "optional": "qwen3.8-flash-next-vision.asterism.gguf",
+      "ram_gib": 12,
+      "vram_gib": 0,
+      "active_billion": 6
+    }
+  },
+  "vllm": {
+    "qwen2.5-1.5b-instruct": {
+      "format": "safetensors",
+      "repo": "Qwen/Qwen2.5-1.5B-Instruct",
+      "revision": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+      "files": {
+        "config.json": 660,
+        "generation_config.json": 242,
+        "merges.txt": 1671839,
+        "model.safetensors": 3087467144,
+        "tokenizer.json": 7031645,
+        "tokenizer_config.json": 7305,
+        "vocab.json": 2776833
+      },
+      "ram_gib": 8,
+      "vram_gib": 8,
+      "active_billion": 1.54,
+      "cpu_ram_gib": 12
+    },
+    "qwen2.5-7b-instruct": {
+      "format": "safetensors",
+      "repo": "Qwen/Qwen2.5-7B-Instruct",
+      "revision": "a09a35458c702b33eeacc393d103063234e8bc28",
+      "files": {
+        "config.json": 663,
+        "generation_config.json": 243,
+        "merges.txt": 1671839,
+        "model-00001-of-00004.safetensors": 3945441440,
+        "model-00002-of-00004.safetensors": 3864726352,
+        "model-00003-of-00004.safetensors": 3864726424,
+        "model-00004-of-00004.safetensors": 3556377672,
+        "model.safetensors.index.json": 27752,
+        "tokenizer.json": 7031645,
+        "tokenizer_config.json": 7305,
+        "vocab.json": 2776833
+      },
+      "ram_gib": 12,
+      "vram_gib": 22,
+      "active_billion": 7.62,
+      "cpu_ram_gib": 26
+    }
+  },
+  "ollama": {
+    "qwen2.5-1.5b-instruct": {
+      "format": "gguf",
+      "repo": "Qwen/Qwen2.5-1.5B-Instruct-GGUF",
+      "revision": "91cad51170dc346986eccefdc2dd33a9da36ead9",
+      "files": {
+        "qwen2.5-1.5b-instruct-q4_k_m.gguf": 1117320736
+      },
+      "ram_gib": 4,
+      "vram_gib": 4,
+      "active_billion": 1.54
+    },
+    "qwen2.5-3b-instruct": {
+      "format": "gguf",
+      "repo": "Qwen/Qwen2.5-3B-Instruct-GGUF",
+      "revision": "7dabda4d13d513e3e842b20f0d435c732f172cbe",
+      "files": {
+        "qwen2.5-3b-instruct-q4_k_m.gguf": 2104932768
+      },
+      "ram_gib": 6,
+      "vram_gib": 6,
+      "active_billion": 3.09
+    }
+  }
+}

@@ -2,14 +2,18 @@
 
 [README](../README.md)
 
-⁂ asterism runs one model only. The model's shapes are constants in the code (`src/model.h`), checked against the model file at load. This lets the kernels, the memory layout and the scheduling be written for exactly this model, with nothing generic in between.
+Asterism keeps the web server and agent alive across engine changes. One managed child serves inference on loopback. A switch waits for installation and checks for active turns before replacing that child. A failed launch triggers a recovery attempt using the previous selection. The assistant uses an OpenAI client with the selected model ID for vLLM and Ollama. The rest of this page describes the built-in `asterism-inferenz` engine for Qwen3.8-Flash-Next. The model's shapes are constants in the code (`src/model.h`), checked against the model file at load. This lets the kernels, the memory layout and the scheduling be written for exactly this model, with nothing generic in between.
 
 ## Source map
 
 | File | Role |
 |---|---|
-| `main.c` | the commands: `serve`, `run`, `bench`, `download`, `convert`, `info`, `dump` |
-| `fetch.c` | downloads the converted model from Hugging Face; it resumes a download that stopped |
+| `main.c` | engine selection and commands including `models`, `backend`, `serve`, `run`, `bench`, `download`, `convert`, `info`, `dump` |
+| `runtime.c` | supervise child processes, check readiness and coordinate live swaps |
+| `explore.c` | replay raw or chat prompts plus chosen tokens, report probabilities, entropy, context usage and built-in expert routing, and generate previews |
+| `backend.c`, `backend.sh`, `ollama.ps1` | install and launch vLLM or Ollama under the current account |
+| `hardware.c` | check memory and storage budgets, benchmark local resources and estimate generation speed |
+| `catalog.c`, `fetch.c` | validate the embedded catalog and resume file downloads from Hugging Face |
 | `convert.c`, `safetensors.c` | official weights → the ⁂ asterism model file |
 | `quant.c`, `quant_vnni.c` | weight formats and the kernels that multiply them ([QUANTIZATION.md](QUANTIZATION.md)) |
 | `model_fwd.c` | the forward pass: every block of the model |

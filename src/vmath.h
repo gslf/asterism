@@ -3,7 +3,7 @@
 #ifndef ASTERISM_VMATH_H
 #define ASTERISM_VMATH_H
 
-#include <immintrin.h>
+#include "simd.h"
 #include <math.h>
 
 static inline __m256 exp256_ps(__m256 x) {

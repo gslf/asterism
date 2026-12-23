@@ -13,12 +13,14 @@ typedef struct {
     const char *data_dir;    // NULL: the default (~/.local/share/asterism)
     const char *model_url;   // e.g. http://127.0.0.1:8080/v1
     const char *api_key;     // for the model URL, may be NULL
-    bool engine;             // the local engine runs in this process (/v1/diag has its numbers)
+    const char *inference_engine, *model_id;
+    bool engine;             // the local engine is active (/v1/diag has its numbers)
 } agent_opts;
 
 bool agent_start(const agent_opts *o, char *err, size_t errlen);
 // Handles /api/... requests; false for other paths. Only this machine may use the API.
 bool agent_http(http_req *r, http_conn *c);
+void agent_services(bool local);
 void agent_stop(void);
 
 #endif

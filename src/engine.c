@@ -21,13 +21,14 @@
 #include "gpu.h"
 
 #include "diag.h"
+#include "catalog.h"
 #include "util.h"
 
 void asterism_opts_default(asterism_opts *o) {
     memset(o, 0, sizeof(*o));
     // the recommended recipe (README), in the models folder beside the program
     static char model[4200];
-    snprintf(model, sizeof(model), "%s/models/qwen3.8-flash-next-q4q8.asterism.gguf", asterism_exe_dir());
+    snprintf(model, sizeof(model), "%s/models/%s", asterism_model_root(), catalog_default_file());
     o->model_path = model;
     o->ctx = 32768;
     o->ram_reserve_gb = 0;    // auto: max(10 GB, 30% of RAM)
@@ -276,6 +277,7 @@ static void load_dense(asterism_engine *e) {
     e->dense_mem = asterism_mmap_anon(total, true);
     int fd = open(g->path, O_RDONLY | ASTERISM_BINARY), ofd = g_ovr ? open(g_ovr->path, O_RDONLY | ASTERISM_BINARY) : -1;
     const double t0 = asterism_now();
+    double report = 0;
     for (int i = 0; i < d.n; i++) {
         const gguf_tensor *t = d.items[i].t;
         const bool ov = g_ovr && t >= g_ovr->tensors && t < g_ovr->tensors + g_ovr->n_tensors;
@@ -283,9 +285,15 @@ static void load_dense(asterism_engine *e) {
         const int sfd = ov ? ofd : fd;
         uint64_t foff = src->data_offset + t->offset, done = 0;
         while (done < t->nbytes) {
-            ssize_t r = asterism_pread(sfd, e->dense_mem + d.items[i].off + done, t->nbytes - done, (off_t)(foff + done));
+            size_t chunk = t->nbytes - done;
+            if (e->opt.weight_progress) chunk = ASTERISM_MIN(chunk, 64u << 20);
+            ssize_t r = asterism_pread(sfd, e->dense_mem + d.items[i].off + done, chunk, (off_t)(foff + done));
             if (r <= 0) asterism_die("model: read failed for %s", t->name);
             done += (uint64_t)r;
+            if (e->opt.weight_progress && asterism_now() >= report) {
+                e->opt.weight_progress(d.items[i].off + done, total);
+                report = asterism_now() + .10;
+            }
         }
 #ifndef _WIN32
         posix_fadvise(sfd, (off_t)foff, (off_t)t->nbytes, POSIX_FADV_DONTNEED);
@@ -293,6 +301,7 @@ static void load_dense(asterism_engine *e) {
     }
     close(fd);
     if (ofd >= 0) close(ofd);
+    if (e->opt.weight_progress) e->opt.weight_progress(total, total);
 #ifdef _WIN32
     if (e->opt.mlock && !VirtualLock(e->dense_mem, total)) LOGI("VirtualLock of dense weights failed");
 #else
@@ -431,7 +440,7 @@ static void setup_experts(asterism_engine *e, uint64_t other_bytes) {
     }
     const bool all = budget >= total;
     e->ec_all_resident = all;
-    e->gpu_experts = gpu_experts_open(e, nl * Q_N_EXPERT);
+    e->gpu_experts = gpu_experts_open(e, nl * Q_N_EXPERT, all ? total : budget);
     if (e->gpu_experts) e->expert_jobs = asterism_malloc(ASTERISM_MOE_ROUTES * sizeof(*e->expert_jobs));
     ec_config cfg = {.warm_observer = e->gpu_experts ? warm_cuda_expert : NULL, .warm_context = e,
                      .device_cached = e->gpu_experts ? device_cached : NULL, .path = g->path, .n_layer = nl,
@@ -498,7 +507,7 @@ static void rec_copy(q_state *dst, const q_state *src) {
 enum { PLACEMENT_WARMUP = 2, PLACEMENT_BLOCK = 2, PLACEMENT_END = PLACEMENT_WARMUP + 8 * PLACEMENT_BLOCK };
 
 static double placement_begin(asterism_engine *e, int k) {
-    if (!e->gpu_head && !e->gpu_experts) return 0;
+    if (!e->benchmark_cuda || (!e->gpu_head && !e->gpu_experts)) return 0;
     int step = e->placement[k].steps;
     if (e->placement[k].decided && e->placement[k].prefer_cpu &&
         gpu_expert_resident(e->gpu_experts) > e->placement[k].resident_at_decision + 512) {
@@ -1073,8 +1082,9 @@ asterism_engine *engine_open(const asterism_opts *o, char *err, size_t errlen) {
     e->g = gguf_open(o->model_path, err, errlen);
     if (!e->g) { free(e); return NULL; }
     const char *arch = gguf_get_str(e->g, "general.architecture", "");
-    if (strcmp(arch, Q_ARCH)) {
-        snprintf(err, errlen, "%s: architecture '%s' is not %s (⁂ asterism runs one model)", o->model_path, arch, Q_ARCH);
+    if (strcmp(arch, Q_ARCH) || !*gguf_get_str(e->g, "asterism.version", "") ||
+        !*gguf_get_str(e->g, "asterism.recipe", "") || gguf_get_int(e->g, "asterism.expert_blob_bytes", 0) <= 0) {
+        snprintf(err, errlen, "%s: asterism-inferenz requires a custom %s Asterism GGUF", o->model_path, Q_ARCH);
         gguf_close(e->g);
         free(e);
         return NULL;
@@ -1116,6 +1126,8 @@ asterism_engine *engine_open(const asterism_opts *o, char *err, size_t errlen) {
     e->ctx = o->ctx > 0 ? (o->ctx + Q_IDX_BLOCK - 1) / Q_IDX_BLOCK * Q_IDX_BLOCK : 32768;
     state_alloc(e);
     q_scratch_alloc(e);
+    const char *cuda = getenv("ASTERISM_CUDA");
+    e->benchmark_cuda = cuda && !strcmp(cuda, "benchmark");
     q_gpu_init(e);
     q_state_reset(e);
     if (e->imx_path) {
@@ -1386,7 +1398,9 @@ int engine_generate(asterism_engine *e, const int32_t *prompt, int n_prompt, con
         q_draft_remember(e->draft_vocab, prompt, n_prompt);
     }
     int rows[Q_SPEC_MAX + 1] = {0, 1, 2, 3};
+    e->inspect_routing = g->first_routing;
     forward_tracked(e, prompt + n_prompt - 1, 1, rows, 1, logits);
+    e->inspect_routing = NULL;
     g_diag.tokens_prefilled++;
     g_diag.phase_tokens[PH_PREFILL]++;
     res->t_prefill = asterism_now() - t0;
@@ -1400,6 +1414,7 @@ int engine_generate(asterism_engine *e, const int32_t *prompt, int n_prompt, con
     res->finish_reason = "length";
     int hf = e->n_past > 256 ? e->n_past - 256 : 0;
     uint64_t ts = diag_tsc();
+    if (g->first_logits) memcpy(g->first_logits, logits, Q_VOCAB * sizeof(float));
     int tok = sampler_sample(&smp, logits, e->hist + hf, e->n_past - hf);
     diag_add(DG_SAMPLE, -1, ts, 0, 0);
     res->ttft = asterism_now() - t0;
@@ -1674,7 +1689,7 @@ void engine_diag_json(asterism_engine *e, jw *w) {
     jw_kint(w, "cpu_expert_routes", e->cpu_routes);
     jw_kint(w, "cuda_projections", (e->gpu_head != NULL) + (e->gpu_candidates != NULL));
     const int drafts = fixed_drafts(e);
-    const char *placement = !e->gpu_head && !e->gpu_experts ? "cpu" : !e->placement[drafts].decided
+    const char *placement = !e->gpu_head && !e->gpu_experts ? "cpu" : !e->benchmark_cuda ? "hybrid" : !e->placement[drafts].decided
         ? "calibrating" : e->placement[drafts].prefer_cpu ? "cpu" : "hybrid";
     jw_kstr(w, "decode_backend", placement);
     jw_kint(w, "threads", tp_size(e->tp));

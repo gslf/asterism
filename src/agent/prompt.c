@@ -10,6 +10,7 @@
 // the most recent messages then replace the older part, in one cut, so the prompt is read again rarely.
 #define _GNU_SOURCE
 #include "prompt.h"
+#include "run.h"
 
 #include <dirent.h>
 #include <stdarg.h>
@@ -587,17 +588,18 @@ char *prompt_bounded(const char *system, const char *session, const jval *msgs, 
     jw w;
     jw_init(&w);
     jw_obj(&w);
-    jw_kstr(&w, "model", "asterism");
+    jw_kstr(&w, "model", run_model_id());
     jw_kbool(&w, "stream", true);
     jw_key(&w, "stream_options");
     jw_obj(&w);
     jw_kbool(&w, "include_usage", true);
+    if (!strcmp(run_engine(), "vllm")) jw_kbool(&w, "continuous_usage_stats", true);
     jw_obj_end(&w);
-    jw_kstr(&w, "reasoning_effort", effort);
-    if (thinking >= 0) {
-        jw_kint(&w, "asterism_thinking_tokens", thinking);
-        jw_knum(&w, "temperature", 0.5);
-    }
+    if (strcmp(run_engine(), "ollama") && strcmp(run_engine(), "vllm")) jw_kstr(&w, "reasoning_effort", effort);
+    settings st;
+    settings_get(&st);
+    sampling_fields(&w, &st, NULL, run_engine());
+    if (thinking >= 0) jw_kint(&w, "asterism_thinking_tokens", thinking);
     if (max_tokens > 0) jw_kint(&w, "max_tokens", max_tokens);
     // For the local model the system message already contains signatures.
     // These schemas serve only to parse the generated tool arguments.

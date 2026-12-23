@@ -2,7 +2,7 @@
 #include "util.h"
 
 #include <errno.h>
-#include <immintrin.h>
+#include "simd.h"
 #include <stdlib.h>
 #ifdef _WIN32
 #include <windows.h>
@@ -114,6 +114,27 @@ const char *asterism_exe_dir(void) {
     if (slash) *slash = 0;
     else strcpy(dir, ".");
     return dir;
+}
+
+const char *asterism_model_root(void) {
+    // The CLI can also be run directly from releases/VERSION.
+    const char *root = getenv("ASTERISM_INSTALL_ROOT");
+    if (root && *root) return root;
+    static _Thread_local char path[4096];
+    const char *dir = asterism_exe_dir();
+    strcpy(path, dir);
+#ifdef _WIN32
+    for (char *p = path; *p; p++) if (*p == '\\') *p = '/';
+#endif
+    const char suffix[] = "/releases/" ASTERISM_VERSION;
+    size_t n = strlen(path), len = sizeof(suffix) - 1;
+    if (n <= len || strcmp(path + n - len, suffix)) return dir;
+    strcpy(path + n - len, "/current");
+    FILE *f = fopen(path, "r");
+    if (!f) return dir;
+    fclose(f);
+    path[n - len] = 0;
+    return path;
 }
 
 char *asterism_strdup(const char *s) {

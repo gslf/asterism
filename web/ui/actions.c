@@ -183,6 +183,40 @@ static void a_aster_toggle(const char *v, const jval *f) {
 
 /* ---------------- settings ---------------- */
 
+static void on_update(int status, jval **body, intptr_t arg) {
+    if (status != 200) toast_add(net_error(status, *body), NULL, true);
+    else if (!strcmp(S.update_action, "check")) {
+        json_free(S.update_check);
+        S.update_check = *body;
+        *body = NULL;
+    } else {
+        char pid[24];
+        snprintf(pid, sizeof(pid), "%lld", (long long)json_int(json_get(*body, "pid"), 0));
+        js_op(!strcmp(S.update_action, "stop") ? "stopped" : "restart", pid);
+    }
+    S.update_action[0] = 0;
+    S.dirty |= R_UPDATES;
+}
+
+static void a_update(const char *v, const jval *f) {
+    if (*S.update_action) return;
+    if (!strcmp(v, "apply") && !confirm("Install the checked version and restart Asterism? Save any edits first.")) return;
+    if (!strcmp(v, "rollback") && !confirm("Restore the previous program version and restart? Models and data stay in place.")) return;
+    if (!strcmp(v, "stop") && !confirm("Stop Asterism and its local inference engine?")) return;
+    const jval *u = json_get(S.update_check ? S.update_check : S.st, "updates");
+    char url[64];
+    snprintf(url, sizeof(url), "/api/updates/%s", v);
+    snprintf(S.update_action, sizeof(S.update_action), "%s", v);
+    jw w;
+    jw_init(&w);
+    jw_obj(&w);
+    jw_kstr(&w, "version", field(u, !strcmp(v, "rollback") ? "previous" : "latest"));
+    jw_obj_end(&w);
+    net_req("POST", url, w.buf, on_update, 0);
+    jw_free(&w);
+    S.dirty |= R_UPDATES;
+}
+
 static void on_settings(int status, jval **body, intptr_t arg) {
     if (status != 200) { toast_add(net_error(status, *body), NULL, true); return; }
     toast_add((const char *)arg, NULL, false);
@@ -192,6 +226,58 @@ static void post_settings(jw *w, const char *done) {
     jw_obj_end(w);
     net_req("POST", "/api/settings", w->buf, on_settings, (intptr_t)done);
     jw_free(w);
+}
+
+static void a_engine(const char *v, const jval *f) {
+    S.model_id[0] = 0;
+    snprintf(S.inference_engine, sizeof(S.inference_engine), "%s", v);
+    S.dirty |= R_VIEW | R_CARD;
+}
+
+static void a_model_choice(const char *v, const jval *f) {
+    snprintf(S.model_id, sizeof(S.model_id), "%s", v);
+    S.dirty |= R_VIEW | R_CARD;
+}
+
+static void a_model_download(const char *v, const jval *f) {
+    if (!confirm("Download the selected model from Hugging Face? Check the size and available disk space first.")) return;
+    jw w;
+    jw_init(&w);
+    jw_val(&w, f);
+    net_req("POST", "/api/download", w.buf, on_settings, (intptr_t)"Download started.");
+    jw_free(&w);
+}
+
+static void a_benchmark(const char *v, const jval *f) {
+    net_req("POST", "/api/benchmark", "{}", on_settings, (intptr_t)"Benchmark started.");
+}
+
+static void a_model_save(const char *v, const jval *f) {
+    jw w;
+    jw_init(&w);
+    jw_obj(&w);
+    jw_kstr(&w, "inference_engine", field(f, "inference_engine"));
+    jw_kstr(&w, "model_id", field(f, "model_id"));
+    post_settings(&w, "Preparing the selected model.");
+}
+
+static void a_sampling_save(const char *v, const jval *f) {
+    static const char *keys[] = {"temperature", "min_p", "top_p", "top_k"};
+    jw w;
+    jw_init(&w);
+    jw_obj(&w);
+    for (int i = 0; i < 4; i++) {
+        const char *value = field(f, keys[i]);
+        char *end;
+        double x = strtod(value, &end);
+        if (!*value || *end) {
+            jw_free(&w);
+            toast_add("Enter a number in every field.", NULL, true);
+            return;
+        }
+        jw_knum(&w, keys[i], x);
+    }
+    post_settings(&w, "Sampling settings saved.");
 }
 
 static void a_settings_save(const char *v, const jval *f) {
@@ -295,8 +381,10 @@ static void a_theme(const char *v, const jval *f) {
 static void a_view(const char *v, const jval *f) {
     if (!strcmp(v, "chat")) {
         if (S.cur[0]) open_session(S.cur);
-        else open_draft(S.draft_project);
-    } else go_view(!strcmp(v, "asters") ? V_ASTERS : !strcmp(v, "settings") ? V_SETTINGS : !strcmp(v, "search") ? V_SEARCH
+        else go_view(V_CHAT);
+    } else if (!strcmp(v, "api")) go_view(V_API);
+    else if (!strcmp(v, "explore")) go_view(V_EXPLORE);
+    else go_view(!strcmp(v, "asters") ? V_ASTERS : !strcmp(v, "settings") ? V_SETTINGS : !strcmp(v, "search") ? V_SEARCH
                                                                                                    : V_MONITOR);
 }
 
@@ -336,10 +424,12 @@ static const struct {
     {"project-del", a_project_del}, {"rule-del", a_rule_del}, {"mem-del", a_mem_del},
     {"aster-new", a_aster_new}, {"aster-edit", a_aster_edit}, {"aster-save", a_aster_save}, {"aster-del", a_aster_del},
     {"aster-run", a_aster_run}, {"aster-toggle", a_aster_toggle},
-    {"settings-save", a_settings_save}, {"tg-save", a_tg_save}, {"tg-unpair", a_tg_unpair},
+    {"engine", a_engine}, {"model-choice", a_model_choice}, {"model-download", a_model_download}, {"model-save", a_model_save}, {"benchmark", a_benchmark},
+    {"update", a_update},
+    {"sampling-save", a_sampling_save}, {"settings-save", a_settings_save}, {"tg-save", a_tg_save}, {"tg-unpair", a_tg_unpair},
     {"remote-save", a_remote_save}, {"remote-off", a_remote_off}, {"theme", a_theme},
     {"sandbox-net", a_sandbox_net}, {"tools-save", a_tools_save},
-    {"view", a_view}, {"close", a_close}, {"toast", a_toast}, {"trace", a_trace}, {"noop", a_noop},
+    {"api", api_action}, {"explore", explore_action}, {"view", a_view}, {"close", a_close}, {"toast", a_toast}, {"trace", a_trace}, {"noop", a_noop},
 };
 
 void app_action(const char *name, const char *value, const char *fields) {

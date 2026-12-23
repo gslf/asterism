@@ -1,8 +1,10 @@
 #define _GNU_SOURCE
 #include "threadpool.h"
 
+#ifndef __aarch64__
 #include <cpuid.h>
-#include <immintrin.h>
+#endif
+#include "simd.h"
 #ifdef _WIN32
 #include <windows.h>
 #include <malloc.h>
@@ -47,6 +49,9 @@ static double tnow(void) {
     return ts.tv_sec + ts.tv_nsec * 1e-9;
 }
 
+#ifdef __aarch64__
+bool tp_has_waitpkg(void) { return false; }
+#else
 static int g_waitpkg = -1;
 bool tp_has_waitpkg(void) {
     if (g_waitpkg < 0) {
@@ -55,6 +60,7 @@ bool tp_has_waitpkg(void) {
     }
     return g_waitpkg;
 }
+#endif
 
 #ifdef _WIN32
 static void wait_gen(atomic_uint *addr, unsigned seen) {
@@ -197,7 +203,10 @@ static void run_job(tp_pool *p, int tid) {
 
 typedef struct { tp_pool *p; int tid; } warg;
 
-#if defined(__WAITPKG__)
+#if defined(__aarch64__)
+#define monitor_gen(addr) ((void)0)
+#define idle_wait() ((void)0)
+#elif defined(__WAITPKG__)
 #define monitor_gen _umonitor
 #define idle_wait() _umwait(1, __rdtsc() + 20000)
 #else

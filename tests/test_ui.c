@@ -13,7 +13,8 @@
 #include "../web/ui/text/md.h"
 #include "../web/ui/views/views.h"
 
-static int g_run, g_failed;
+static int g_run, g_failed, composer_draws;
+static bool composer_hidden;
 
 #define CHECK(cond)                                                                                \
     do {                                                                                           \
@@ -63,6 +64,7 @@ static const char *region(const char *id) { return buf_str(region_buf(id)); }
 void js_render(const char *id, int idn, const char *html, int hn, int append) {
     char name[32];
     snprintf(name, sizeof(name), "%.*s", idn, id);
+    if (!strcmp(name, "composer")) composer_draws++;
     buf *b = region_buf(name);
     if (!append) buf_clear(b);
     buf_put(b, html, (size_t)hn);
@@ -88,6 +90,7 @@ void js_timer(int id, int ms) {}
 double js_now(void) { return g_now; }
 int js_tz(void) { return 0; }
 void js_do(const char *op, int on, const char *arg, int an) {
+    if (!strcmp(op, "chat")) composer_hidden = *arg != '1';
     snprintf(g_op, sizeof(g_op), "%.*s", on, op);
     snprintf(g_arg, sizeof(g_arg), "%.*s", an, arg);
 }
@@ -204,7 +207,10 @@ static void test_format(void) {
 /* ---------------- the page ---------------- */
 
 static const char *STATE =
-    "{\"version\":\"0.9\",\"seq\":10,\"model_url\":\"http://127.0.0.1:9/v1\",\"engine\":false,\"data\":\"/d\","
+    "{\"inference_engine\":\"asterism-inferenz\",\"model_id\":\"custom\",\"version\":\"0.9\",\"seq\":10,\"model_url\":\"http://127.0.0.1:9/v1\",\"engine\":false,\"data\":\"/d\","
+    "\"catalog\":{\"asterism-inferenz\":[{\"id\":\"custom\",\"disk\":120000000000,\"ram\":20000000000}],"
+    "\"ollama\":[{\"id\":\"standard\",\"disk\":2400000000,\"ram\":4300000000,\"tok_s\":23.4}]},"
+    "\"updates\":{\"launcher\":true,\"managed\":true,\"previous\":\"0.8.0\"},"
     "\"home\":\"/h\",\"busy\":[],\"settings\":{\"mode\":\"auto\",\"effort\":\"high\",\"context\":32768},"
     "\"telegram\":{\"enabled\":true,\"paired\":false,\"pair_code\":\"123456\",\"bot\":\"astbot\",\"error\":\"\"},"
     "\"projects\":[{\"id\":\"chat\",\"name\":\"Chat\",\"folder\":\"\",\"mode\":\"auto\",\"created\":1},"
@@ -395,12 +401,172 @@ static void test_draft(void) {
 }
 
 static void test_views(void) {
+    action("view", "explore", "{}");
+    HAS(region("head"), ">Explorer<");
+    HAS(region("side"), "⑂</span>Explorer");
+    HAS(region("view"), "Inspect next token");
+    action("explore", "start", "{\"prompt\":\"The <test>\"}");
+    const char *choices = "{\"candidates\":[{\"text\":\" yes\",\"id\":1,\"prob\":0.6,\"logprob\":-0.510826,\"filtered\":1,\"pick\":true},"
+                          "{\"text\":\" <no>\",\"id\":2,\"prob\":0.2,\"logprob\":-1.60944,\"filtered\":0,\"pick\":false}]}";
+    answer("POST", "/api/explore", 200, choices);
+    HAS(region("view"), "60.00%");
+    HAS(region("view"), "&lt;no&gt;");
+    HAS(region("view"), "Temperature slider");
+    HAS(region("view"), "Min P slider");
+    action("explore", "tune", "{\"temperature\":\"1.5\",\"min_p\":\"0.01\"}");
+    int tune = find_fetch("POST", "/api/explore");
+    HAS(g_fetch[tune].body, "\"temperature\":1.5");
+    HAS(g_fetch[tune].body, "\"min_p\":0.01");
+    action("explore", "tune", "{\"temperature\":\"2\",\"min_p\":\"0.001\"}");
+    CHECK(find_fetch("POST", "/api/explore") == tune);
+    answer("POST", "/api/explore", 200, choices);
+    tune = find_fetch("POST", "/api/explore");
+    HAS(g_fetch[tune].body, "\"temperature\":2");
+    HAS(g_fetch[tune].body, "\"tokens\":[]");
+    const char *many = "{\"seed\":32,\"total\":300,\"page_size\":64,\"candidates\":["
+        "{\"id\":1,\"text\":\" yes\",\"prob\":0.4,\"pick\":true},{\"id\":2,\"text\":\" no\"}]}";
+    answer("POST", "/api/explore", 200, many);
+    HAS(region("lab-results"), "300 match Min P");
+    HAS(region("lab-results"), "Next page");
+    action("explore", "page-go", "{\"rank\":\"200\"}");
+    tune = find_fetch("POST", "/api/explore");
+    HAS(g_fetch[tune].body, "\"offset\":199");
+    HAS(g_fetch[tune].body, "\"seed\":32");
+    answer("POST", "/api/explore", 200, "{\"total\":300,\"offset\":192,\"page_size\":64,\"draw\":{\"id\":1,\"text\":\" yes\",\"pick\":true},"
+        "\"candidates\":[{\"id\":193,\"text\":\" later\"},{\"id\":194,\"text\":\" other\"}]}");
+    HAS(region("lab-results"), "193–194 of 300");
+    HAS(region("lab-results"), "Show draw");
+    action("explore", "pick-1", "{}");
+    tune = find_fetch("POST", "/api/explore");
+    HAS(g_fetch[tune].body, "\"tokens\":[194]");
+    HAS(g_fetch[tune].body, "\"min_p\":0.001");
+    answer("POST", "/api/explore", 200, choices);
+    action("explore", "back-0", "{}");
+    action("explore", "defaults", "{}");
+    answer("POST", "/api/explore", 200, choices);
+    action("explore", "peek-1", "{}");
+    answer("POST", "/api/explore", 200, "{\"preview\":\" <result>\"}");
+    HAS(region("view"), "&lt;result&gt;");
+    action("explore", "pick-1", "{}");
+    int step = find_fetch("POST", "/api/explore");
+    CHECK(step >= 0 && strstr(g_fetch[step].body, "\"tokens\":[2]"));
+    answer("POST", "/api/explore", 200, choices);
+    HAS(region("view"), "class=\"forced\"");
+    HAS(region("view"), "Perplexity <b>5.00</b>");
+    action("explore", "next", "{}");
+    answer("POST", "/api/explore", 200, choices);
+    HAS(region("view"), "Perplexity <b>2.89</b> · 2 tokens");
+    action("explore", "back-1", "{}");
+    HAS(region("view"), "Perplexity <b>5.00</b>");
+    action("explore", "back-0", "{}");
+    HAS(region("view"), "Perplexity <b>—</b>");
+    LACKS(region("view"), "class=\"forced\"");
+    action("explore", "next", "{}");
+    step = find_fetch("POST", "/api/explore");
+    CHECK(step >= 0 && strstr(g_fetch[step].body, "\"tokens\":[1]"));
+    answer("POST", "/api/explore", 200, "{\"done\":true}");
+    HAS(region("view"), "End of generation");
+    HAS(region("view"), "Perplexity <b>1.67</b>");
+    action("explore", "reset", "{}");
+    HAS(region("view"), "Reasoning on");
+    action("explore", "start", "{\"mode\":\"2\",\"prompt\":\"Two days?\"}");
+    step = find_fetch("POST", "/api/explore");
+    HAS(g_fetch[step].body, "\"reasoning\":true");
+    const char *thinking =
+        "{\"phase\":\"reasoning\",\"context\":19,\"context_limit\":4096,\"cached_tokens\":5,\"prompt_tokens\":19,"
+        "\"reasoning_tokens\":0,\"answer_tokens\":0,\"top_gap\":0.45,\"top5_mass\":0.85,\"entropy_bits\":2.5,"
+        "\"sample_entropy_bits\":1.2,\"experts_per_layer\":512,\"routing\":["
+        "{\"mass\":0.55,\"ids\":[3,7],\"weights\":[0.75,0.25]},{\"mass\":0.3,\"ids\":[121,9],\"weights\":[0.7,0.3]}],"
+        "\"end_reasoning\":{\"id\":12,\"text\":\"</think>\"},\"candidates\":[{\"id\":5,\"text\":\" test\",\"pick\":true}]}";
+    answer("POST", "/api/explore", 200, thinking);
+    HAS(region("view"), "End reasoning");
+    HAS(region("view"), "19 / 4096 tokens");
+    HAS(region("view"), "4077 remaining");
+    HAS(region("view"), "5 cached");
+    HAS(region("view"), "2.50 bits");
+    HAS(region("view"), "1.20 bits");
+    HAS(region("view"), "45.00 pp");
+    HAS(region("view"), "85.00%");
+    HAS(region("view"), "Expert routing");
+    action("explore", "layer-1", "{}");
+    HAS(region("view"), "Layer 2");
+    HAS(region("view"), "#121");
+    HAS(region("view"), "70.0%");
+    action("explore", "end-reasoning", "{}");
+    step = find_fetch("POST", "/api/explore");
+    HAS(g_fetch[step].body, "\"tokens\":[12]");
+    HAS(g_fetch[step].body, "\"reasoning\":true");
+    answer("POST", "/api/explore", 200, choices);
+    HAS(region("view"), "Answer");
+    LACKS(region("view"), "End reasoning");
+    action("explore", "mode-1", "{}");
+    step = find_fetch("POST", "/api/explore");
+    HAS(g_fetch[step].body, "\"reasoning\":false");
+    HAS(g_fetch[step].body, "\"tokens\":[]");
+    answer("POST", "/api/explore", 200, choices);
+    int prior = g_nfetch;
+    action("explore", "mode-2", "{}");
+    CHECK(g_nfetch == prior);
+    HAS(region("view"), "&lt;/think&gt;");
+    action("explore", "back-0", "{}");
+    HAS(region("view"), "End reasoning");
+    action("explore", "mode-0", "{}");
+    step = find_fetch("POST", "/api/explore");
+    LACKS(g_fetch[step].body, "\"reasoning\"");
+    answer("POST", "/api/explore", 200, choices);
+    LACKS(region("view"), "Expert routing");
+    action("explore", "reset", "{}");
     action("view", "settings", "{}");
     const char *v = region("view");
     HAS(v, "data-a=\"settings-save\"");
+    HAS(v, "name=\"temperature\"");
+    HAS(v, "name=\"min_p\"");
     HAS(v, "data-a=\"tg-save\"");
     HAS(v, "<code>/pair 123456</code>");
     HAS(v, "@astbot");
+    HAS(v, "Check for updates");
+    HAS(v, "Restore 0.8.0");
+    HAS(v, "Stop Asterism");
+    LACKS(v, "Update and restart");
+    action("update", "check", "{}");
+    HAS(region("updates"), "Checking GitHub");
+    answer("POST", "/api/updates/check", 200,
+           "{\"updates\":{\"launcher\":true,\"managed\":true,\"latest\":\"1.0.0\",\"available\":true}}");
+    HAS(region("updates"), "releases/tag/v1.0.0");
+    HAS(region("updates"), "Update and restart");
+    HAS(v, "custom · 120.0 GB");
+    LACKS(v, "standard ·");
+    action("engine", "ollama", "{}");
+    HAS(region("card"), "lamp red\">Not loaded");
+    HAS(region("card"), ">ollama</b>");
+    HAS(region("card"), ">standard</b>");
+    v = region("view");
+    HAS(v, "standard · 2.4 GB disk · 4.3 GB RAM");
+    LACKS(v, "custom ·");
+    HAS(v, "model-download");
+    HAS(v, "~23.4 tok/s");
+    HAS(v, "Benchmark hardware");
+    S.ticks = 4;
+    app_timer(T_TICK);
+    answer("GET", "/api/downloads", 200,
+           "[{\"model\":\"Test\",\"name\":\"model.gguf\",\"received\":1250000000,\"total\":2000000000,\"percent\":62.5},"
+           "{\"engine\":\"vllm\",\"name\":\"torch\",\"percent\":29},{\"engine\":\"vllm\",\"name\":\"a<b\"}]");
+    HAS(region("downloads"), "62.5%");
+    HAS(region("downloads"), "1.25 / 2.00 GB");
+    HAS(region("downloads"), "29.0%");
+    HAS(region("downloads"), "a&lt;b");
+    HAS(region("downloads"), "Downloading…");
+    action("view", "explore", "{}");
+    HAS(region("side"), "62.5%");
+    app_timer(T_TICK);
+    answer("GET", "/api/downloads", 200, "[]");
+    CHECK(!*region("side-downloads"));
+    action("view", "settings", "{}");
+    action("benchmark", "", "{}");
+    CHECK(find_fetch("POST", "/api/benchmark") >= 0);
+    action("model-save", "", "{\"inference_engine\":\"ollama\",\"model_id\":\"standard\"}");
+    int post = find_fetch("POST", "/api/settings");
+    CHECK(post >= 0 && strstr(g_fetch[post].body, "standard"));
     action("view", "asters", "{}");
     answer("GET", "/api/asters", 200,
            "[{\"id\":\"a1\",\"name\":\"Disk <watch>\",\"project\":\"chat\",\"schedule\":\"every 2h\",\"check\":\"df -h\","
@@ -431,17 +597,51 @@ static void test_views(void) {
     answer("POST", "/api/projects", 200, "{\"id\":\"p7\",\"name\":\"New\",\"folder\":\"/h/x\",\"mode\":\"full\"}");
     CHECK(S.modal == M_NONE && !strcmp(S.draft_project, "p7") && S.view == V_CHAT);
     action("view", "monitor", "{}");
-    HAS(region("view"), "No engine in this server");
+    HAS(region("view"), "No active model");
     CHECK(!*region("foot") && !*region("plan"));
+}
+
+static void test_api_view(void) {
+    const char *state = "{\"host\":\"127.0.0.1\",\"port\":9500,\"web_port\":8080,\"logging\":true,\"enabled\":true,"
+                        "\"readiness\":{\"model\":\"a<b\",\"engine\":\"vllm\",\"engine_state\":\"ready\",\"model_state\":\"ready\"},"
+                        "\"log\":[{\"status\":200,\"method\":\"GET\",\"path\":\"/v1/models\"},"
+                        "{\"status\":401,\"method\":\"POST\",\"path\":\"/v1/completions\"}]}";
+    action("view", "api", "{}");
+    CHECK(S.view == V_API);
+    answer("GET", "/api/openai", 200, state);
+    HAS(region("view"), "127.0.0.1:9500/v1");
+    HAS(region("view"), "a&lt;b");
+    HAS(region("view"), "GET /v1/models");
+    action("api", "filter", "{}");
+    HAS(region("api-status"), "class=\"api-error\">401");
+    LACKS(region("api-status"), "<td><code>GET /v1/models");
+    int n = g_nfetch;
+    action("api", "save", "{\"port\":\"65536\"}");
+    CHECK(n == g_nfetch);
+    app_timer(T_TICK);
+    int old = find_fetch("GET", "/api/openai");
+    action("api", "save", "{\"port\":\"9200\",\"enabled\":true,\"logging\":false}");
+    int post = find_fetch("POST", "/api/openai");
+    CHECK(post >= 0 && strstr(g_fetch[post].body, "\"port\":9200") && strstr(g_fetch[post].body, "\"logging\":false"));
+    answer("POST", "/api/openai", 200, "{\"host\":\"127.0.0.1\",\"port\":9200,\"enabled\":true,\"logging\":false}");
+    net_done(g_fetch[old].req, 200, state);
+    render_flush();
+    HAS(region("api-status"), "127.0.0.1:9200/v1");
+    HAS(region("api-status"), "Logging is off");
 }
 
 static void test_monitor(void) {
     char err[64];
-    const char *st = "{\"engine\":true,\"seq\":1,\"projects\":[]}";
+    const char *st = "{\"engine\":true,\"seq\":1,\"projects\":[],\"readiness\":{\"engine\":\"asterism-inferenz\","
+                     "\"model\":\"Qwen3.8-Flash-Next\",\"engine_state\":\"ready\",\"model_state\":\"ready\"}}";
     json_free(S.st);
     S.st = json_parse(st, strlen(st), err, sizeof(err));
     const char *diag =
         "{\"state\":\"decoding\",\"model\":\"Qwen3.8-Flash-Next\",\"recipe\":\"experts=8 <x>\",\"isa\":\"avx2\","
+        "\"host_gpus\":[{\"id\":\"nvidia-0\",\"name\":\"Test <GPU>\",\"utilization_fraction\":0.72,"
+        "\"vram_used_bytes\":3221225472,\"vram_total_bytes\":8589934592,\"temperature_celsius\":57.5,"
+        "\"power_watts\":93.2,\"power_limit_watts\":180,\"energy_joules\":5400},"
+        "{\"id\":\"nvidia-1\",\"name\":\"Other\",\"utilization_fraction\":0}],"
         "\"threads\":12,\"checkpoint\":40,\"cache\":{\"slots\":100,\"resident\":90,\"hit_rate\":0.5,"
         "\"hit_rate_recent\":0.8,\"bytes_read\":5000000},\"memory\":{\"rss_gb\":41.5},\"head\":{\"two_stage\":true},"
         "\"diag\":{\"decode_tps_8\":9.87,\"decode_tps_64\":9.5,\"peak_ram_gbs\":80,\"phases\":{\"decode\":{\"tokens\":64,"
@@ -456,15 +656,97 @@ static void test_monitor(void) {
     const char *v = region("view");
     HAS(v, "9.87 tok/s");
     HAS(v, "80.0%");
+    HAS(v, "Host GPU · Test &lt;GPU&gt; · nvidia-0");
+    HAS(v, "72.0%");
+    HAS(v, "37.5%");
+    HAS(v, "3.0 GB of 8.0 GB");
+    HAS(v, "57.5 °C");
+    HAS(v, "93.2 W");
+    HAS(v, "180.0 W limit");
+    HAS(v, "1.50 Wh");
+    HAS(v, "Other · nvidia-1");
+    HAS(v, ">0.0%</div>");
+    CHECK(S.gpus[0].load[S.nh - 1] > .71 && S.gpus[1].load[S.nh - 1] == 0);
+    CHECK(S.gpus[1].temp[S.nh - 1] < 0);
     HAS(v, "experts=8 &lt;x&gt; · two-stage head");
     HAS(v, "<svg class=\"spark\"");
     HAS(v, "<td>experts</td><td>60.0%</td>");
     HAS(v, "class=\"heat\"");
     HAS(v, "data-a=\"trace\"");
     HAS(region("card"), "Qwen3.8-Flash-Next");
+    HAS(region("card"), "lamp green\">Ready");
     HAS(region("card"), "decoding · 9.87 tok/s");
     HAS(region("card"), "<div class=\"ver\">⁂ asterism ");
     HAS(region("head"), "9.87 tok/s");
+    app_timer(T_READINESS);
+    answer("GET", "/api/readiness", 200,
+           "{\"engine\":\"asterism-inferenz\",\"model\":\"weights\",\"activating\":true,"
+           "\"engine_state\":\"loading\",\"model_state\":\"loading\",\"weights_percent\":42}");
+    HAS(region("card"), "lamp yellow\">Weights 42%");
+    HAS(region("card"), "lamp yellow\">Loading");
+    LACKS(region("card"), "tok/s");
+    app_timer(T_READINESS);
+    answer("GET", "/api/readiness", 200,
+           "{\"engine\":\"ollama\",\"model\":\"qwen\",\"engine_state\":\"ready\",\"model_state\":\"unloaded\"}");
+    HAS(region("card"), "lamp green\">Ready");
+    HAS(region("card"), "lamp red\">Not loaded");
+    app_timer(T_READINESS);
+    answer("GET", "/api/readiness", 503, "{}");
+    LACKS(region("card"), "lamp green");
+    HAS(region("card"), "lamp red\">Offline");
+
+    load_state();
+    answer("GET", "/api/state", 200, "{\"engine\":false,\"diagnostics\":true,\"inference_engine\":\"vllm\","
+           "\"model_id\":\"qwen\",\"device\":\"CPU\"}");
+    HAS(region("view"), "Loading");
+    LACKS(region("view"), "9.87 tok/s");
+    answer("GET", "/v1/diag", 200, "{\"engine\":\"vllm\",\"model\":\"qwen\",\"running\":1,\"waiting\":3,"
+           "\"host_gpus\":[{\"id\":\"card-1\",\"name\":\"Intel\",\"clock_mhz\":850,\"awake_fraction\":0.31}],"
+           "\"decode_tps\":9.43,\"telemetry_available\":1,\"kv_fraction\":0.125,\"generation_tokens_total\":166}");
+    HAS(region("view"), "vLLM · qwen · CPU");
+    HAS(region("view"), "9.43 tok/s");
+    HAS(region("view"), "12.5%");
+    HAS(region("view"), "Queued requests");
+    HAS(region("view"), "GPU awake");
+    HAS(region("view"), "31.0%");
+    HAS(region("view"), "850 MHz");
+    LACKS(region("view"), "GPU utilization");
+    LACKS(region("view"), "GPU temperature");
+    LACKS(region("view"), "GPU power");
+    LACKS(region("view"), "VRAM in use");
+    LACKS(region("view"), "data-a=\"trace\"");
+    LACKS(region("view"), "Expert cache");
+    app_timer(T_TICK);
+    g_now += 1000;
+    answer("GET", "/v1/diag", 200, "{\"engine\":\"vllm\",\"model\":\"qwen\",\"running\":0,\"active_calls\":1,"
+           "\"call_seconds\":3.25,\"call_chunks\":0,\"telemetry_available\":1,\"generation_tokens_total\":166}");
+    LACKS(region("view"), "Host GPU");
+    HAS(region("view"), "Awaiting first token");
+    HAS(region("view"), "Current call");
+    app_timer(T_TICK);
+    g_now += 1000;
+    answer("GET", "/v1/diag", 200, "{\"engine\":\"vllm\",\"model\":\"qwen\",\"running\":1,\"active_calls\":1,"
+           "\"call_seconds\":4.25,\"call_chunks\":11,\"call_prompt\":1024,\"call_output\":12,\"call_tps\":11.84,"
+           "\"telemetry_available\":1,\"generation_tokens_total\":178}");
+    HAS(region("view"), "12.0 <small>tok/s");
+    HAS(region("view"), "11.84 tok/s");
+    HAS(region("view"), "1,024");
+    app_timer(T_TICK);
+    int old = find_fetch("GET", "/v1/diag");
+    load_state();
+    answer("GET", "/api/state", 200, "{\"engine\":false,\"diagnostics\":true,\"inference_engine\":\"ollama\","
+           "\"model_id\":\"other\"}");
+    net_done(g_fetch[old].req, 200, diag);
+    CHECK(!S.diag && !S.nh);
+    answer("GET", "/v1/diag", 503, "{}");
+    HAS(region("view"), "Retrying");
+    app_timer(T_TICK);
+    answer("GET", "/v1/diag", 200, "{\"engine\":\"ollama\",\"model\":\"other\",\"model_loaded\":1,"
+           "\"telemetry_available\":1,\"model_bytes\":2147483648,\"vram_bytes\":1073741824,\"context_length\":4096}");
+    HAS(region("view"), "Ollama · other");
+    HAS(region("view"), "1.0 GB in VRAM");
+    HAS(region("view"), "4,096");
+    LACKS(region("view"), "KV cache");
 }
 
 // A page loaded in the middle of a turn: the reply is already saved (its text is in the messages) and its call
@@ -752,6 +1034,40 @@ int main(void) {
     test_draft();
     test_views();
     test_monitor();
+    test_api_view();
+    action("open", "s1", "{}");
+    answer("GET", "/api/sessions/s1", 200, SNAPSHOT);
+    int draws = composer_draws;
+    action("view", "monitor", "{}");
+    CHECK(composer_hidden);
+    event("{\"type\":\"reset\"}");
+    answer("GET", "/api/sessions/s1", 200, SNAPSHOT);
+    CHECK(S.view == V_MONITOR && composer_hidden);
+    action("view", "chat", "{}");
+    answer("GET", "/api/sessions/s1", 200, SNAPSHOT);
+    CHECK(S.view == V_CHAT && !composer_hidden && composer_draws == draws);
+    HAS(region("composer"), "id=\"input\"");
+    HAS(region("controls"), ">Send</button>");
+    // /api/state can arrive before /api/sessions. The draft must not hide first-run settings.
+    S.ready = false;
+    app_start();
+    answer("GET", "/api/state", 200, "{\"inference_engine\":\"setup\",\"catalog\":{\"vllm\":[{\"id\":\"qwen\"}]}}");
+    answer("GET", "/api/sessions", 200, "[]");
+    CHECK(S.view == V_SETTINGS);
+    HAS(region("view"), "Choose a model");
+    HAS(region("side"), "lamp red\">Not loaded");
+    HAS(region("side"), ">qwen</b>");
+    LACKS(region("side"), "newchat");
+    load_state();
+    answer("GET", "/api/state", 200,
+           "{\"inference_engine\":\"setup\",\"downloading\":true,\"catalog\":{\"ollama\":[{\"id\":\"other\"}],"
+           "\"vllm\":[{\"id\":\"qwen\"},{\"id\":\"selected\"}]},\"readiness\":{\"activating\":true,"
+           "\"engine\":\"vllm\",\"model\":\"selected\",\"engine_state\":\"loading\",\"model_state\":\"loading\"}}");
+    HAS(region("view"), "Preparing vllm · selected");
+    HAS(region("view"), "<option selected>vllm</option>");
+    HAS(region("view"), "value=\"selected\" selected");
+    HAS(region("side"), "lamp yellow\">Loading");
+    LACKS(region("view"), "Choose a model");
     printf("%d checks, %d failed\n", g_run, g_failed);
     return g_failed ? 1 : 0;
 }

@@ -15,14 +15,24 @@
 #include <strings.h>
 
 #include "agent/cli.h"
+#include "agent/model.h"
+#include "agent/os.h"
+#include "agent/store.h"
 #include "chat.h"
 #include "convert.h"
 #include "diag.h"
 #include "engine.h"
 #include "fetch.h"
+#include "release.h"
+#ifdef _WIN32
+#include <process.h>
+#endif
 #include "gguf.h"
 #include "quant.h"
 #include "server.h"
+#include "backend.h"
+#include "runtime.h"
+#include "hardware.h"
 #include "util.h"
 
 static uint64_t parse_size(const char *s) {
@@ -35,20 +45,23 @@ static uint64_t parse_size(const char *s) {
 
 static void usage(void) {
     fprintf(stderr,
-            "⁂ asterism %s - Qwen3.8-Flash-Next with SSD expert streaming and automatic CPU/CUDA inference\n\n"
+            "⁂ asterism %s - local inference and assistant\n\n"
             "usage: asterism <command> [options]\n\n"
             "commands:\n"
+            "  launch   start the desktop launcher and open the web UI\n"
             "  serve    web UI, assistant (projects, tools, Telegram, asters), OpenAI-compatible API, diagnostics\n"
             "  chat     the assistant in the terminal (asterism chat --help)\n"
             "  run      plain chat with the engine in the terminal, no tools\n"
             "  bench    speed benchmark with per-stage breakdown\n"
-            "  download the converted model from Hugging Face (serve, run and bench do it when it is missing)\n"
+            "  models   list supported engines and models as JSON (optional --engine NAME)\n"
+            "  download download the selected files from Hugging Face\n"
+            "  backend  download and start vLLM or import into a running Ollama\n"
             "  convert  official safetensors checkpoint -> ⁂ asterism GGUF\n"
             "  dump     teacher-forced logits for validation\n"
             "  info     show GGUF metadata and tensors\n\n"
             "common options:\n"
-            "  -m, --model FILE        converted model (default: models/qwen3.8-flash-next-q4q8.asterism.gguf\n"
-            "                          beside the program)\n"
+            "      --engine NAME       asterism-inferenz, vllm or ollama\n"
+            "  -m, --model ID          catalog ID, or a local custom Asterism GGUF path for the internal engine\n"
             "  -t, --threads N         compute threads (default: P+E cores)\n"
             "  -c, --ctx N             context length (default 32768)\n"
             "      --cache SIZE        expert cache budget, e.g. 40G (default: free RAM minus the reserve)\n"
@@ -70,6 +83,7 @@ static void usage(void) {
             "      --no-read-ahead     do not read the reply back into the prompt state while idle\n"
             "      --route-trace FILE  record routing decisions for offline cache simulation\n"
             "serve options:\n"
+            "      --setup             open settings without loading a model\n"
             "      --data DIR          where the assistant keeps projects and sessions (default ~/.local/share/asterism)\n"
             "      --model-url URL     use a model served elsewhere (OpenAI-compatible, http://.../v1) instead of\n"
             "                          loading the engine\n"
@@ -86,11 +100,17 @@ static const struct option common_opts[] = {
     {"cache-decay", required_argument, 0, 1015}, {"sqpoll", required_argument, 0, 1018}, {"spec-k", required_argument, 0, 1021}, {"exact-head", no_argument, 0, 1022}, {"lookahead", required_argument, 0, 1023}, {"ram-reserve", required_argument, 0, 1024},
     {"prefix-cache", required_argument, 0, 1025}, {"data", required_argument, 0, 1031}, {"model-url", required_argument, 0, 1032},
     {"no-read-ahead", no_argument, 0, 1030}, {"state-dir", required_argument, 0, 1028}, {"state-space", required_argument, 0, 1029},
+    {"engine", required_argument, 0, 1033}, {"setup", no_argument, 0, 1034},
     {0, 0, 0, 0}};
 
 typedef struct {
     asterism_opts eo;
     const char *host, *prompt, *api_key, *effort, *data_dir, *model_url;
+    const char *engine, *model;
+    const jval *entry;
+    char dir[4096], path[4200];
+    bool setup;
+    settings saved;
     int port, ntok;
     float temp;
 } cli;
@@ -105,7 +125,7 @@ static void parse_common(int argc, char **argv, cli *c) {
     optind = 1;
     while ((ch = getopt_long(argc, argv, "m:t:c:p:n:v", common_opts, NULL)) != -1) {
         switch (ch) {
-        case 'm': c->eo.model_path = optarg; break;
+        case 'm': c->model = c->eo.model_path = optarg; break;
         case 't': c->eo.threads = atoi(optarg); break;
         case 'c': c->eo.ctx = atoi(optarg); break;
         case 'p': c->prompt = optarg; break;
@@ -138,10 +158,28 @@ static void parse_common(int argc, char **argv, cli *c) {
         case 1028: c->eo.state_dir = optarg; break;  // directory, "auto" or "off"
         case 1029: c->eo.state_space_gb = atof(optarg); break;
         case 1031: c->data_dir = optarg; break;
-        case 1032: c->model_url = optarg; break;
+        case 1032: {
+            size_t n = strlen(optarg);
+            while (n > 7 && optarg[n-1] == '/') optarg[--n] = 0;
+            if (n <= 7) asterism_die("missing model URL host");
+            c->model_url = optarg;
+            break;
+        }
+        case 1033: c->engine = optarg; break;
+        case 1034: c->setup = true; break;
         default: usage(); exit(1);
         }
     }
+    if (optind < argc) asterism_die("unexpected argument: %s", argv[optind]);
+    if (c->setup && (strcmp(argv[0], "serve") || c->model_url || c->engine || c->model))
+        asterism_die("--setup is for serve without a model selection");
+    if (c->engine && (!strcmp(argv[0], "info") || !strcmp(argv[0], "dump")))
+        asterism_die("%s reads a local GGUF path", argv[0]);
+    if (c->engine && !json_get(catalog(), c->engine)) asterism_die("unknown engine: %s", c->engine);
+    if (c->model_url && (strncmp(c->model_url, "http://", 7) || strlen(c->model_url) >= 1024 ||
+                        strpbrk(c->model_url, " \r\n\t"))) asterism_die("expected an http:// model URL");
+    if (c->model_url && strcmp(argv[0], "serve") && strcmp(argv[0], "run"))
+        asterism_die("--model-url is for serve and run");
 }
 
 typedef struct { tokenizer *tok; tok_stream ts; chat_parser cp; bool in_think; } run_ctx;
@@ -160,37 +198,150 @@ static bool run_cb(void *ud, int token) {
     return true;
 }
 
-// The published model, when the path names it and it is not there (always: also what is missing beside it):
-// download it. false: it is not there, and why was printed.
-static bool model_ready(const char *path, bool always) {
-    const char *slash = strrchr(path, '/'), *back = strrchr(path, '\\');
-    if (back > slash) slash = back;
-    if (strcmp(slash ? slash + 1 : path, FETCH_MODEL_NAME)) return true;
-    FILE *f = always ? NULL : fopen(path, "rb");
-    if (f) { fclose(f); return true; }
-    char dir[4096], err[512];
-    snprintf(dir, sizeof(dir), "%.*s", slash ? (int)(slash - path) : 1, slash ? path : ".");
-    if (asterism_fetch_model(dir, err, sizeof(err))) return true;
-    fprintf(stderr, "asterism: %s\n", err);
-    return false;
+// A command line selection overrides the saved pair. An unqualified URL
+// retains the generic OpenAI client used by earlier releases.
+static void select_model(cli *c, const char *cmd) {
+    if (c->setup) { c->engine = "setup"; c->model = c->model_url = ""; return; }
+    if (!c->engine && c->model_url) {
+        c->engine = "external";
+        if (!c->model) c->model = "asterism";
+        if (!*c->model || strlen(c->model) >= 256) asterism_die("invalid external model name");
+        return;
+    }
+    bool use_saved = !c->engine && !c->model && strcmp(cmd, "bench");
+    if (use_saved) {
+        settings_read(c->data_dir, &c->saved);
+        if (*c->saved.inference_engine) {
+            c->engine = c->saved.inference_engine;
+            c->model = c->saved.model_id;
+        }
+    }
+    if (!c->engine) c->engine = INTERNAL_ENGINE;
+    bool local = !strcmp(c->engine, INTERNAL_ENGINE);
+    if (local && c->model_url) asterism_die("asterism-inferenz requires local custom weights");
+    if (!local && !strcmp(cmd, "bench")) asterism_die("bench requires asterism-inferenz");
+    if (local && !strcmp(cmd, "backend")) asterism_die("use serve for asterism-inferenz");
+    c->entry = catalog_find(c->engine, c->model);
+    if (!c->entry) {
+        // Preserve the converter and local experiments. engine_open checks the actual GGUF metadata.
+        if (local && c->model && !use_saved && strcmp(cmd, "download") && os_exists(c->model)) {
+            c->model = catalog_find(INTERNAL_ENGINE, NULL)->key;
+            return;
+        }
+        asterism_die("unsupported model '%s' for %s (see asterism models)", c->model ? c->model : "", c->engine);
+    }
+    c->model = c->entry->key;
+    if (!catalog_dir(c->dir, sizeof(c->dir), c->engine, c->entry)) asterism_die("model folder path too long");
+    if (local) {
+        snprintf(c->path, sizeof(c->path), "%s/%s", c->dir, json_get(c->entry, "files")->child->key);
+        c->eo.model_path = c->path;
+        if (use_saved && !*c->saved.inference_engine && !strcmp(cmd, "serve") && !os_exists(c->path)) {
+            c->setup = true;
+            c->engine = "setup";
+            c->model = c->model_url = "";
+        }
+    } else if (!c->model_url) {
+        c->model_url = !strcmp(c->engine, "vllm") ? "http://127.0.0.1:8000/v1" : "http://127.0.0.1:11434/v1";
+    }
+}
+
+static void download(const cli *c) {
+    char err[512];
+    if (c->entry && !asterism_fetch_model(c->entry, c->dir, err, sizeof(err))) asterism_die("%s", err);
 }
 
 static int cmd_download(int argc, char **argv) {
-    cli c;
-    memset(&c, 0, sizeof(c));
+    cli c = {0};
     parse_common(argc, argv, &c);
-    return model_ready(c.eo.model_path, true) ? 0 : 1;
+    hardware_options(c.eo.cache_bytes, c.eo.ram_reserve_gb);
+    if (!strcmp(argv[0], "models")) {
+        jw w;
+        jw_init(&w);
+        catalog_list(&w, c.engine);
+        puts(w.buf);
+        jw_free(&w);
+        return 0;
+    }
+    select_model(&c, argv[0]);
+    footprint cost;
+    if (!hardware_fit(hardware_get(), c.engine, c.entry, &cost)) asterism_die("incompatible hardware or disk space");
+    download(&c);
+    printf("%s / %s: %s\n", c.engine, c.model, c.dir);
+    if (!strcmp(argv[0], "download")) return 0;
+    if (!strcmp(c.engine, "ollama")) {
+        char file[4200];
+        if (!backend_modelfile(c.entry, c.dir, file, sizeof(file), c.data_dir)) asterism_die("cannot write Modelfile");
+        char *args[] = {"ollama", "create", (char *)c.model, "-f", file, NULL};
+        int rc = run_program(args);
+        if (rc) fprintf(stderr, "asterism: import failed; install Ollama and start ollama serve first\n");
+        return rc;
+    }
+    return backend_helper("start", c.engine, c.model, "8000", cost.vram > 0, c.data_dir);
+}
+
+static void remote_text(void *ud, const char *r, size_t nr, const char *text, size_t n) {
+    if (nr) fwrite(r, 1, nr, stdout);
+    if (n) fwrite(text, 1, n, stdout);
+    fflush(stdout);
+}
+
+static int remote_turn(const cli *c, jval *msgs) {
+    jw w;
+    jw_init(&w);
+    jw_obj(&w);
+    jw_kstr(&w, "model", c->model);
+    jw_kbool(&w, "stream", true);
+    jw_knum(&w, "temperature", c->temp);
+    jw_key(&w, "messages");
+    jw_val(&w, msgs);
+    jw_obj_end(&w);
+    model_reply rep;
+    model_cb cb = {.on_text = remote_text};
+    int rc = model_chat(c->model_url, c->api_key, w.buf, &cb, &rep);
+    jw_free(&w);
+    puts("");
+    if (rc) fprintf(stderr, "asterism: %s\n", rep.err);
+    else {
+        jw_init(&w);
+        jw_obj(&w);
+        jw_kstr(&w, "role", "assistant");
+        jw_kstr(&w, "content", rep.content);
+        jw_obj_end(&w);
+        char err[64];
+        jval **tail = &msgs->child;
+        while (*tail) tail = &(*tail)->next;
+        *tail = json_parse(w.buf, w.len, err, sizeof(err));
+        msgs->len++;
+        jw_free(&w);
+    }
+    model_reply_free(&rep);
+    return rc;
+}
+
+static asterism_engine *open_local(cli *c) {
+    char err[512];
+    if (c->entry && !os_exists(c->eo.model_path)) download(c);
+    asterism_engine *e = engine_open(&c->eo, err, sizeof(err));
+    if (!e) asterism_die("%s", err);
+    return e;
 }
 
 static int cmd_run(int argc, char **argv, bool bench) {
-    cli c;
-    memset(&c, 0, sizeof(c));
+    cli c = {0};
     parse_common(argc, argv, &c);
-    char err[512];
-    if (!model_ready(c.eo.model_path, false)) return 1;
-    asterism_engine *e = engine_open(&c.eo, err, sizeof(err));
-    if (!e) { fprintf(stderr, "asterism: %s\n", err); return 1; }
-    tokenizer *tok = engine_tokenizer(e);
+    bool remote = c.model_url != NULL;
+    select_model(&c, argv[0]);
+    hardware_options(c.eo.cache_bytes, c.eo.ram_reserve_gb);
+    if (!remote && c.model_url) {
+        runtime_configure(argc, argv, c.engine, c.model, NULL, NULL);
+        c.model_url = runtime_cli();
+        c.api_key = NULL;
+    } else if (!remote && c.entry) {
+        footprint cost;
+        if (!hardware_fit(hardware_get(), c.engine, c.entry, &cost)) asterism_die("incompatible hardware or disk space");
+    }
+    asterism_engine *e = c.model_url ? NULL : open_local(&c);
+    tokenizer *tok = e ? engine_tokenizer(e) : NULL;
     char err2[64];
     jval *msgs = json_parse("[]", 2, err2, sizeof(err2));
     char line[65536];
@@ -222,6 +373,11 @@ static int cmd_run(int argc, char **argv, bool bench) {
         while (*tail) tail = &(*tail)->next;
         *tail = m;
         msgs->len++;
+        if (!e) {
+            if (remote_turn(&c, msgs)) { json_free(msgs); return 1; }
+            turn++;
+            continue;
+        }
         char *prompt = chat_render(msgs, NULL, c.effort, true);
         size_t pl = strlen(prompt);
         int32_t *ids = asterism_malloc(sizeof(int32_t) * (pl + 16));
@@ -276,7 +432,7 @@ static int cmd_run(int argc, char **argv, bool bench) {
         jw_free(&w);
     }
     json_free(msgs);
-    engine_close(e);
+    if (e) engine_close(e);
     return 0;
 }
 
@@ -284,17 +440,36 @@ static int cmd_serve(int argc, char **argv) {
     cli c;
     memset(&c, 0, sizeof(c));
     parse_common(argc, argv, &c);
-    char err[512], self[300];
-    asterism_engine *e = NULL;
-    if (!c.model_url) {   // the agent talks to this server's own engine
-        if (!model_ready(c.eo.model_path, false)) return 1;
-        e = engine_open(&c.eo, err, sizeof(err));
-        if (!e) { fprintf(stderr, "asterism: %s\n", err); return 1; }
-        snprintf(self, sizeof(self), "http://%s:%d/v1", strcmp(c.host, "0.0.0.0") ? c.host : "127.0.0.1", c.port);
-    }
-    agent_opts ao = {.data_dir = c.data_dir, .model_url = c.model_url ? c.model_url : self, .api_key = c.api_key, .engine = e != NULL};
-    int rc = server_run(e, c.host, c.port, c.api_key, c.effort, &ao);
-    if (e) engine_close(e);
+    bool remote = c.model_url != NULL;
+    select_model(&c, "serve");
+    hardware_options(c.eo.cache_bytes, c.eo.ram_reserve_gb);
+    runtime_configure(argc, argv, remote || c.setup ? NULL : c.engine, c.model, c.entry ? NULL : c.eo.model_path, c.api_key);
+    agent_opts ao = {.data_dir = c.data_dir, .model_url = remote ? c.model_url : "", .api_key = remote ? c.api_key : NULL,
+                     .inference_engine = remote ? c.engine : "setup", .model_id = remote ? c.model : ""};
+    return server_run(NULL, c.host, c.port, c.api_key, c.effort, &ao);
+}
+
+static const char *meter;
+static void report_weights(uint64_t loaded, uint64_t total) {
+    char buf[32];
+    int n = snprintf(buf, sizeof(buf), "%d", total ? (int)(100 * loaded / total) : 0);
+    os_write_file(meter, buf, n);
+}
+
+static int cmd_worker(int argc, char **argv) {
+    cli c = {0};
+    parse_common(argc - 5, argv + 5, &c);
+    meter = argv[4];
+    c.eo.weight_progress = report_weights;
+    c.eo.cache_bytes = parse_size(argv[3]);
+    c.engine = INTERNAL_ENGINE;
+    c.model = c.eo.model_path = argv[2];
+    c.model_url = NULL;
+    c.setup = false;
+    select_model(&c, "worker");
+    asterism_engine *e = open_local(&c);
+    int rc = server_run(e, "127.0.0.1", atoi(argv[1]), c.api_key, c.effort, NULL);
+    engine_close(e);
     return rc;
 }
 
@@ -436,11 +611,24 @@ int main(int argc, char **argv) {
     const char *cmd = argv[1];
     argc--;
     argv++;
+    if (!strcmp(cmd, "__worker") && argc >= 6) return cmd_worker(argc, argv);
+    if (!strcmp(cmd, "__backend") && (argc == 6 || argc == 7))
+        return backend_helper(argv[1], argv[2], argv[3], argv[4], !strcmp(argv[5], "cuda"), argv[6]);
+    if (!strcmp(cmd, "--version")) { puts(ASTERISM_VERSION); return 0; }
+    if (!strcmp(cmd, "launch")) {
+        char path[4200];
+        snprintf(path, sizeof(path), "%s/asterism-launch" EXE_SUFFIX, asterism_model_root());
+#ifdef _WIN32
+        return _spawnl(_P_DETACH, path, "asterism-launch", NULL) == -1;
+#else
+        return run_program((char *[]){path, NULL});
+#endif
+    }
     if (!strcmp(cmd, "serve")) return cmd_serve(argc, argv);
     if (!strcmp(cmd, "chat")) return cli_main(argc, argv);
     if (!strcmp(cmd, "run")) return cmd_run(argc, argv, false);
     if (!strcmp(cmd, "bench")) return cmd_run(argc, argv, true);
-    if (!strcmp(cmd, "download")) return cmd_download(argc, argv);
+    if (!strcmp(cmd, "download") || !strcmp(cmd, "models") || !strcmp(cmd, "backend")) return cmd_download(argc, argv);
     if (!strcmp(cmd, "convert")) return cmd_convert(argc, argv);
     if (!strcmp(cmd, "info")) return cmd_info(argc, argv);
     if (!strcmp(cmd, "dump")) return cmd_dump(argc, argv);

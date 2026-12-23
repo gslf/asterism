@@ -66,15 +66,26 @@ class Server:
         data = os.path.join(os.path.dirname(hot), "data")  # the assistant's projects and sessions, not the user's
         self.p = subprocess.Popen([str(ROOT / "asterism"), "serve", "--port", str(port), "--hotlist", hot, "--effort", "none",
                                    "--data", data, *extra], cwd=ROOT, stderr=self.log, stdout=self.log)
-        for _ in range(600):
-            try:
-                call(port, "/health", timeout=2)
-                return
-            except Exception:
+        # /health only indicates that the public HTTP listener is up.
+        # The managed worker can take much longer to load the model.
+        try:
+            for _ in range(600):
                 if self.p.poll() is not None:
-                    raise SystemExit("asterism serve stopped at start; see " + self.log.name)
-                time.sleep(1)
-        raise SystemExit("asterism serve did not start")
+                    raise RuntimeError("asterism serve stopped at start")
+                try:
+                    state = call(port, "/api/state", timeout=5)
+                except OSError:
+                    time.sleep(.5)
+                    continue
+                if state["engine"] and state["readiness"]["model_state"] == "ready":
+                    return
+                if not state["downloading"]:
+                    raise RuntimeError(state["download_status"] or "No internal model loaded")
+                time.sleep(.5)
+            raise TimeoutError("asterism did not finish loading the model")
+        except BaseException:
+            self.stop()
+            raise
 
     def ask(self, name, msgs, ntok):
         r = call(self.port, "/v1/chat/completions", {"messages": msgs, "max_tokens": ntok, "temperature": 0, "seed": 1})
@@ -90,15 +101,26 @@ class Server:
             self.p.wait(timeout=180)
         except subprocess.TimeoutExpired:
             self.p.kill()
+            self.p.wait()
+        self.log.close()
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8098)
     ap.add_argument("--tokens", type=int, default=24)
+    ap.add_argument("--model", type=Path, help="Local custom GGUF for the internal worker")
+    ap.add_argument("--cache-gib", type=int, help="Explicit expert cache budget when sharing the machine")
     a = ap.parse_args()
-    if subprocess.run(["pgrep", "-x", "asterism"], capture_output=True).returncode == 0:
-        raise SystemExit("another asterism is running: only one fits in memory")
+    opts = []
+    if a.model:
+        opts += ["-m", str(a.model.resolve(strict=True))]
+    if a.cache_gib is not None:
+        if a.cache_gib < 1:
+            ap.error("--cache-gib must be positive")
+        opts += ["--cache", f"{a.cache_gib}G"]
+    elif subprocess.run(["pgrep", "-x", "asterism"], capture_output=True).returncode == 0:
+        raise SystemExit("another asterism is running: choose an explicit --cache-gib budget")
     tmp = tempfile.mkdtemp(prefix="asterism-state-")
     hot = os.path.join(tmp, "scores")
     src = Path.home() / ".cache/asterism/qwen3.8-flash-next-q4q8.asterism.gguf.123643334656.scores"
@@ -108,7 +130,7 @@ def main():
     got, ref = {}, {}
     try:
         print("server 1 (states on disk)")
-        s = Server(a.port, hot, ["--state-dir", states])
+        s = Server(a.port, hot, opts + ["--state-dir", states])
         try:
             got["A1"] = s.ask("A turn 1", conversation("alpha", 1), a.tokens)
             got["B1"] = s.ask("B turn 1", conversation("beta", 1), a.tokens)
@@ -117,7 +139,7 @@ def main():
         finally:
             s.stop()
         print("server 2 (after a restart)")
-        s = Server(a.port, hot, ["--state-dir", states])
+        s = Server(a.port, hot, opts + ["--state-dir", states])
         try:
             got["A3"] = s.ask("A turn 3 (restarted)", conversation("alpha", 3), a.tokens)
             got["B2"] = s.ask("B turn 2", conversation("beta", 2), a.tokens)
@@ -127,7 +149,7 @@ def main():
         finally:
             s.stop()
         print("server 3 (reference, no states on disk)")
-        s = Server(a.port, hot, ["--state-dir", "off", "--no-read-ahead"])
+        s = Server(a.port, hot, opts + ["--state-dir", "off", "--no-read-ahead"])
         try:
             for key, seed, turns in (("A1", "alpha", 1), ("B1", "beta", 1), ("A2", "alpha", 2), ("A3", "alpha", 3), ("B2", "beta", 2)):
                 ref[key] = s.ask(key + " reference", conversation(seed, turns), a.tokens)

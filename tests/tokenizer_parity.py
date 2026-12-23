@@ -1,8 +1,17 @@
 # Compare the C tokenizer with HF tokenizers on a varied corpus. Run with the test venv python.
-import subprocess, sys, random
+import json, subprocess, sys, random
 tj, exe = sys.argv[1], sys.argv[2]
 from tokenizers import Tokenizer
-hf = Tokenizer.from_file(tj)
+special = len(sys.argv) > 3
+if special:
+    hf = Tokenizer.from_file(tj)
+else:
+    # The C raw mode skips all added tokens, including ordinary added
+    # strings such as <think>. add_special_tokens=False alone still matches them.
+    with open(tj, encoding="utf-8") as f:
+        config = json.load(f)
+    config["added_tokens"] = []
+    hf = Tokenizer.from_str(json.dumps(config, ensure_ascii=False))
 cases = [
     "Hello, world!", "  leading spaces", "trailing spaces   ", "tabs\tand\nnewlines\r\n\r\nend",
     "Ciao, perché è così? Più città: Roma, Milano.", "naïve café résumé", "é composed? ñ",
@@ -18,7 +27,6 @@ alphabet = "abcXYZ019 \n\t.,;:'\"!?()[]{}<>/\\-_=+*&^%$#@~`|éàüßçñ漢字�
 for _ in range(400):
     cases.append("".join(rnd.choice(alphabet) for _ in range(rnd.randint(1, 60))))
 data = b"".join(c.encode() + b"\0" for c in cases)
-special = len(sys.argv) > 3
 out = subprocess.run([exe, tj] + (["special"] if special else []), input=data, capture_output=True, check=True)
 mine = out.stdout.decode().split("\n")
 print(out.stderr.decode().strip())
@@ -33,3 +41,4 @@ for i, c in enumerate(cases):
             print("  hf  ", ref[:30], [hf.id_to_token(x) for x in ref[:12]])
             print("  mine", got[:30], [hf.id_to_token(x) for x in got[:12]])
 print(f"{len(cases) - bad}/{len(cases)} match")
+sys.exit(bool(bad))

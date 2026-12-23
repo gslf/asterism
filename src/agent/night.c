@@ -125,7 +125,7 @@ static bool project_opening(const project *p) {
     jw w;
     jw_init(&w);
     jw_obj(&w);
-    jw_kstr(&w, "model", "asterism");
+    jw_kstr(&w, "model", run_model_id());
     jw_kbool(&w, "save", true);
     settings st;
     settings_get(&st);

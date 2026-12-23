@@ -1,6 +1,7 @@
 // Streamed chat completion: SSE chunks are parsed as they come and handed to the callbacks.
 #define _GNU_SOURCE
 #include "model.h"
+#include "activity.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -41,6 +42,7 @@ static bool on_event(void *ud, const char *data) {
     char err[64];
     jval *j = json_parse(data, strlen(data), err, sizeof(err));
     if (!j) return true;
+    activity_update(s->cb->activity, j);
     const jval *e = json_get(j, "error");
     if (e) snprintf(s->out->err, sizeof(s->out->err), "model error: %s", json_str(json_get(e, "message"), json_str(e, "?")));
     const jval *t = json_get(j, "timings");

@@ -322,7 +322,8 @@ static void test_tools(void) {
     CHECK(!ok);
     HAS(r, "not found");
     free(r);
-    call(&ok, "write_file", "{\"path\":\"b.txt\",\"content\":\"x x x\"}");
+    free(call(&ok, "write_file", "{\"path\":\"b.txt\",\"content\":\"x x x\"}"));
+    CHECK(ok);
     r = call(&ok, "edit_file", "{\"path\":\"b.txt\",\"old_text\":\"x\",\"new_text\":\"y\"}");
     CHECK(!ok);
     HAS(r, "3 times");

@@ -5,6 +5,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdatomic.h>
 
 // Receives the response body as it arrives (chunked encoding already removed); return false to stop reading.
 typedef bool (*hc_body_fn)(void *ud, const char *data, size_t n);
@@ -21,6 +22,8 @@ int hc_request(const char *method, const char *url, const char *extra_headers, c
 
 // The whole body as a malloc'ed string (NULL on failure; res says why).
 char *hc_fetch(const char *method, const char *url, const char *extra_headers, const char *body, hc_result *res);
+
+char *hc_probe(const char *url, const char *headers, const char *body, double seconds, const atomic_bool *stop, hc_result *res);
 
 // Server-sent events: feed body bytes, get the data of each event (multi-line data joined with '\n').
 typedef bool (*sse_fn)(void *ud, const char *data);

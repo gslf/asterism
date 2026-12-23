@@ -10,6 +10,97 @@
 
 `--api-key KEY` requires `Authorization: Bearer KEY` (or `x-api-key: KEY`) on the generation endpoints.
 
+## API dashboard
+
+Open **API** on the local machine to see the current base URL, model readiness, active requests, errors and recent requests. A blank port shares the web port. Enter a different port and press **Apply** to move `GET /v1/models`, `POST /v1/chat/completions` and `POST /v1/completions` to an API-only listener on `127.0.0.1`. Existing requests finish on their original connection. The web interface, diagnostics and other endpoints stay on the original port. Disabling the OpenAI API disables these three routes. It leaves the assistant and the separate Anthropic endpoint available.
+
+The in-memory log holds the latest 100 completed requests. It records method, route, port, time, duration, HTTP status, streaming mode and token counts when supplied by the engine. A client disconnect may be recorded as 499. Missing counts appear as a dash. Prompts, responses, query strings, headers and keys are excluded. Clearing the log or switching logging off discards the entries. Aggregate request and error counters reset at server restart.
+
+Local `GET /api/openai` returns the status and log. Send JSON to `POST /api/openai` to update the settings or clear the log.
+
+| Body | Action |
+| --- | --- |
+| `{"enabled":true,"logging":true,"port":9000}` | Move the three OpenAI routes to loopback port 9000. |
+| `{"enabled":true,"logging":false,"port":0}` | Share the web port and stop retaining request history. |
+| `{"clear":true}` | Clear history and keep current settings. |
+
+Settings are saved in `openai.json` in the agent data folder. If binding fails during a change, the current listener stays active. If the saved dedicated port is unavailable during startup, the dashboard reports the failure and the three routes remain offline until you apply a valid configuration.
+
+## Desktop updates
+
+Local `GET /api/state` responses include `updates` with `launcher`, `managed`, `latest` and `available`. Optional `previous` and `failed` identify the rollback version and the last failed startup. These actions accept only local requests with `Content-Type: application/json`.
+
+| POST path | JSON body | Result |
+| --- | --- | --- |
+| `/api/updates/check` | @tick${}` | Fetch the latest stable version and return `updates`. |
+| `/api/updates/apply` | @tick${"version":"X.Y.Z"}` | Stage exactly the newer version returned by the check, then restart. |
+| `/api/updates/rollback` | @tick${"version":"X.Y.Z"}` | Restart with the saved previous version. |
+| `/api/updates/stop` | @tick${}` | Shut down the desktop server. |
+
+Restart and stop return the old `pid` before shutdown. On restart, poll `GET /health` for `app` equal to `asterism` and a different `pid`, then verify `version`. A failed update, stale selection or busy server returns HTTP 409 before shutdown. Applying and restoring versions require the installed launcher.
+
+## Engine selection
+
+`GET /api/state` returns the active `inference_engine`, `model_id`, the hardware-filtered `catalog` grouped by engine and the saved pair under `settings`. From the server computer, send the following JSON to `POST /api/settings` to activate a pair immediately and save it on success or `POST /api/download` to fetch its files in the background.
+
+```json
+{"inference_engine":"ollama","model_id":"qwen2.5-3b-instruct"}
+```
+
+These local-only operations return HTTP 200 with `{"ok":true}` when accepted. Send the pair separately from other settings. Unknown pairs return 400, incompatible pairs or competing jobs return 409. During engine replacement, inference routes can return 503. Poll `GET /api/state` or listen for `changed` events with `what=settings`. The legacy `downloading` flag covers all management jobs. Check `download_status` for the stage or error, then check the active pair. A download leaves it unchanged.
+
+Each catalog entry includes `bytes` for the original files, `disk` for total model storage, `install` for additional setup space, and estimated `ram` and `vram`, all in bytes. Send `POST /api/benchmark` with `{}` from the server computer to update estimates. State then includes `benchmark.cpu` and `benchmark.gpu` in GFLOP/s plus `benchmark.ram`, `benchmark.vram` and `benchmark.disk` in GB/s. Each eligible model gets a `tok_s` estimate. Zero means unmeasured or unavailable. See [runtime setup and estimation assumptions](../README.md#choose-an-engine-and-model).
+
+With vLLM or Ollama, `GET /v1/models` lists the selected ID and Asterism forwards `POST /v1/chat/completions` and `POST /v1/completions` with that ID, including streaming requests. Available parameters depend on the upstream runtime. Monitor snapshots and Prometheus metrics are available for both. The remaining generation endpoints, per-layer traces and tokenization require the built-in engine.
+
+### Readiness
+
+`GET /api/readiness` returns the monitored `engine` and `model`, an `activating` flag and independent `engine_state` and `model_state` values. States include `unloaded`, `installing`, `loading`, `initializing`, `ready` and `failed`. During a switch the monitored pair may differ from the route still handling requests. `GET /api/state` includes the latest snapshot under `readiness`.
+
+The built-in worker reports `weights_percent` only while reading the resident weights. This excludes streamed experts and later initialization. After startup, readiness checks the inference endpoint directly. For Ollama it queries the loaded model list at `/api/ps`. For OpenAI-compatible servers it checks the requested ID in the upstream model list.
+
+### Download progress
+
+`GET /api/downloads` returns the same array as `downloads` in `GET /api/state`. Poll it while transferring to avoid reloading the full catalog. Each record contains `kind` (`model` or `runtime`), `engine`, `name` and, when available, `percent` from 0 to 100. A missing percentage indicates indeterminate progress. Model records also include `model`, `received` and `total` in bytes. Resumed downloads include previously written bytes. Percentages apply to each file or package. An empty array can also occur during verification, installation and startup. Use `download_status` for the overall operation.
+
+## Sampling and Explorer
+
+Send a separate `POST /api/settings` with any subset of the sampling defaults. Temperature accepts 0–2, Min P 0–1, Top P greater than 0 through 1, and Top K integers 0–1024. The web assistant uses these settings across models. Explicit request fields take precedence where supported.
+
+```json
+{"temperature":0.5,"min_p":0,"top_p":0.95,"top_k":20}
+```
+
+From the server computer, send `POST /api/explore` with the active pair and a prompt of 1–8192 UTF-8 bytes.
+
+```json
+{"engine":"vllm","model":"qwen2.5-1.5b-instruct","prompt":"The capital of Italy is","tokens":[],"preview":false,"temperature":1,"min_p":0.001,"offset":0}
+```
+
+Omit `reasoning` for raw completion on any engine. On the built-in engine, set it to `true` for a single user message with medium reasoning effort or `false` for the same chat template with reasoning disabled. Keep the same mode for every step, page and preview in a branch. Non-boolean values return HTTP 400. The current external engine integrations return HTTP 409 if the field is present.
+
+Optional `temperature` and `min_p` override the saved values for this request. Resend the same prefix and choices to change the distribution without advancing or saving settings. For positive temperature T, the inclusion test is `exp((score - best_score) / T) >= min_p`. At zero temperature only the greedy candidate remains.
+
+The built-in engine and managed vLLM return `total` matches, a zero-based `offset` rounded down to the containing page and `page_size` (64). The last page can be shorter. Send the returned `seed` on subsequent requests for the same position to keep the draw stable while paging. The sampled candidate has `pick: true`. If it falls outside the page, the response includes it separately in `draw`. The zero-based `draw_rank` identifies its position. The server caches the last sorted distribution, so adjusting controls and paging can reuse the scores. External vLLM servers need full log probability support with `--max-logprobs -1`.
+
+Each member of `candidates` includes `id`, `text`, `prob` (model probability), `logprob` (its natural logarithm), `pick` and `stop`. Explorer computes continuation perplexity from the `logprob` values of the chosen tokens, including choices from `draw` or `end_reasoning`. The `adjusted` probability accounts for temperature and Min P across all matches. The built-in engine and vLLM also supply `filtered` for the final sampling probability and `draw_count` for the number of choices after all filters. A page may sum to less than one. Ollama can return up to 20 top alternatives. If `partial` is true, treat `total` as a lower bound and expect `adjusted` to be absent.
+
+Stop on `done` or when accepting a stop token. Append a candidate ID to `tokens` and resend the same prefix to continue. Ollama uses text pieces instead of IDs. The client owns the branch and can truncate or replace choices up to 256 steps. Set `preview` to true to return a greedy continuation of up to six tokens in the `preview` string. Requests do not create chat turns.
+
+### Inspection fields
+
+Non-preview responses include the following fields when supported by the engine. Missing metrics indicate unavailable data.
+
+| Field | Meaning |
+|---|---|
+| `context`, `context_limit`, `cached_tokens` | Input length including previous choices, context capacity and prefix tokens reused when the distribution was computed |
+| `entropy_bits`, `sample_entropy_bits` | Shannon entropy in bits over the full model distribution and the final sampling distribution, respectively |
+| `top_gap`, `top5_mass` | Difference between the two highest model probabilities and sum of the five highest, both as fractions |
+| `phase`, `prompt_tokens` | Built-in mode (`raw`, `reasoning` or `answer`) and initial prompt length including any template tokens |
+| `reasoning_tokens`, `answer_tokens` | Generated tokens in each chat phase, excluding the closing marker |
+| `end_reasoning` | While reasoning, append `end_reasoning.id` to `tokens` to close the block even when the marker falls outside the sampling filters |
+| `routing`, `experts_per_layer` | Built-in router data for the final input token and number of available experts per layer. Each layer reports selected expert `ids`, their combined probability `mass` and corresponding `weights` normalized within the selected group |
+
 ## `POST /v1/chat/completions`
 
 The request is standard OpenAI chat. Supported fields:
@@ -100,9 +191,11 @@ Raw text completion: `prompt` is tokenized as-is, with special tokens recognized
 
 ## `GET /v1/models`
 
-Returns the single model id (`qwen3.8-flash-next`) and `"vision": true` when it reads pictures.
+Returns the active model ID and `"vision": true` when the built-in engine has loaded its vision encoder.
 
 ## Diagnostics
+
+Use `diagnostics` in `GET /api/state` to decide whether to poll. The older `engine` flag identifies the built-in engine only. External snapshots contain `engine`, `model`, Asterism chat counters and the available runtime metrics. For vLLM and Ollama, `telemetry_available: 0` means the runtime metrics could not be read. Omitted values are unknown. See [measurements by engine](DIAGNOSTICS.md#external-engines).
 
 | Endpoint | Content |
 |---|---|
@@ -115,7 +208,7 @@ Returns the single model id (`qwen3.8-flash-next`) and `"vision": true` when it 
 
 ## Clients
 
-Any OpenAI-compatible client works. Point it at `http://127.0.0.1:8080/v1`, with any API key unless `--api-key` is set.
+Use the base URL shown on the **API** page. The default is `http://127.0.0.1:8080/v1`. Supply the configured bearer key if `--api-key` is set.
 
 ```sh
 curl http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/json' \

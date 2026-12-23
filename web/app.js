@@ -39,7 +39,7 @@ function call(fn, ...args) {   // an export, with JS strings passed as C strings
  * - boxes that scroll (data-s) keep their position; one at its end, or new with data-end, shows its end, so a text
  *   being written stays in view until the user scrolls up to read; data-to names a part to show instead (a CSS
  *   selector), e.g. the step of a plan in progress;
- * - the page sticks to the bottom if it was there. */
+ * - only the conversation follows new content at the bottom. */
 
 let queue = [], frame = 0, toBottom = false, toTop = false, reveal = "";
 const toggled = new Map();   // data-k -> open, for the <details> the user clicked
@@ -87,7 +87,7 @@ function flush() {
     shown.classList.add("found");
     setTimeout(() => shown.classList.remove("found"), 2500);
   } else if (toTop) body.scrollTop = 0;
-  else if (stick) body.scrollTop = body.scrollHeight;
+  else if (stick && $("hist")) body.scrollTop = body.scrollHeight;
   if (shown || !reveal) reveal = "";
   toBottom = toTop = false;
   const f = document.querySelector("[data-focus]");
@@ -113,6 +113,7 @@ function deliver(req, status, body) {
 }
 
 const env = {
+  exp: Math.exp,
   js_render: (ip, il, hp, hl, append) => render(text(ip, il), text(hp, hl), append),
   js_fetch(req, mp, ml, up, ul, bp, bl) {
     const opt = { method: text(mp, ml) };
@@ -138,11 +139,40 @@ const env = {
   js_do(op, ol, ap, al) {
     const a = text(ap, al);
     switch (text(op, ol)) {
+      case "stopped":
+      case "restart": {
+        stream?.close();
+        const dialog = document.createElement("dialog");
+        document.body.append(dialog);
+        dialog.showModal();
+        dialog.oncancel = (e) => e.preventDefault();
+        if (text(op, ol) === "stopped") {
+          dialog.textContent = "Asterism is shutting down. You can close this tab.";
+          break;
+        }
+        dialog.textContent = "Restarting Asterism…";
+        const until = Date.now() + 120000;
+        const reconnect = async () => {
+          try {
+            const response = await fetch("/health", { cache: "no-store", signal: AbortSignal.timeout(3000) });
+            const info = await response.json();
+            if (info.app === "asterism" && info.pid && String(info.pid) !== a) {
+              location.reload();
+              return;
+            }
+          } catch { /* The listener is closed briefly during restart. */ }
+          if (Date.now() < until) setTimeout(reconnect, 750);
+          else dialog.textContent = "Still offline. Reopen Asterism from the desktop shortcut.";
+        };
+        setTimeout(reconnect, 750);
+        break;
+      }
       case "focus": { const el = document.querySelector(a); if (el) setTimeout(() => el.focus(), 0); break; }
       case "clear": { const el = document.querySelector(a); if (el) { el.value = ""; size(); } break; }
       case "fill": { const el = $("input"); if (el) { el.value = a; size(); setTimeout(() => el.focus(), 0); } break; }
       case "bottom": toBottom = true; break;
       case "reveal": reveal = a; break;
+      case "chat": $("composer").hidden = a !== "1"; break;
       case "forget": toggled.clear(); break;
       case "copy": navigator.clipboard?.writeText(a); break;
       case "top": toTop = true; break;
@@ -170,7 +200,7 @@ function act(el, value) {
 
 document.addEventListener("click", (e) => {
   const el = e.target.closest("[data-a]");
-  if (!el || el.tagName === "SELECT" || el.tagName === "INPUT") return;
+  if (!el || el.hasAttribute("data-live") || el.tagName === "SELECT" || el.tagName === "INPUT") return;
   if (el.dataset.a === "noop") return;   // a click inside a dialog stays there
   e.preventDefault();
   act(el);
@@ -210,6 +240,12 @@ function draft(ms) {
 }
 document.addEventListener("input", (e) => {
   if (e.target.id === "input") { size(); draft(900); }
+  const control = e.target.closest("[data-live]");
+  if (control && e.target.value && e.target.validity.valid) {
+    for (const other of control.querySelectorAll("input"))
+      if (other !== e.target) other.value = e.target.value;
+    act(control);
+  }
   if (e.target.id === "find") {
     clearTimeout(finding);
     const q = e.target.value;

@@ -18,7 +18,7 @@
 #include "../../src/json.h"
 #include "text/buf.h"
 
-typedef enum { V_CHAT, V_ASTERS, V_SETTINGS, V_MONITOR, V_SEARCH } view_id;
+typedef enum { V_CHAT, V_ASTERS, V_SETTINGS, V_MONITOR, V_API, V_EXPLORE, V_SEARCH } view_id;
 typedef enum { M_NONE, M_PROJECT, M_ASTER } modal_id;
 
 // regions of the page to draw again, in S.dirty
@@ -38,14 +38,18 @@ enum {
     R_MERR = 1 << 12,     // the error line of the open dialog
     R_PLAN = 1 << 13,     // the plan above the message box
     R_FOUND = 1 << 14,    // the search results
-    R_ALL = (1 << 15) - 1,
+    R_EXPLORE = 1 << 15,  // next-token distribution, keeping the sliders in place
+    R_DOWNLOADS = 1 << 16,
+    R_UPDATES = 1 << 17,
+    R_API = 1 << 18,
+    R_ALL = (1 << 19) - 1,
 };
 
 // data to load again, in S.refetch
 enum { F_STATE = 1, F_SESSIONS = 2, F_ASTERS = 4 };
 
 // timers
-enum { T_REFETCH = 1, T_STREAM, T_TICK };
+enum { T_REFETCH = 1, T_STREAM, T_TICK, T_EXPLORE, T_READINESS };
 
 #define MAX_CALLS 16
 #define MAX_PICKS 32
@@ -53,6 +57,11 @@ enum { T_REFETCH = 1, T_STREAM, T_TICK };
 #define MAX_IDS 64
 #define MAX_REDRAW 8
 #define HIST_N 90
+#define GPU_HISTORY_N 16
+typedef struct {
+    char id[32];
+    float load[HIST_N], used[HIST_N], temp[HIST_N], power[HIST_N], awake[HIST_N], clock[HIST_N];
+} gpu_history;
 
 typedef struct {   // a tool call of the turn in progress
     char id[64], name[64], state[12];   // state: writing, waiting, running, done
@@ -89,12 +98,21 @@ typedef struct {
     unsigned dirty;        // R_*
     int redraw[MAX_REDRAW], nredraw;   // message blocks to draw again
     int append_from;       // the first message to add to the drawn history, -1 = none
+    bool setup;  // no active engine yet
+    jval *update_check;
+    char update_action[16];
+    char inference_engine[32], model_id[96];
     char theme[8];         // auto, light, dark
     // server data
     jval *st;              // GET /api/state
+    jval *downloads;       // latest transfer-only update since GET /api/state
+    jval *readiness;
+    bool polling_readiness, readiness_down, readiness_timer;
+    bool polling_downloads;
+    int state_epoch;
     jval *sessions;        // GET /api/sessions: all of them, newest first
     jval *asters;          // GET /api/asters
-    jval *diag;            // GET /v1/diag (only with the engine)
+    jval *diag;            // GET /v1/diag for the active route
     bool ready;            // the first session list arrived
     idset running, waiting;   // sessions with a turn running, with a call waiting for the user
     idset folded, unfolded;   // projects closed in the sidebar; projects showing all their sessions
@@ -147,11 +165,18 @@ typedef struct {
     char query[200];
     jval *found;
     int query_n, reveal;
+    jval *api;
+    int api_epoch;
+    bool api_down, polling_api, saving_api, errors_only;
     // the monitor's history
     float h_tps[HIST_N], h_hit[HIST_N], h_ssd[HIST_N];
+    gpu_history gpus[GPU_HISTORY_N];
+    float h_cpu[HIST_N], h_ram[HIST_N];
+    float h_running[HIST_N], h_waiting[HIST_N], h_kv[HIST_N];
     int nh;
-    double last_ssd;
-    bool diag_down;        // /v1/diag does not answer: no engine in this server
+    double last_ssd, last_sample, last_generated, live_tps;
+    bool diag_down, polling_diag;
+    int diag_epoch;
     bool offline;          // the server stopped answering; the stream retries
     bool creating;         // a draft's session is being made
     int then;              // what to do once it is made: 1 send, 2 upload the picked files
@@ -162,7 +187,12 @@ extern ui_state S;
 
 /* state.c */
 void app_start(void);
+void api_poll(void);
+void api_action(const char *v, const jval *f);
 void app_timer(int id);
+void explore_action(const char *v, const jval *fields);
+void explore_tick(void);
+void explore_reset(void);
 void app_sse_lost(void);
 void load_state(void);
 void load_sessions(void);
@@ -176,6 +206,7 @@ void idset_put(idset *s, const char *id, bool on);
 const jval *project_get(const char *id);
 const jval *session_get(const char *id);
 const char *setting(const char *key);
+bool has_monitor(void);
 void go_view(view_id v);
 void js_op(const char *op, const char *arg);           // js_do with C strings
 void save_pref(const char *key, const char *value);    // kept by the browser for next time
@@ -188,6 +219,7 @@ void jpush(jval *arr, jval *v);
 void app_event(const char *json);
 
 /* session.c */
+void reload_session(void);
 void open_session(const char *id);
 void open_draft(const char *project);
 void close_session(void);

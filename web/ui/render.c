@@ -48,6 +48,7 @@ void render_flush(void) {
     buf b = {0};
     if (d & R_SIDE) region(&b, "side", view_side);
     else if (d & R_CARD) region(&b, "card", view_card);
+    if ((d & R_DOWNLOADS) && S.view != V_SETTINGS && !(d & R_SIDE)) region(&b, "side-downloads", view_downloads);
     if (d & R_HEAD) {
         region(&b, "head", view_head);
         region(&b, "foot", view_foot);
@@ -58,6 +59,10 @@ void render_flush(void) {
         if (d & R_LIVE) region(&b, "live", view_live);
         else if (d & R_STATUS) region(&b, "lstat", view_status);
     }
+    if (S.view == V_API && (d & R_API) && !(d & R_VIEW)) region(&b, "api-status", view_api_status);
+    if (S.view == V_EXPLORE && (d & R_EXPLORE) && !(d & R_VIEW)) region(&b, "lab-results", view_candidates);
+    if (S.view == V_SETTINGS && (d & R_UPDATES) && !(d & R_VIEW)) region(&b, "updates", view_updates);
+    if (S.view == V_SETTINGS && (d & R_DOWNLOADS) && !(d & R_VIEW)) region(&b, "downloads", view_downloads);
     if (S.view == V_SEARCH && (d & R_FOUND) && !(d & R_VIEW)) region(&b, "found", view_found);
     if (d & (R_PLAN | R_VIEW)) region(&b, "plan", view_plan);
     if (d & R_COMPOSER) region(&b, "composer", view_composer);

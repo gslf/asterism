@@ -8,7 +8,7 @@
 //
 // The weights live in a file of their own (asterism convert --vision), mapped and read only when a picture comes.
 #define _GNU_SOURCE
-#include <immintrin.h>
+#include "simd.h"
 #include <math.h>
 #include <png.h>
 #include <stdio.h>
@@ -115,14 +115,23 @@ static uint8_t *decode_png(const uint8_t *d, size_t n, int *w, int *h, char *err
         png_image_free(&im);
         return NULL;
     }
-    im.format = PNG_FORMAT_RGB;   // transparency over white, as the official processor does
+    bool alpha = (im.format & PNG_FORMAT_FLAG_ALPHA) != 0;
+    im.format = alpha ? PNG_FORMAT_RGBA : PNG_FORMAT_RGB;
     uint8_t *rgb = asterism_malloc(PNG_IMAGE_SIZE(im));
-    png_color white = {255, 255, 255};
-    if (!png_image_finish_read(&im, &white, rgb, 0, NULL)) {
+    if (!png_image_finish_read(&im, NULL, rgb, 0, NULL)) {
         snprintf(err, errlen, "unreadable PNG: %s", im.message);
         png_image_free(&im);
         free(rgb);
         return NULL;
+    }
+    // The reference processor composites 8-bit channels over white before
+    // resizing. libpng's background conversion blends in linear light.
+    if (alpha) {
+        for (size_t i = 0; i < (size_t)im.width * im.height; i++) {
+            unsigned a = rgb[4 * i + 3];
+            for (int c = 0; c < 3; c++)
+                rgb[3 * i + c] = (rgb[4 * i + c] * a + 255 * (255 - a) + 127) / 255;
+        }
     }
     *w = (int)im.width;
     *h = (int)im.height;

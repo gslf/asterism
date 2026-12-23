@@ -79,15 +79,39 @@ void toast_add(const char *text, const char *session, bool error) {
     S.dirty |= R_TOASTS;
 }
 
+static void poll_diag(void);
+
+bool has_monitor(void) {
+    return json_bool(json_get(S.st, "diagnostics"), json_bool(json_get(S.st, "engine"), false));
+}
+
 void go_view(view_id v) {
     S.view = v;
-    S.dirty |= R_SIDE | R_HEAD | R_VIEW | R_COMPOSER;
+    js_op("chat", v == V_CHAT ? "1" : "0");
+    // Switching pages keeps the current draft DOM. Only a different session resets it.
+    S.dirty |= R_SIDE | R_HEAD | R_VIEW;
+    if (v == V_CHAT) S.dirty |= R_CONTROLS | R_ATTACH;
     js_op("top", "");
+    if (v == V_API) {
+        json_free(S.api);
+        S.api = NULL;
+        S.api_down = false;
+        api_poll();
+    }
     if (v == V_ASTERS) load_asters();
-    if (v == V_MONITOR) S.nh = 0;
+    if (v == V_MONITOR) poll_diag();
 }
 
 /* ---------------- loading ---------------- */
+
+static void reopen_chat(void) {
+    char *last = js_load("last", 4);
+    if (last && *last && session_get(last)) open_session(last);
+    else open_draft("chat");
+    free(last);
+}
+
+static void poll_readiness(void);
 
 // arg 1: a fresh start (first load, a lost stream, a reset): the busy list is current only then, and the stream
 // opens once the server's position is known.
@@ -100,9 +124,34 @@ static void on_state(int status, jval **body, intptr_t fresh) {
         } else toast_add(net_error(status, *body), NULL, true);
         return;
     }
+    if (S.st) {
+        const char *names[] = {"inference_engine", "model_id", "model_url"};
+        for (int i = 0; i < 3; i++) {
+            if (!strcmp(json_str(json_get(S.st, names[i]), ""), json_str(json_get(*body, names[i]), ""))) continue;
+            explore_reset();
+            json_free(S.diag);
+            S.diag = NULL;
+            S.diag_down = S.polling_diag = false;
+            S.nh = 0;
+            S.diag_epoch++;
+            if (S.view == V_MONITOR) S.dirty |= R_VIEW;
+            break;
+        }
+        const char *params[] = {"settings.temperature", "settings.min_p", "settings.top_p", "settings.top_k"};
+        for (int i = 0; i < 4; i++)
+            if (json_num(json_path(S.st, params[i]), -1) != json_num(json_path(*body, params[i]), -1)) explore_reset();
+    }
     json_free(S.st);
+    json_free(S.downloads);
+    S.downloads = NULL;
+    json_free(S.readiness);
+    S.readiness = NULL;
+    S.readiness_down = false;
+    S.state_epoch++;
     S.st = *body;
     *body = NULL;
+    const bool was_setup = S.setup;
+    S.setup = !strcmp(json_str(json_get(S.st, "inference_engine"), ""), "setup");
     const uint64_t seq = (uint64_t)json_int(json_get(S.st, "seq"), 0);
     if (fresh) {
         S.running.n = 0;
@@ -112,7 +161,7 @@ static void on_state(int status, jval **body, intptr_t fresh) {
         else if (seq < S.glob_seq) {         // the server started again: its events count from zero
             S.glob_seq = seq;
             S.cur_seq = 0;
-            if (S.cur[0]) open_session(S.cur);
+            if (S.cur[0]) reload_session();
         }
         if (S.offline) {
             S.offline = false;
@@ -120,6 +169,10 @@ static void on_state(int status, jval **body, intptr_t fresh) {
         }
         stream_open();
     }
+    if (json_get(S.st, "readiness")) poll_readiness();
+    if (S.view == V_MONITOR && !S.diag) poll_diag();
+    if (S.setup && !was_setup) go_view(V_SETTINGS);
+    else if (!S.setup && was_setup && S.ready) reopen_chat();
     S.dirty |= R_SIDE | R_HEAD | R_CONTROLS | R_CARD;
     if (S.view == V_SETTINGS || S.view == V_ASTERS || (S.view == V_CHAT && !S.nmsgs)) S.dirty |= R_VIEW;
 }
@@ -141,10 +194,8 @@ static void on_sessions(int status, jval **body, intptr_t arg) {
     S.dirty |= R_SIDE | R_HEAD;
     if (!S.ready) {   // reopen the session of last time
         S.ready = true;
-        char *last = js_load("last", 4);
-        if (last && *last && session_get(last)) open_session(last);
-        else open_draft("chat");
-        free(last);
+        if (S.setup) return;
+        reopen_chat();
     } else if (S.cur[0] && !S.loading && !session_get(S.cur)) {   // gone, or made after this list: ask
         char url[96];
         snprintf(url, sizeof(url), "/api/sessions/%s", S.cur);
@@ -164,29 +215,83 @@ static void on_asters(int status, jval **body, intptr_t arg) {
 
 void load_asters(void) { net_req("GET", "/api/asters", NULL, on_asters, 0); }
 
+static void sample(float *series, double value) {
+    if (S.nh == HIST_N) memmove(series, series + 1, sizeof(float) * (HIST_N - 1));
+    series[S.nh == HIST_N ? HIST_N - 1 : S.nh] = (float)value;
+}
+
+static void sample_gpus(void) {
+    const jval *arr = json_get(S.diag, "host_gpus");
+    const jval *g = arr ? arr->child : NULL;
+    for (int i = 0; i < GPU_HISTORY_N; i++) {
+        gpu_history *h = &S.gpus[i];
+        if (!g) {
+            h->id[0] = 0;
+            continue;
+        }
+        const char *id = json_str(json_get(g, "id"), "");
+        bool reset = !S.nh || strcmp(h->id, id);
+        if (reset) snprintf(h->id, sizeof(h->id), "%s", id);
+        // Keep gaps distinct from zero and never join lines across device changes.
+        float *series[] = {h->load, h->used, h->temp, h->power, h->awake, h->clock};
+        const char *keys[] = {"utilization_fraction", "vram_used_bytes", "temperature_celsius",
+                              "power_watts", "awake_fraction", "clock_mhz"};
+        for (size_t j = 0; j < sizeof(series) / sizeof(*series); j++) {
+            if (reset && S.nh) series[j][S.nh - 1] = -1;
+            sample(series[j], json_num(json_get(g, keys[j]), -1));
+        }
+        g = g->next;
+    }
+}
+
 static void on_diag(int status, jval **body, intptr_t arg) {
-    S.diag_down = status != 200 || !*body;
-    if (S.diag_down) { S.dirty |= R_CARD | (S.view == V_MONITOR ? R_VIEW : 0); return; }
+    if (arg != S.diag_epoch) return;
+    S.polling_diag = false;
+    S.diag_down = status != 200 || !*body || (*body)->type != JOBJ;
+    if (S.diag_down) {
+        json_free(S.diag);
+        S.diag = NULL;
+        S.nh = 0;
+        S.dirty |= R_CARD | (S.view == V_MONITOR ? R_VIEW | R_HEAD : 0);
+        return;
+    }
     json_free(S.diag);
     S.diag = *body;
     *body = NULL;
-    if (S.view == V_MONITOR) {   // one point a second for the sparklines
+    if (S.view == V_MONITOR || !json_get(S.diag, "diag")) {
         const jval *d = json_get(S.diag, "diag"), *c = json_get(S.diag, "cache");
-        const double read = json_num(json_get(c, "bytes_read"), 0);
-        float ssd = S.nh && read >= S.last_ssd ? (float)((read - S.last_ssd) / 1e6) : 0;
-        if (S.nh == HIST_N) {
-            memmove(S.h_tps, S.h_tps + 1, sizeof(float) * (HIST_N - 1));
-            memmove(S.h_hit, S.h_hit + 1, sizeof(float) * (HIST_N - 1));
-            memmove(S.h_ssd, S.h_ssd + 1, sizeof(float) * (HIST_N - 1));
-            S.nh--;
+        if (d) {
+            double read = json_num(json_get(c, "bytes_read"), 0);
+            sample(S.h_tps, json_num(json_get(d, "decode_tps_8"), 0));
+            sample(S.h_hit, json_num(json_get(c, "hit_rate_recent"), 0));
+            sample(S.h_ssd, S.nh && read >= S.last_ssd ? (read - S.last_ssd) / 1e6 : 0);
+            S.last_ssd = read;
+        } else {
+            double now = now_s(), dt = now - S.last_sample;
+            double generated = json_num(json_get(S.diag, "generation_tokens_total"), -1);
+            if (dt > 3 || dt < 0 || generated < S.last_generated) S.nh = 0;
+            S.live_tps = S.nh && dt > 0 && S.last_generated >= 0 ? (generated - S.last_generated) / dt : 0;
+            S.last_sample = now;
+            S.last_generated = generated;
+            double running = json_num(json_get(S.diag, "running"), 0);
+            sample(S.h_tps, S.live_tps);
+            sample(S.h_cpu, json_num(json_get(S.diag, "host_cpu_fraction"), 0));
+            sample(S.h_ram, json_num(json_get(S.diag, "host_ram_fraction"), 0));
+            sample(S.h_running, running);
+            sample(S.h_waiting, json_num(json_get(S.diag, "waiting"), 0));
+            sample(S.h_kv, json_num(json_get(S.diag, "kv_fraction"), 0));
         }
-        S.h_tps[S.nh] = (float)json_num(json_get(d, "decode_tps_8"), 0);
-        S.h_hit[S.nh] = (float)json_num(json_get(c, "hit_rate_recent"), 0);
-        S.h_ssd[S.nh++] = ssd;
-        S.last_ssd = read;
-        S.dirty |= R_VIEW | R_HEAD;
+        sample_gpus();
+        if (S.nh < HIST_N) S.nh++;
+        if (S.view == V_MONITOR) S.dirty |= R_VIEW | R_HEAD;
     }
     S.dirty |= R_CARD;
+}
+
+static void poll_diag(void) {
+    if (S.offline || S.polling_diag || !has_monitor()) return;
+    S.polling_diag = true;
+    net_req("GET", "/v1/diag", NULL, on_diag, S.diag_epoch);
 }
 
 /* ---------------- the event stream ---------------- */
@@ -227,6 +332,38 @@ void app_start(void) {
     js_timer(T_TICK, 1000);
 }
 
+static void on_downloads(int status, jval **body, intptr_t epoch) {
+    S.polling_downloads = false;
+    if (status != 200 || !*body || (*body)->type != JARR || epoch != S.state_epoch) return;
+    const jval *old = S.downloads ? S.downloads : json_get(S.st, "downloads");
+    if ((old && old->len) || (*body)->len) S.dirty |= R_DOWNLOADS;
+    json_free(S.downloads);
+    S.downloads = *body;
+    *body = NULL;
+}
+
+static void on_readiness(int status, jval **body, intptr_t epoch) {
+    S.polling_readiness = false;
+    if (epoch != S.state_epoch) { poll_readiness(); return; }
+    S.readiness_down = status != 200 || !*body || (*body)->type != JOBJ;
+    if (!S.readiness_down) {
+        json_free(S.readiness);
+        S.readiness = *body;
+        *body = NULL;
+        if (!S.readiness_timer && json_bool(json_get(S.readiness, "activating"), false)) {
+            S.readiness_timer = true;
+            js_timer(T_READINESS, 300);
+        }
+    }
+    S.dirty |= R_CARD;
+}
+
+static void poll_readiness(void) {
+    if (S.offline || S.polling_readiness || !S.st) return;
+    S.polling_readiness = true;
+    net_req("GET", "/api/readiness", NULL, on_readiness, S.state_epoch);
+}
+
 static void tick(void) {
     S.ticks++;
     const double now = now_s();
@@ -234,14 +371,25 @@ static void tick(void) {
     for (int i = 0; i < S.ntoasts; i++)
         if (S.toasts[i].until > now) S.toasts[keep++] = S.toasts[i];
     if (keep != S.ntoasts) { S.ntoasts = keep; S.dirty |= R_TOASTS; }
+    if (S.view == V_API && !S.offline) api_poll();
     if (S.busy && S.view == V_CHAT) S.dirty |= R_STATUS;
-    const bool engine = json_bool(json_get(S.st, "engine"), false);
-    if (engine && (S.view == V_MONITOR || S.ticks % 3 == 0)) net_req("GET", "/v1/diag", NULL, on_diag, 0);
+    if (S.ticks % 4 == 0 && (!S.setup || S.readiness_down)) poll_readiness();
+    const jval *transfers = S.downloads ? S.downloads : json_get(S.st, "downloads");
+    if (S.st && !S.offline && !S.polling_downloads &&
+        (json_bool(json_get(S.st, "downloading"), false) || (transfers && transfers->len) ||
+         (S.view == V_SETTINGS && S.ticks % 5 == 0))) {
+        S.polling_downloads = true;
+        net_req("GET", "/api/downloads", NULL, on_downloads, S.state_epoch);
+    }
+    if (S.view == V_MONITOR || S.running.n || S.busy || json_num(json_get(S.diag, "active_calls"), 0) > 0 ||
+        (json_bool(json_get(S.st, "engine"), false) && S.ticks % 3 == 0)) poll_diag();
     js_timer(T_TICK, 1000);
 }
 
 void app_timer(int id) {
     if (id == T_TICK) tick();
+    else if (id == T_READINESS) { S.readiness_timer = false; poll_readiness(); }
+    else if (id == T_EXPLORE) explore_tick();
     else if (id == T_STREAM) net_req("GET", "/api/state", NULL, on_state, 1);
     else if (id == T_REFETCH) {
         unsigned f = S.refetch;

@@ -62,9 +62,14 @@ void view_head(buf *b) {
         break;
     case V_SETTINGS: buf_s(b, "<div class=\"htext\"><div class=\"title\">Settings</div></div>"); break;
     case V_SEARCH: buf_s(b, "<div class=\"htext\"><div class=\"title\">Search</div></div>"); break;
+    case V_EXPLORE: buf_s(b, "<div class=\"htext\"><div class=\"title\">Explorer</div></div>"); break;
+    case V_API: buf_s(b, "<div class=\"htext\"><div class=\"title\">OpenAI-compatible API</div></div>"); break;
     case V_MONITOR:
         buf_s(b, "<div class=\"htext\"><div class=\"title\">Monitor</div></div>");
-        if (S.diag && strcmp(json_str(json_get(S.diag, "state"), "idle"), "idle"))
+        if (S.diag && json_num(json_get(S.diag, "active_calls"),0) > 0)
+            buf_f(b, "<div class=\"live\">%d active · %.1f s</div>",
+                  (int)json_num(json_get(S.diag, "active_calls"), 0), json_num(json_get(S.diag, "call_seconds"),0));
+        else if (S.diag && strcmp(json_str(json_get(S.diag, "state"), "idle"), "idle"))
             buf_f(b, "<div class=\"live\">%.2f tok/s</div>", json_num(json_path(S.diag, "diag.decode_tps_8"), 0));
         break;
     }
@@ -83,6 +88,8 @@ void view_main(buf *b) {
     case V_CHAT: main_chat(b); break;
     case V_ASTERS: view_asters(b); break;
     case V_SETTINGS: view_settings(b); break;
+    case V_EXPLORE: view_explore(b); break;
+    case V_API: view_api(b); break;
     case V_MONITOR: view_monitor(b); break;
     case V_SEARCH: view_search(b); break;
     }

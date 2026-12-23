@@ -1,5 +1,5 @@
 # A release: push an annotated tag vX.Y.Z whose message is the release notes. The checks run first, the tag must
-# match ASTERISM_VERSION (src/util.h), and the release holds the programs ready to run (Linux and Windows, x86-64)
+# match ASTERISM_VERSION (src/util.h), and the release holds the programs ready to run (Linux x64, Windows x64 and ARM64)
 # and the sources. The install scripts (install.sh, install.ps1) take the archives from the latest release.
 # Run by hand, it builds the same archives and keeps them with the run, without a release.
 name: release
@@ -73,7 +73,7 @@ jobs:
         run: |
           d=pack/asterism
           mkdir -p $d/licenses
-          cp asterism libasterism_cuda.so README.md LICENSE $d/
+          cp asterism asterism-launch install.sh asterism.svg libasterism_cuda.so README.md LICENSE $d/
           cp "$(gcc -print-file-name=libgomp.so.1)" $d/
           cp /usr/share/doc/liburing-dev/copyright $d/licenses/liburing
           cp /usr/share/doc/libpng-dev/copyright $d/licenses/libpng
@@ -110,7 +110,12 @@ jobs:
 
   # Windows Server 2022: its Visual Studio 2022 is the newest that CUDA 12 compiles with
   windows:
-    runs-on: windows-2022
+    strategy:
+      matrix:
+        include:
+          - {os: windows-2022, arch: x64, msystem: CLANG64, toolchain: x86_64, cpu: -march=x86-64-v3}
+          - {os: windows-11-arm, arch: arm64, msystem: CLANGARM64, toolchain: aarch64, cpu: -march=armv8-a}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     defaults:
       run:
@@ -119,19 +124,19 @@ jobs:
       - uses: actions/checkout@v7
       - uses: msys2/setup-msys2@v2
         with:
-          msystem: CLANG64
+          msystem: ${{ matrix.msystem }}
           update: true
           install: >-
-            mingw-w64-clang-x86_64-clang
-            mingw-w64-clang-x86_64-lld
-            mingw-w64-clang-x86_64-llvm-openmp
-            mingw-w64-clang-x86_64-cmake
-            mingw-w64-clang-x86_64-ninja
-            mingw-w64-clang-x86_64-libpng
-            mingw-w64-clang-x86_64-libjpeg-turbo
+            mingw-w64-clang-${{ matrix.toolchain }}-clang
+            mingw-w64-clang-${{ matrix.toolchain }}-lld
+            mingw-w64-clang-${{ matrix.toolchain }}-llvm-openmp
+            mingw-w64-clang-${{ matrix.toolchain }}-cmake
+            mingw-w64-clang-${{ matrix.toolchain }}-ninja
+            mingw-w64-clang-${{ matrix.toolchain }}-libpng
+            mingw-w64-clang-${{ matrix.toolchain }}-libjpeg-turbo
       - name: Build
         run: |
-          cmake -S . -B build -G Ninja -DCMAKE_C_COMPILER=clang -DASTERISM_ARCH="$ARCH"
+          cmake -S . -B build -G Ninja -DCMAKE_C_COMPILER=clang -DASTERISM_ARCH="${{ matrix.cpu }}"
           cmake --build build --parallel
       - name: Test
         run: ctest --test-dir build --output-on-failure
@@ -145,10 +150,25 @@ jobs:
             Copy-Item "C:\cuda-$name\*\*" C:\cuda -Recurse -Force
           }
           New-Item -ItemType Directory C:\cuda | Out-Null
-          Get-Part cuda_nvcc/windows-x86_64/cuda_nvcc-windows-x86_64-12.9.86-archive.zip nvcc 227B109663B5E57D2718BCABB24A4BA0D9D4E52D958E327DC476F7C28691BE85
-          Get-Part cuda_cudart/windows-x86_64/cuda_cudart-windows-x86_64-12.9.79-archive.zip cudart 179E9C43B0735FFE67207B3DA556EB5A0C50F3047961882B7657D3B822D34EF8
-          Get-Part cuda_cccl/windows-x86_64/cuda_cccl-windows-x86_64-12.9.27-archive.zip cccl 17AAA7C6B8F94A417D8F3261780B7E34B9CBDFAB7513BCE86768623B06AA28B5
-      - name: Build the CUDA module
+          if ('${{ matrix.arch }}' -eq 'arm64') {
+            Get-Part cuda_nvcc/windows-arm64/cuda_nvcc-windows-arm64-13.4.92-archive.zip nvcc 8ca6e46052dba9e1a3e72d071ce83079e7edf70020f94eac54de55689b0d2141
+            Get-Part cuda_cudart/windows-arm64/cuda_cudart-windows-arm64-13.4.92-archive.zip cudart d3cec2717ba3c2c714c5869a5374365d087c698d87c0ddd3bd41715447112891
+            Get-Part cuda_crt/windows-arm64/cuda_crt-windows-arm64-13.4.92-archive.zip crt 3fa09349f4af5a39ffb806ce48db9c406f81fcd3366e066fdca6eba97927764a
+            Get-Part libnvvm/windows-arm64/libnvvm-windows-arm64-13.4.92-archive.zip nvvm 3bd0c42bca5f16a6055b32a10535e48c23e8701eb9c9fbb7e6eff655841cfe9d
+            Get-Part cccl/windows-arm64/cccl-windows-arm64-13.3.4.3.1-archive.zip cccl e298fc4546a889a4d8329657eac567d93a082c0480d7c9b23690d28d8753d21d
+          } else {
+            Get-Part cuda_nvcc/windows-x86_64/cuda_nvcc-windows-x86_64-12.9.86-archive.zip nvcc 227B109663B5E57D2718BCABB24A4BA0D9D4E52D958E327DC476F7C28691BE85
+            Get-Part cuda_cudart/windows-x86_64/cuda_cudart-windows-x86_64-12.9.79-archive.zip cudart 179E9C43B0735FFE67207B3DA556EB5A0C50F3047961882B7657D3B822D34EF8
+            Get-Part cuda_cccl/windows-x86_64/cuda_cccl-windows-x86_64-12.9.27-archive.zip cccl 17AAA7C6B8F94A417D8F3261780B7E34B9CBDFAB7513BCE86768623B06AA28B5
+          }
+      - name: Build the native N1X CUDA module
+        if: matrix.arch == 'arm64'
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvarsall.bat" arm64
+          C:\cuda\bin\nvcc.exe --use-local-env -O3 -shared -arch=sm_121 -Xcompiler /MT src\cuda_head.cu -o build\asterism_cuda.dll
+      - name: Build the x64 CUDA module
+        if: matrix.arch == 'x64'
         shell: cmd
         run: |
           for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
@@ -157,14 +177,17 @@ jobs:
         run: |
           d=asterism
           mkdir -p $d/licenses
-          cp build/asterism.exe build/asterism_cuda.dll README.md LICENSE $d/
-          printf '@echo off\r\ncd /d "%%~dp0"\r\nasterism.exe serve\r\npause\r\n' > $d/start.cmd
+          cp build/asterism.exe build/asterism-launch.exe install.ps1 build/asterism_cuda.dll README.md LICENSE $d/
+          printf '@echo off\r\ncd /d "%%~dp0"\r\nstart "" "asterism-launch.exe"\r\n' > $d/start.cmd
+          if [ "${{ matrix.arch }}" = arm64 ]; then
+            cp build/_deps/simde-src/COPYING $d/licenses/SIMDe
+          fi
           # the libraries the program loads, and their licenses
-          for dll in $(ldd build/asterism.exe | awk '$3 ~ /^\/clang64\// {print $3}'); do
+          for dll in $(ldd build/asterism.exe | awk '$3 ~ /^\/clang(arm)?64\// {print $3}'); do
             cp "$dll" $d/
             pkg=$(pacman -Qqo "$dll")
-            mkdir -p "$d/licenses/${pkg#mingw-w64-clang-x86_64-}"
-            pacman -Qlq "$pkg" | grep '/share/licenses/.*[^/]$' | xargs -r cp -t "$d/licenses/${pkg#mingw-w64-clang-x86_64-}"
+            mkdir -p "$d/licenses/${pkg#mingw-w64-clang-${{ matrix.toolchain }}-}"
+            pacman -Qlq "$pkg" | grep '/share/licenses/.*[^/]$' | xargs -r cp -t "$d/licenses/${pkg#mingw-w64-clang-${{ matrix.toolchain }}-}"
           done
           cp /c/cuda/LICENSE $d/licenses/cuda-runtime
       - name: Start it, without a model and without the build's tools
@@ -180,11 +203,14 @@ jobs:
           if (-not $ok) { throw 'the server did not answer' }
       - name: Zip
         shell: pwsh
-        run: Compress-Archive -Path asterism -DestinationPath asterism-windows-x64.zip
+        run: Compress-Archive -Path asterism -DestinationPath asterism-windows-${{ matrix.arch }}.zip
+      - name: Test the packaged desktop installer and launcher
+        shell: powershell
+        run: .\tests\install_windows.ps1
       - uses: actions/upload-artifact@v7
         with:
-          name: windows-x64
-          path: asterism-windows-x64.zip
+          name: windows-${{ matrix.arch }}
+          path: asterism-windows-${{ matrix.arch }}.zip
           if-no-files-found: error
 
   release:
@@ -207,48 +233,35 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          echo "${GITHUB_REF_NAME#v}" > dist/VERSION
           (cd dist && sha256sum asterism-* > SHA256SUMS)
           git fetch --force --depth=1 origin "+refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
           gh release create "$GITHUB_REF_NAME" --verify-tag --notes-from-tag --title "⁂ asterism ${GITHUB_REF_NAME#v}" dist/*
 
-  # the one-command install of the README, against the latest release: the one just published, or, run by hand,
-  # the one already there
+  # Manual builds exercise the installers offline. Tags also check the public download.
   install-check:
     needs: release
-    if: always() && (needs.release.result == 'success' || github.event_name == 'workflow_dispatch')
     strategy:
       matrix:
         os: [ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
-    env:
-      ASTERISM_NO_MODEL: 1
     steps:
       - uses: actions/checkout@v7
-      # A manual build does not publish. Both installers fetch the latest
-      # published release, which can still be older than the checkout.
-      - name: Identify the release the installers should fetch
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          tag="$GITHUB_REF_NAME"
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
-            tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
-          fi
-          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          echo "EXPECTED_VERSION=${tag#v}" >> "$GITHUB_ENV"
       - name: Install on Linux
         if: runner.os == 'Linux'
         run: |
           sh install.sh
-          ~/asterism/asterism 2>&1 | grep -Fq "asterism $EXPECTED_VERSION "
+          dir="$HOME/.local/share/asterism"
+          test -x "$dir/asterism-launch"
+          test "$(cat "$dir/current")" = "${GITHUB_REF_NAME#v}"
+          test "$("$dir/releases/${GITHUB_REF_NAME#v}/asterism" --version)" = "${GITHUB_REF_NAME#v}"
       - name: Install on Windows
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $v = $env:EXPECTED_VERSION
           Get-Content install.ps1 -Raw | Invoke-Expression
-          $out = & "$HOME\asterism\asterism.exe" 2>&1 | Out-String
-          if ($out -notmatch "asterism $([regex]::Escape($v)) ") { throw "wrong version: $out" }
-          exit 0
+          $v = $env:GITHUB_REF_NAME.Substring(1)
+          $dir = "$env:LOCALAPPDATA\Asterism"
+          if (!(Test-Path "$dir\asterism-launch.exe") -or (Get-Content "$dir\current") -ne $v) { throw 'Incorrect installation' }
+          if ((& "$dir\releases\$v\asterism.exe" --version) -ne $v) { throw 'Wrong version' }

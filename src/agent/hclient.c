@@ -1,6 +1,7 @@
 // Minimal HTTP/1.1 client: one connection per request, Content-Length, chunked or read-to-close bodies.
 #define _GNU_SOURCE
 #include "hclient.h"
+#include "../util.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,6 +26,14 @@ typedef int sock_t;
 #define close_sock close
 #define BAD_SOCK (-1)
 #endif
+
+static _Thread_local double deadline;
+static _Thread_local const atomic_bool *shutdown_requested;
+
+static bool cancelled(volatile int *cancel) {
+    return (cancel && *cancel) || (shutdown_requested && *shutdown_requested) ||
+           (deadline && asterism_now() >= deadline);
+}
 
 static void seterr(hc_result *r, const char *fmt, const char *a) { snprintf(r->err, sizeof(r->err), fmt, a); }
 
@@ -131,7 +140,7 @@ int hc_request(const char *method, const char *url, const char *extra_headers, c
                       "Content-Length: %zu\r\n%s%s\r\n",
                       method, path, (int)hl, h, body ? body_len : 0, body ? "Content-Type: application/json\r\n" : "",
                       extra_headers ? extra_headers : "");
-    if (!send_all(s, head, (size_t)hn) || (body && !send_all(s, body, body_len))) {
+    if (hn < 0 || (size_t)hn >= sizeof(head) || !send_all(s, head, (size_t)hn) || (body && !send_all(s, body, body_len))) {
         seterr(res, "cannot send the request to %s", host);
         close_sock(s);
         return -1;
@@ -143,7 +152,7 @@ int hc_request(const char *method, const char *url, const char *extra_headers, c
     body_state b = {.left = -1, .fn = fn, .ud = ud};
     int rc = -1;
     for (;;) {
-        if (cancel && *cancel) { seterr(res, "%s", "cancelled"); goto out; }
+        if (cancelled(cancel)) { seterr(res, "%s", "cancelled"); goto out; }
         struct pollfd pf = {.fd = s, .events = POLLIN};
         if (poll(&pf, 1, 100) <= 0) continue;
         int k = (int)recv(s, buf + have, 65535 - have, 0);
@@ -168,7 +177,7 @@ int hc_request(const char *method, const char *url, const char *extra_headers, c
     }
     if (!hend) { if (!res->err[0]) seterr(res, "no response from %s", host); goto out; }
     for (;;) {
-        if (cancel && *cancel) { seterr(res, "%s", "cancelled"); break; }
+        if (cancelled(cancel)) { seterr(res, "%s", "cancelled"); break; }
         struct pollfd pf = {.fd = s, .events = POLLIN};
         if (poll(&pf, 1, 100) <= 0) continue;
         int k = (int)recv(s, buf, 65536, 0);
@@ -202,6 +211,15 @@ char *hc_fetch(const char *method, const char *url, const char *extra_headers, c
     }
     if (!s.p) s.p = calloc(1, 1);
     return s.p;
+}
+
+char *hc_probe(const char *url, const char *headers, const char *body, double seconds, const atomic_bool *stop, hc_result *res) {
+    shutdown_requested = stop;
+    deadline = asterism_now() + seconds;
+    char *result = hc_fetch(body ? "POST" : "GET", url, headers, body, res);
+    deadline = 0;
+    shutdown_requested = NULL;
+    return result;
 }
 
 bool sse_feed(sse_parser *p, const char *data, size_t n, sse_fn fn, void *ud) {

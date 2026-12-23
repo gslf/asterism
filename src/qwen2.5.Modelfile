@@ -1,0 +1,22 @@
+PARAMETER num_ctx 32768
+PARAMETER stop <|im_end|>
+PARAMETER stop <|im_start|>
+TEMPLATE """<|im_start|>system
+{{ .System }}{{ if .Tools }}
+
+Use the available functions when needed. For each call, write a JSON object with "name" and "arguments" between <tool_call> and </tool_call>.
+<tools>{{ range .Tools }}
+{{ . }}{{ end }}
+</tools>{{ end }}<|im_end|>
+{{ range .Messages }}{{ if eq .Role "user" }}<|im_start|>user
+{{ .Content }}<|im_end|>
+{{ else if eq .Role "assistant" }}<|im_start|>assistant
+{{ .Content }}{{ range .ToolCalls }}<tool_call>
+{"name":"{{ .Function.Name }}","arguments":{{ .Function.Arguments }}}
+</tool_call>{{ end }}<|im_end|>
+{{ else if eq .Role "tool" }}<|im_start|>user
+<tool_response>
+{{ .Content }}
+</tool_response><|im_end|>
+{{ end }}{{ end }}<|im_start|>assistant
+"""

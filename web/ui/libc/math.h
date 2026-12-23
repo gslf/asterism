@@ -10,6 +10,7 @@
 #define isinf(x) __builtin_isinf(x)
 #define signbit(x) __builtin_signbit(x)
 
+__attribute__((import_module("env"), import_name("exp"))) double exp(double x);
 static inline double fabs(double x) { return __builtin_fabs(x); }
 static inline double floor(double x) { return __builtin_floor(x); }
 static inline double ceil(double x) { return __builtin_ceil(x); }

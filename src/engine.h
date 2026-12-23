@@ -29,6 +29,7 @@ typedef struct {
     double state_space_gb;      // disk space those states may take; the least recently used are deleted
     const char *hotlist;        // expert warm-start scores file: path, "auto" or "off"
     const char *route_trace;    // write routing trace for offline cache simulation (optional)
+    void (*weight_progress)(uint64_t loaded, uint64_t total); // resident weights only
     int verbose;
 } asterism_opts;
 
@@ -48,6 +49,8 @@ int engine_eot(asterism_engine *e);      // <|endoftext|>
 
 typedef struct {
     sampler_params sp;
+    struct q_routing *first_routing;  // optional, same position as first_logits
+    float *first_logits;  // optional caller-owned [engine_vocab()] buffer before sampling
     int max_tokens;
     int thinking_limit, thinking_end, thinking_nl;  // initial reasoning budget and delimiter tokens (0: no cap)
     const int32_t *stop_ids;

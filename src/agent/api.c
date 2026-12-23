@@ -29,6 +29,13 @@
 #include <strings.h>
 
 #include "../util.h"
+#include "../runtime.h"
+#include "../openai.h"
+#include "../server.h"
+#include "../update.h"
+#include <unistd.h>
+#include "../explore.h"
+#include <pthread.h>
 #include "allow.h"
 #include "changes.h"
 #include "api.h"
@@ -107,7 +114,43 @@ static bool name_ok(const char *n) {
 
 /* ---------------- state and settings ---------------- */
 
-static void state(http_conn *c, bool engine) {
+static void model_action(http_req *r, http_conn *c, runtime_action action, jval *b) {
+    const char *engine = json_str(json_get(b, "inference_engine"), "");
+    const char *id = json_str(json_get(b, "model_id"), "");
+    if (strncmp(r->remote, "127.", 4)) fail(c, 403, "model management is local only");
+    else if (action != MEASURE && !catalog_find(engine, id)) fail(c, 400, "unknown engine or model");
+    else {
+        const char *error = runtime_submit(action, engine, id);
+        if (error) fail(c, 409, error);
+        else ok(c);
+    }
+    json_free(b);
+}
+
+static void updates(http_req *r, http_conn *c, const char *action) {
+    char type[100];
+    if (strncmp(r->remote, "127.", 4) || !http_header(r, "Content-Type", type, sizeof(type)) ||
+        strncasecmp(type, "application/json", 16) || (type[16] && type[16] != ';')) {
+        fail(c, 403, "Use Settings on the server computer.");
+        return;
+    }
+    jval *b = body(r);
+    bool exiting = false;
+    const char *error = update_action(action, json_str(json_get(b, "version"), ""), &exiting);
+    json_free(b);
+    if (error) { fail(c, 409, error); return; }
+    jw w;
+    jw_init(&w);
+    jw_obj(&w);
+    jw_kint(&w, "pid", getpid());
+    if (!exiting) update_state(&w);
+    jw_obj_end(&w);
+    if (exiting) http_conn_close_after(c);
+    reply(c, 200, &w);
+    if (exiting) server_request_exit(strcmp(action, "stop") != 0);
+}
+
+static void state(http_req *r, http_conn *c) {
     settings st;
     settings_get(&st);
     project *ps;
@@ -118,16 +161,19 @@ static void state(http_conn *c, bool engine) {
     jw_obj(&w);
     jw_kstr(&w, "version", ASTERISM_VERSION);
     jw_kint(&w, "seq", (int64_t)ev_last());
-    jw_kstr(&w, "model_url", run_model_url());
-    jw_kbool(&w, "engine", engine);
+    runtime_state(&w);
+    if (!strncmp(r->remote, "127.", 4)) update_state(&w);
     jw_kstr(&w, "data", store_root());
     jw_kstr(&w, "home", os_home());
     jw_key(&w, "busy");
     jw_raw(&w, busy);
     jw_key(&w, "settings");
     jw_obj(&w);
+    jw_kstr(&w, "inference_engine", st.inference_engine);
+    jw_kstr(&w, "model_id", st.model_id);
     jw_kstr(&w, "mode", st.mode);
     jw_kstr(&w, "effort", st.effort);
+    sampling_fields(&w, &st, NULL, NULL);
     jw_kint(&w, "context", st.context);
     jw_kbool(&w, "sandbox_net", st.sandbox_net);
     jw_kstr(&w, "search_url", st.search_url);
@@ -184,10 +230,20 @@ static void state(http_conn *c, bool engine) {
     free(busy);
 }
 
-static void set_settings(http_req *r, http_conn *c, bool engine) {
+static void set_settings(http_req *r, http_conn *c) {
     jval *b = body(r);
     settings st;
     settings_get(&st);
+    if (json_get(b, "inference_engine") || json_get(b, "model_id")) {
+        model_action(r, c, ACTIVATE, b);
+        return;
+    }
+    bool tuning = json_get(b, "temperature") || json_get(b, "min_p") || json_get(b, "top_p") || json_get(b, "top_k");
+    if (tuning && !sampling_update(&st, b)) {
+        json_free(b);
+        fail(c, 400, "Expected temperature 0–2, min_p 0–1, top_p above 0 up to 1 and integer top_k 0–1024.");
+        return;
+    }
     set_str(st.mode, sizeof(st.mode), b, "mode");
     set_str(st.effort, sizeof(st.effort), b, "effort");
     const jval *ctx = json_get(b, "context");
@@ -232,8 +288,13 @@ static void set_settings(http_req *r, http_conn *c, bool engine) {
     }
     if (!mode_valid(st.mode) || !effort_valid(st.effort) || st.context < 4096) { fail(c, 400, "bad mode, effort or context"); return; }
     if (!settings_put(&st)) { fail(c, 500, "cannot save the settings"); return; }
+    if (tuning && !runtime_retune()) {
+        fail(c, 409, "Settings saved. Reactivate Ollama to apply min_p and top_k.");
+        ev_changed("settings");
+        return;
+    }
     ev_changed("settings");
-    state(c, engine);
+    state(r, c);
 }
 
 /* ---------------- projects ---------------- */
@@ -695,7 +756,7 @@ static void search(http_req *r, http_conn *c) {
 
 /* ---------------- dispatch ---------------- */
 
-void api_handle(http_req *r, http_conn *c, bool engine) {
+void api_handle(http_req *r, http_conn *c) {
     char path[1024];
     snprintf(path, sizeof(path), "%s", r->path);
     char *seg[8];
@@ -708,8 +769,28 @@ void api_handle(http_req *r, http_conn *c, bool engine) {
     }
     const bool get = !strcmp(r->method, "GET"), post = !strcmp(r->method, "POST");
     const char *what = nseg > 1 ? seg[1] : "";
-    if (!strcmp(what, "state") && get) state(c, engine);
-    else if (!strcmp(what, "settings") && post) set_settings(r, c, engine);
+    if (!strcmp(what, "state") && get) state(r, c);
+    else if (!strcmp(what, "openai") && nseg == 2 && (get || post)) openai_control(r, c);
+    else if (!strcmp(what, "updates") && post && nseg == 3) updates(r, c, seg[2]);
+    else if ((!strcmp(what, "downloads") || !strcmp(what, "readiness")) && get) {
+        jw w;
+        jw_init(&w);
+        if (!strcmp(what, "downloads")) runtime_downloads(&w);
+        else runtime_readiness(&w);
+        reply(c, 200, &w);
+    }
+    else if (!strcmp(what, "settings") && post) set_settings(r, c);
+    else if (!strcmp(what, "download") && post) model_action(r, c, DOWNLOAD, body(r));
+    else if (!strcmp(what, "benchmark") && post) model_action(r, c, MEASURE, NULL);
+    else if (!strcmp(what, "explore") && post) {
+        if (strncmp(r->remote, "127.", 4)) fail(c, 403, "token exploration is local only");
+        else {
+            jval *b = body(r);
+            explore_request(c, b);
+            json_free(b);
+        }
+    }
+    else if (!run_ready() && !get) fail(c, 409, "Wait for the model or activate one in Settings.");
     else if (!strcmp(what, "memory") && nseg == 4 && !strcmp(r->method, "DELETE")) {
         if (!memory_delete(seg[2], seg[3])) fail(c, 404, "no such memory");
         else {

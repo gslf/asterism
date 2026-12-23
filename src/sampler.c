@@ -1,7 +1,7 @@
 #define _GNU_SOURCE
 #include "sampler.h"
 
-#include <immintrin.h>
+#include "simd.h"
 #include <math.h>
 #include <stdbool.h>
 #include <stdlib.h>
@@ -156,8 +156,19 @@ int sampler_dist(sampler *s, float *logits, const int32_t *hist, int nh, const i
         *prob = s->prob;
         return 1;
     }
-    const float inv_t = 1.0f / p->temperature;
     int c = topk_f32(logits, s->vocab, p->top_k, s->idx);
+    *idx = s->idx;
+    *prob = s->prob;
+    return sampler_filter_sorted(s, logits, c);
+}
+
+int sampler_filter_sorted(sampler *s, const float *logits, int c) {
+    const sampler_params *p = &s->p;
+    if (p->temperature <= 0.0f) {
+        s->prob[0] = 1;
+        return 1;
+    }
+    const float inv_t = 1.0f / p->temperature;
     float m = logits[s->idx[0]];
     double sum = 0;
     for (int i = 0; i < c; i++) { s->prob[i] = expf((logits[s->idx[i]] - m) * inv_t); sum += s->prob[i]; }
@@ -178,8 +189,6 @@ int sampler_dist(sampler *s, float *logits, const int32_t *hist, int nh, const i
     double tot = 0;
     for (int i = 0; i < c; i++) tot += s->prob[i];
     for (int i = 0; i < c; i++) s->prob[i] = (float)(s->prob[i] / tot);
-    *idx = s->idx;
-    *prob = s->prob;
     return c;
 }
 

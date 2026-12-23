@@ -6,6 +6,6 @@
 
 #include "../http.h"
 
-void api_handle(http_req *r, http_conn *c, bool engine);
+void api_handle(http_req *r, http_conn *c);
 
 #endif

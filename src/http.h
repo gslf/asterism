@@ -30,6 +30,11 @@ void http_conn_close_after(http_conn *c);
 void http_conn_private(http_conn *c);                       // no CORS headers: other web sites may not read it
 void http_conn_header(http_conn *c, const char *line);      // one more header ("Name: value") for the next answer
 
+int http_response_status(const http_conn *c);
+typedef struct http_listener http_listener;
+http_listener *http_listen_local(int port, http_handler handler);
+void http_unlisten(http_listener *listener);
+
 int http_serve(const char *host, int port, http_handler h, void *ud, volatile int *stop);
 
 #endif
