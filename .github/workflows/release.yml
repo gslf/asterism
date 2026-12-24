@@ -26,6 +26,8 @@ jobs:
     runs-on: ubuntu-latest
     container: gcc:15.2.0-bookworm
     timeout-minutes: 40
+    env:
+      RELEASE_LIBS: -lm -lpthread -ldl -Wl,-Bstatic -luring -lpng16 -lturbojpeg -lz -lcrypto -Wl,-Bdynamic
     steps:
       - name: Install the tools
         run: |
@@ -58,11 +60,11 @@ jobs:
       - name: Build
         run: |
           make -j4 ARCH="$ARCH" WASM_CC=clang-21 WASM_LD=wasm-ld-21 CUDA=1 NVCC="nvcc -ccbin g++-12" \
-               LDLIBS="-lm -lpthread -ldl -Wl,-Bstatic -luring -lpng16 -lturbojpeg -lz -lcrypto -Wl,-Bdynamic"
+               LDLIBS="$RELEASE_LIBS"
           patchelf --set-rpath '$ORIGIN' asterism
       - name: Test
         run: |
-          make -j4 ARCH="$ARCH" tests/test_quant tests/test_chat_parse tests/test_forward tests/test_kernels tests/test_kernels_avx2 tests/test_threadpool
+          make -j4 ARCH="$ARCH" LDLIBS="$RELEASE_LIBS" tests/test_quant tests/test_chat_parse tests/test_forward tests/test_kernels tests/test_kernels_avx2 tests/test_threadpool
           ./tests/test_quant 1024 2048
           ./tests/test_chat_parse
           ./tests/test_forward
