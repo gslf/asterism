@@ -187,7 +187,7 @@ static void goal_bar(buf *b) {
 
 // the goal, then the plan: shown while the turn runs, and after it while steps are left
 void view_plan(buf *b) {
-    if (S.view != V_CHAT || S.loading) return;
+    if (S.loading) return;
     if (S.goal) goal_bar(b);
     const jval *plan = turn_plan();
     if (!plan || !plan->len) return;

@@ -65,13 +65,20 @@ int store_projects(project **out);                            // Chat first, the
 bool store_project_get(const char *id, project *p);
 bool store_project_find(const char *name_or_id, project *p);  // by id, or by name ignoring case
 bool store_project_put(const project *p);
-bool store_project_delete(const char *id);                    // with its sessions; the work folder stays
+bool store_project_accepts_new(const char *id);               // reject late writes during or after removal
+bool store_project_update(const project *p);                  // refuses to recreate a deleted project
+// Used by the project removal service. Always finish after a successful begin.
+bool store_project_begin_removal(const char *id);
+int store_sessions_for_removal(const char *id, session_info **out);  // -1 for an incomplete inventory
+bool store_project_finish_removal(const char *id, bool remove_record);
 
 int store_sessions(const char *project, session_info **out);  // newest first; project NULL = all; free(*out)
 bool store_session_get(const char *id, session_info *s);
 bool store_session_put(session_info *s);                      // also sets s->updated
 bool store_session_new(const char *project, const char *title, session_info *s);
 bool store_session_delete(const char *id);
+char *store_temp_dir(const char *id);                         // private to this session; os_rmtree and free after use
+bool store_save_attachment(const char *id, const char *name, const void *data, size_t len);
 char *store_files_dir(const char *id);                        // malloc'ed; a branch's is its origin's
 char *store_context_file(const char *id);                     // malloc'ed
 char *store_undo_dir(const char *id);                         // the files as they were before each turn (undo.c)

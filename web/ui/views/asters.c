@@ -57,7 +57,7 @@ static void aster_card(buf *b, const jval *a, double now) {
     buf_s(b, "</div><div class=\"abtn\">");
     buf_s(b, "<button class=\"btn\" data-a=\"aster-run\" data-v=\"");
     buf_esc(b, id);
-    buf_s(b, "\">Run now</button>");
+    buf_f(b, "\"%s>Run now</button>", inference_available() ? "" : " disabled title=\"Waiting for a model\"");
     if (*last && session_get(last)) {
         buf_s(b, "<button class=\"btn\" data-a=\"open\" data-v=\"");
         buf_esc(b, last);
@@ -74,7 +74,9 @@ static void aster_card(buf *b, const jval *a, double now) {
 void view_asters(buf *b) {
     buf_s(b, "<div class=\"page\">");
     if (!S.asters || !S.asters->len) {
-        buf_s(b, "<div class=\"none\">No asters</div></div>");
+        buf_s(b, "<div class=\"aster-empty\"><svg class=\"ico\" aria-hidden=\"true\"><use href=\"#i-mark\"/></svg>"
+                 "<h3>No scheduled tasks yet</h3><p>Create an aster to run a task on a schedule. "
+                 "Each run opens a session in the project you choose.</p></div></div>");
         return;
     }
     const double now = now_s();

@@ -1,6 +1,8 @@
 """Public routes, online port changes and metadata-only logs. Loopback only."""
 import concurrent.futures
 import json
+from pathlib import Path
+from urllib.error import HTTPError
 import socket
 import tempfile
 import threading
@@ -50,6 +52,16 @@ def free_port():
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         return sock.getsockname()[1]
+
+
+def completion(base, key, status=200, *, header="Authorization"):
+    headers = {header: "Bearer " + key if header == "Authorization" else key}
+    req = Request(base + "/v1/completions", data=b'{}', headers=headers)
+    try:
+        with urlopen(req, timeout=4) as response:
+            assert response.status == status
+    except HTTPError as exc:
+        assert exc.code == status
 
 
 def check(provider, data):
@@ -122,15 +134,47 @@ def check(provider, data):
         with urlopen(req, timeout=4) as response:
             assert response.status == 200
         assert "private-" not in json.dumps(api(web, ctrl))
+        api(web, ctrl, {"create_key": 42}, 400)
+        first = api(web, ctrl, {"create_key": "Desktop"})["secret"]
+        second = api(web, ctrl, {"create_key": "Laptop"})["secret"]
+        assert first != second and first.startswith("sk-ast-")
+        state = api(web, ctrl)
+        assert state["cli_keyed"] and state["keyed"]
+        one, two = state["keys"]
+        assert one == {"name": "Desktop", "id": first[-12:]}
+        assert two == {"name": "Laptop", "id": second[-12:]}
+        for key in ["private-key", first, second]:
+            completion(base, key)
+            assert key not in json.dumps(state) and key not in (Path(data) / "openai.json").read_text()
+        completion(base, second, header="x-api-key")
+        completion(base, "incorrect", 401)
+        api(web, ctrl, {"revoke_key": "unknown"}, 400)
+        api(web, ctrl, {"revoke_key": one["id"]})
+        completion(base, first, 401)
+        completion(base, second)
+        api(web, ctrl, dict(config, logging=False))
+    with serve(*args) as web:
+        state = api(web, ctrl)
+        assert state["keys"] == [two] and not state["cli_keyed"]
+        completion(base, "private-key", 401)
+        completion(base, first, 401)
+        completion(base, second)
+        api(web, ctrl, dict(config, port=0))
+        completion(web, second)
+        api(web, ctrl, {"revoke_key": two["id"]})
+        completion(web, second, 401)
+        api(web, "/v1/completions", {}, 401)
+        api(web, ctrl, config)
     with socket.socket() as occupied:
         occupied.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         occupied.bind(("127.0.0.1", port))
         occupied.listen()
         with serve(*args) as web:
-            assert api(web, ctrl)["failed"]
+            assert api(web, ctrl)["failed"] and api(web, ctrl)["keyed"]
             api(web, "/v1/models", status=404)
             assert not api(web, ctrl, dict(config, port=0))["failed"]
             assert api(web, "/v1/models")["data"][0]["id"] == SMALL
+            api(web, "/v1/completions", {}, 401)
 
 
 if __name__ == "__main__":

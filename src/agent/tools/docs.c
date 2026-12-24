@@ -84,11 +84,6 @@ static bool office(const tool_ctx *c, const char *in_filter, const char *to, con
     return ok;
 }
 
-static char *temp_dir(void) {
-    char tmpl[] = "/tmp/asterism-doc-XXXXXX";
-    return mkdtemp(tmpl) ? strdup(tmpl) : NULL;
-}
-
 static char *pdf_text(const tool_ctx *c, const char *abs, char **err) {
     const char *args[] = {"pdftotext", "-layout", "-enc", "UTF-8", abs, "-", NULL};
     char *out;
@@ -99,7 +94,7 @@ static char *pdf_text(const tool_ctx *c, const char *abs, char **err) {
 char *doc_text(const tool_ctx *c, const char *abs, char **err) {
     const doc_kind k = doc_kind_of(abs);
     if (k == DOC_PDF) return pdf_text(c, abs, err);
-    char *dir = temp_dir();
+    char *dir = store_temp_dir(c->session);
     if (!dir) { *err = tool_printf("error: cannot make a temporary folder"); return NULL; }
     char *text = NULL;
     if (k == DOC_SLIDES && office(c, NULL, "pdf", dir, abs, err)) {
@@ -166,7 +161,7 @@ bool doc_make(const tool_ctx *c, const char *abs, const char *content, char **er
     const doc_kind k = doc_kind_of(abs);
     const char *e = ext_of(abs);
     if (k == DOC_SLIDES) { *err = tool_printf("error: presentations cannot be written; write a PDF or Word document"); return false; }
-    char *dir = temp_dir();
+    char *dir = store_temp_dir(c->session);
     if (!dir) { *err = tool_printf("error: cannot make a temporary folder"); return false; }
     const bool sheet = k == DOC_SHEET;
     char *src = tool_printf("%s/document.%s", dir, sheet ? "csv" : "html");

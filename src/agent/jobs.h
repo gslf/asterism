@@ -12,6 +12,7 @@ int jobs_start(const char *sid, const char *cmd, char *const argv[], const char 
                size_t loglen, char *err, size_t errlen);
 char *jobs_text(const char *sid);         // the session's jobs, one per line, for the model
 bool jobs_stop(const char *sid, int id);  // false when there is no such job running
+bool jobs_forget(const char *sid);        // cancel commands and release their records before deleting their logs
 void jobs_shutdown(void);                 // the server stops: every job is stopped
 
 #endif

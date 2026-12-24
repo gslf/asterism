@@ -39,12 +39,13 @@ static void marked(buf *b, const char *text, const char *q) {
 void view_found(buf *b) {
     if (!S.query[0]) return;
     if (!S.found) { buf_s(b, "<div class=\"cnote\"><span class=\"spin\"></span></div>"); return; }
-    if (!S.found->len) { buf_s(b, "<div class=\"none\">No results</div>"); return; }
+    if (!S.found->len) { buf_s(b, "<div class=\"none\">No matching sessions</div>"); return; }
+    buf_f(b, "<div class=\"result-count\">%d result%s</div>", (int)S.found->len, S.found->len == 1 ? "" : "s");
     for (const jval *h = S.found->child; h; h = h->next) {
         const int n = (int)json_int(json_get(h, "n"), -1);
         const char *title = json_str(json_get(h, "title"), ""), *text = json_str(json_get(h, "text"), "");
         const jval *p = project_get(json_str(json_get(h, "project"), ""));
-        buf_s(b, "<div class=\"hit\" data-a=\"hit\" data-v=\"");
+        buf_s(b, "<button class=\"hit\" data-a=\"hit\" data-v=\"");
         buf_esc(b, json_str(json_get(h, "session"), ""));
         buf_f(b, ":%d\"><div class=\"htitle\">", n);
         marked(b, *title ? title : "New session", S.query);
@@ -60,15 +61,6 @@ void view_found(buf *b) {
             marked(b, text, S.query);
             buf_s(b, "</div>");
         }
-        buf_s(b, "</div>");
+        buf_s(b, "</button>");
     }
-}
-
-void view_search(buf *b) {
-    buf_s(b, "<div class=\"search\"><input id=\"find\" class=\"find\" type=\"search\" autocomplete=\"off\" "
-             "placeholder=\"Search all sessions\" data-focus value=\"");
-    buf_esc(b, S.query);
-    buf_s(b, "\"><div id=\"found\">");
-    view_found(b);
-    buf_s(b, "</div></div>");
 }

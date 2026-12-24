@@ -1,0 +1,36 @@
+/* Live model and endpoint diagnostics */
+.dashboard-line, .api-config, .api-routes { display:flex; align-items:center; flex-wrap:wrap; gap:10px 16px; }
+.dashboard-line > :first-child { margin-right:auto; }
+.dashboard-line { margin:6px 0; }
+.pulse, .api-banner { padding:12px 18px; border-radius:14px; background:var(--bg2); border:1px solid var(--line); font-variant-numeric:tabular-nums; }
+.call-grid { grid-template-columns:repeat(auto-fit,minmax(min(175px,100%),1fr)); }
+.call-grid .v { font-size:21px; }
+.host-grid { grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr)); }
+.api-banner strong { display:inline-flex; gap:7px; }
+.scheduler-grid { grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr)); }
+.mon > .sec:first-child { margin-top:0; }
+.pulse-rate { font-size:30px; font-weight:650; }
+.pulse-rate small { color:var(--fg2); font-weight:500; font-size:15px; }
+.pulse-chart { display:block; height:100px; width:100%; margin-top:4px; }
+.phase-list { display:grid; grid-template-columns:auto minmax(0,1fr) auto; gap:10px 18px; align-items:center; font-size:13px; font-variant-numeric:tabular-nums; }
+.phase-list .barbg { width:100%; overflow:hidden; }
+.phase-list > :nth-child(3n) { text-align:right; }
+.phase-list > :nth-child(5) .bar { background:#4c8bf5; }
+.phase-list > :nth-child(11) .bar { background:var(--fg2); }
+.api-config { padding-bottom:18px; font-size:14px; }
+.api-config input[name=port] { width:94px; }
+.api-config input:not([type=checkbox]) { border-radius:8px; border:1px solid var(--line); padding:6px 10px; background:var(--bg); }
+.api-config label { display:flex; gap:6px; align-items:center; }
+.api-config .mu { flex-basis:100%; }
+.api-config .btn { margin-left:auto; }
+.key-config { border-top:1px solid var(--line); padding:14px 0 8px; }
+.new-key { display:block; padding:12px; border-radius:8px; background:var(--code); overflow-wrap:anywhere; user-select:all; }
+.api-banner { margin-top:16px; }
+.api-stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(125px,1fr)); margin:18px 0; gap:14px; font-variant-numeric:tabular-nums; }
+.api-stats strong { font-size:21px; }
+.api-banner code { overflow-wrap:anywhere; font-size:16px; }
+.api-routes { margin:12px 0 24px; padding:14px 0; border-block:1px solid var(--line); }
+.api-log { margin-top:12px; }
+.api-log td { white-space:nowrap; }
+.api-log td.api-ok { color:var(--acc2); }
+.api-log td.api-error { color:var(--bad); }

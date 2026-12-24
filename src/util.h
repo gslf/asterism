@@ -18,7 +18,7 @@
 #endif
 
 #ifndef ASTERISM_VERSION
-#define ASTERISM_VERSION "2.3.0"
+#define ASTERISM_VERSION "2.4.0"
 #endif
 
 #define ASTERISM_MIN(a, b) ((a) < (b) ? (a) : (b))

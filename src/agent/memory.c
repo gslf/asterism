@@ -65,6 +65,8 @@ static void put_entry(jw *w, const jval *e) {
 }
 
 static bool save(const char *scope, const jval *all, const char *skip_id, jw *extra) {   // g_mu held
+    // Night work can finish after the project was removed.
+    if (strcmp(scope, "global") && strncmp(scope, "session:", 8) && !store_project_accepts_new(scope)) return false;
     jw w;
     jw_init(&w);
     jw_arr(&w);
@@ -74,7 +76,7 @@ static bool save(const char *scope, const jval *all, const char *skip_id, jw *ex
     jw_arr_end(&w);
     char *path = file_of(scope), *dir = strdup(path);
     *strrchr(dir, '/') = 0;
-    os_mkdirs(dir);
+    if (strncmp(scope, "session:", 8)) os_mkdirs(dir);   // never recreate a deleted session
     const bool ok = os_write_file(path, w.buf, w.len);
     jw_free(&w);
     free(path);
@@ -307,10 +309,11 @@ char *memory_json(const char *const *scopes, int n) {
     return w.buf;
 }
 
-void memory_delete_scope(const char *scope) {
+bool memory_delete_scope(const char *scope) {
     char *path = file_of(scope);
     pthread_mutex_lock(&g_mu);
-    os_rmtree(path);
+    bool ok = os_rmtree(path);
     pthread_mutex_unlock(&g_mu);
     free(path);
+    return ok;
 }

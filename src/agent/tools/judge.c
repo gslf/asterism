@@ -1,147 +1,6 @@
-// The command judge: tells without the model whether a shell command only reads, so it can run without asking.
-// It reads the command the way the shell does: words, quotes, pipes, lists (; && ||) and redirections. A command only
-// reads when every part of it is a known reader (cat, grep, ls, git status, ...) used without the options that write
-// or run programs, writes only to /dev/null, and names only files inside the work folder (or the session's files
-// folder) that are not places of keys. Anything it does not understand (expansions, subshells, here-documents,
-// background jobs, variables) is left to the user.
+// Require every command and redirection to satisfy the read-only policy.
 #define _GNU_SOURCE
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-
-#include "../os.h"
-#include "tools.h"
-
-#define MAX_TOKS 256
-
-typedef enum { T_WORD, T_SEP, T_IN, T_OUT } tkind;
-
-typedef struct {
-    tkind k;
-    char *s;      // the word as the shell sees it, quotes removed (T_IN / T_OUT: the target)
-    bool glob;    // has unquoted * ? [ or {
-} tok;
-
-typedef struct {
-    tok t[MAX_TOKS];
-    int n;
-} toks;
-
-static void toks_free(toks *t) {
-    for (int i = 0; i < t->n; i++) free(t->t[i].s);
-    t->n = 0;
-}
-
-static bool add(toks *t, tkind k, char *s, bool glob) {
-    if (t->n == MAX_TOKS) { free(s); return false; }
-    t->t[t->n++] = (tok){k, s, glob};
-    return true;
-}
-
-// A $ the shell leaves as it is: at the end of a word or a regular expression, as in grep 'x$' or "E42($|[^0-9])".
-static bool plain_dollar(char next) { return !next || strchr(" \t\n)|/];&\"", next); }
-
-// One word from *pp: quotes removed. False on what is not plain text: $ expansions, backquotes, parentheses.
-static bool word(const char **pp, char **out, bool *glob) {
-    const char *p = *pp;
-    size_t cap = strlen(p) + 1, n = 0;
-    char *w = malloc(cap);
-    *glob = false;
-    while (*p && !strchr(" \t\n;&|<>()", *p)) {
-        if (*p == '\'') {
-            const char *e = strchr(p + 1, '\'');
-            if (!e) goto bad;
-            memcpy(w + n, p + 1, (size_t)(e - p - 1));
-            n += (size_t)(e - p - 1);
-            p = e + 1;
-        } else if (*p == '"') {
-            for (p++; *p && *p != '"'; p++) {
-                if ((*p == '$' && !plain_dollar(p[1])) || *p == '`') goto bad;
-                if (*p == '\\' && p[1] && strchr("\"\\$`\n", p[1])) p++;
-                w[n++] = *p;
-            }
-            if (*p != '"') goto bad;
-            p++;
-        } else if (*p == '\\') {
-            if (!p[1]) goto bad;
-            w[n++] = p[1];
-            p += 2;
-        } else if ((*p == '$' && !plain_dollar(p[1])) || *p == '`') goto bad;
-        else {
-            if (strchr("*?[{", *p)) *glob = true;
-            w[n++] = *p++;
-        }
-    }
-    w[n] = 0;
-    *pp = p;
-    *out = w;
-    return true;
-bad:
-    free(w);
-    return false;
-}
-
-static bool lex(const char *s, toks *t) {
-    const char *p = s;
-    t->n = 0;
-    while (*p) {
-        if (*p == ' ' || *p == '\t') { p++; continue; }
-        if (*p == '#') { while (*p && *p != '\n') p++; continue; }
-        if (*p == '\n' || *p == ';') { p++; if (!add(t, T_SEP, NULL, false)) return false; continue; }
-        if ((p[0] == '&' && p[1] == '&') || (p[0] == '|' && p[1] == '|') || (p[0] == '|' && p[1] == '&')) {
-            p += 2;
-            if (!add(t, T_SEP, NULL, false)) return false;
-            continue;
-        }
-        if (*p == '|') { p++; if (!add(t, T_SEP, NULL, false)) return false; continue; }
-        // redirections: [N]> [N]>> [N]>| &> &>> [N]>&M [N]<
-        const char *q = p;
-        while (*q >= '0' && *q <= '9') q++;
-        const bool amp = *p == '&' && q == p && p[1] == '>';
-        if (amp) q = p + 1;
-        if (*q == '>' || *q == '<') {
-            const bool out = *q == '>';
-            q++;
-            if (!out && (*q == '<' || *q == '>' || *q == '&')) return false;   // here-documents, <>, <&
-            if (out && (*q == '>' || *q == '|')) q++;
-            if (out && *q == '&' && !amp) {   // >&M: to another descriptor
-                q++;
-                if (*q < '0' || *q > '9') return false;
-                while (*q >= '0' && *q <= '9') q++;
-                p = q;
-                continue;
-            }
-            while (*q == ' ' || *q == '\t') q++;
-            char *w = NULL;
-            bool g;
-            if (!word(&q, &w, &g)) return false;
-            if (!*w) { free(w); return false; }
-            p = q;
-            if (!add(t, out ? T_OUT : T_IN, w, g)) return false;
-            continue;
-        }
-        if (*p == '&' || *p == '(' || *p == ')' || *p == '<' || *p == '>') return false;   // jobs, subshells
-        char *w;
-        bool g;
-        if (!word(&p, &w, &g)) return false;
-        if (!add(t, T_WORD, w, g)) return false;
-    }
-    return true;
-}
-
-/* ---------------- what each command may do ---------------- */
-
-typedef enum { P_PATHS, P_TEXT, P_PATTERN, P_CD, P_FIND, P_GIT, P_SED, P_AWK, P_JQ, P_COMMAND } policy;
-
-typedef struct {
-    const char *name;
-    policy pol;
-    const char *arg_opts;   // options whose value is the next word: " -n -c --lines " (spaces around each)
-    const char *path_opts;  // options whose value is a file
-    const char *bad;        // options that write or run programs: whole words, or "=" prefixes for long ones
-    const char *bad_short;  // short option letters that do the same, also inside clusters like -rno
-    int max_pos;            // positionals allowed (0 = any)
-} rule;
+#include "judge/internal.h"
 
 static const rule RULES[] = {
     {"cat", P_PATHS, NULL, NULL, NULL, NULL, 0},
@@ -219,173 +78,6 @@ static const rule RULES[] = {
     {"date", P_TEXT, " -d --date -r --reference ", NULL, " -s --set -f --file ", "sf", 0},
 };
 
-typedef struct {
-    const tool_ctx *c;
-    char base[4096];   // where relative paths start: the work folder, or where cd went
-} judge;
-
-static bool in_list(const char *list, const char *w) {   // w is one of the words of " a b c "
-    if (!list) return false;
-    const size_t n = strlen(w);
-    for (const char *p = strstr(list, w); p; p = strstr(p + 1, w))
-        if (p > list && p[-1] == ' ' && p[n] == ' ') return true;
-    return false;
-}
-
-static bool bad_option(const rule *r, const char *w) {
-    if (in_list(r->bad, w)) return true;
-    const char *eq = strchr(w, '=');
-    if (eq && r->bad) {   // --output=x
-        char head[64];
-        snprintf(head, sizeof(head), "%.*s", (int)(eq - w), w);
-        if (in_list(r->bad, head)) return true;
-    }
-    if (w[0] == '-' && w[1] != '-' && r->bad_short)
-        for (const char *p = w + 1; *p; p++)
-            if (strchr(r->bad_short, *p)) return true;
-    return false;
-}
-
-// A file named by the command: inside the work or files folder, and not a place of keys. A glob is judged by the
-// folder it starts in.
-static bool path_ok(judge *j, const char *w, bool glob) {
-    if (!*w || !strcmp(w, "-")) return true;
-    char part[4096];
-    snprintf(part, sizeof(part), "%s", w);
-    if (glob) {
-        char *g = part + strcspn(part, "*?[{");
-        *g = 0;
-        char *slash = strrchr(part, '/');
-        if (slash) slash[slash == part ? 1 : 0] = 0;
-        else part[0] = 0;
-    }
-    char *abs = os_abspath(*part ? part : ".", j->base);
-    const bool ok = tool_inside(j->c, abs) && !tool_secret(abs);
-    free(abs);
-    return ok;
-}
-
-// git: only the subcommands that read, and only their reading forms
-static bool git_ok(judge *j, tok *w, int n) {
-    int i = 1;
-    for (; i < n; i++) {   // options before the subcommand
-        const char *a = w[i].s;
-        if (!strcmp(a, "--no-pager") || !strcmp(a, "-P") || !strcmp(a, "--no-optional-locks")) continue;
-        if (!strcmp(a, "-C") && i + 1 < n) {
-            if (!path_ok(j, w[i + 1].s, w[i + 1].glob)) return false;
-            char *abs = os_abspath(w[i + 1].s, j->base);
-            snprintf(j->base, sizeof(j->base), "%s", abs);
-            free(abs);
-            i++;
-            continue;
-        }
-        if (a[0] == '-') return false;   // -c, --exec-path, --git-dir ...
-        break;
-    }
-    if (i == n) return true;   // git alone prints its help
-    const char *sub = w[i].s;
-    static const char *const READ[] = {"status", "log", "diff", "show", "rev-parse", "ls-files", "ls-tree", "blame",
-                                       "describe", "shortlog", "cat-file", "grep", "rev-list", "whatchanged", "help",
-                                       "version", "merge-base", "name-rev", "count-objects"};
-    bool known = false;
-    for (size_t k = 0; k < sizeof(READ) / sizeof(READ[0]); k++) known |= !strcmp(sub, READ[k]);
-    const int first = i + 1;
-    if (!known) {
-        if (!strcmp(sub, "branch") || !strcmp(sub, "tag")) {
-            static const char *const LIST[] = {"-a", "-r", "-v", "-vv", "-l", "--list", "--all", "--remotes",
-                                               "--verbose", "--show-current", "--merged", "--no-merged", "--contains",
-                                               "-n"};
-            bool listing = !strcmp(sub, "branch");   // git tag NAME makes a tag; git branch NAME a branch
-            for (int k = first; k < n; k++) {
-                const char *a = w[k].s;
-                bool ok = !strncmp(a, "--sort=", 7) || !strncmp(a, "--format=", 9);
-                for (size_t m = 0; m < sizeof(LIST) / sizeof(LIST[0]); m++) ok |= !strcmp(a, LIST[m]);
-                if (!strcmp(a, "-l") || !strcmp(a, "--list")) listing = true;
-                if (!ok && (a[0] == '-' || !listing)) return false;
-                if (!ok && !strcmp(sub, "branch") && k == first) return false;
-            }
-            return true;
-        }
-        if (!strcmp(sub, "remote")) return first == n || !strcmp(w[first].s, "-v") || !strcmp(w[first].s, "show") ||
-                                           !strcmp(w[first].s, "get-url");
-        if (!strcmp(sub, "stash") || !strcmp(sub, "reflog") || !strcmp(sub, "worktree"))
-            return first < n && (!strcmp(w[first].s, "list") || !strcmp(w[first].s, "show"));
-        if (!strcmp(sub, "config")) {
-            for (int k = first; k < n; k++)
-                if (!strcmp(w[k].s, "--get") || !strcmp(w[k].s, "--list") || !strcmp(w[k].s, "-l") ||
-                    !strcmp(w[k].s, "--get-regexp") || !strcmp(w[k].s, "--get-all"))
-                    return true;
-            return false;
-        }
-        return false;
-    }
-    for (int k = first; k < n; k++) {
-        const char *a = w[k].s;
-        if (!strncmp(a, "--output", 8) || !strcmp(a, "--ext-diff") || !strncmp(a, "--open-files-in-pager", 21) ||
-            !strcmp(a, "-O"))
-            return false;
-    }
-    return true;
-}
-
-// find: start folders inside, and no action that runs or deletes
-static bool find_ok(judge *j, tok *w, int n) {
-    int i = 1;
-    for (; i < n && w[i].s[0] != '-' && strcmp(w[i].s, "(") && strcmp(w[i].s, "!"); i++)
-        if (!path_ok(j, w[i].s, w[i].glob)) return false;
-    static const char *const BAD[] = {"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf",
-                                      "-fls"};
-    for (; i < n; i++)
-        for (size_t k = 0; k < sizeof(BAD) / sizeof(BAD[0]); k++)
-            if (!strcmp(w[i].s, BAD[k])) return false;
-    return true;
-}
-
-// a sed script that only prints, deletes and substitutes (no w, W, e, r, R, a, i, c)
-static bool sed_script_ok(const char *s) {
-    const char *p = s;
-    for (;;) {
-        while (*p && strchr(" \t\n;{}!", *p)) p++;
-        if (!*p) return true;
-        for (int a = 0; a < 2; a++) {   // up to two addresses
-            if (*p == '/') {
-                for (p++; *p && *p != '/'; p++) if (*p == '\\' && p[1]) p++;
-                if (*p != '/') return false;
-                p++;
-            } else while ((*p >= '0' && *p <= '9') || *p == '$' || *p == '~' || *p == '+') p++;
-            if (*p != ',') break;
-            p++;
-        }
-        while (*p == ' ' || *p == '!') p++;
-        const char c = *p;
-        if (!c) return true;
-        p++;
-        if (strchr("pdDqQnN=lgGhHxzP", c)) continue;
-        if (c == 's' || c == 'y') {
-            const char d = *p;
-            if (!d || d == '\\' || d == '\n') return false;
-            p++;
-            for (int part = 0; part < 2; part++) {
-                for (; *p && *p != d; p++) if (*p == '\\' && p[1]) p++;
-                if (*p != d) return false;
-                p++;
-            }
-            for (; *p && !strchr(" \t\n;}", *p); p++)
-                if (c == 'y' || !strchr("gpiImM0123456789", *p)) return false;   // w and e write or run
-            continue;
-        }
-        return false;
-    }
-}
-
-// an awk program that does not run commands or write files: no system, getline or pipes, and every > a comparison
-static bool awk_program_ok(const char *s) {
-    if (strstr(s, "system") || strstr(s, "getline") || strchr(s, '|') || strstr(s, "close")) return false;
-    for (const char *p = strchr(s, '>'); p; p = strchr(p + 1, '>'))
-        if (p[1] != '=') return false;
-    return true;
-}
-
 static bool simple_ok(judge *j, tok *w, int n) {
     if (!n) return true;
     const char *name = w[0].s;
@@ -394,8 +86,8 @@ static bool simple_ok(judge *j, tok *w, int n) {
     for (size_t i = 0; i < sizeof(RULES) / sizeof(RULES[0]) && !r; i++)
         if (!strcmp(RULES[i].name, name)) r = &RULES[i];
     if (!r) return false;
-    if (r->pol == P_GIT) return git_ok(j, w, n);
-    if (r->pol == P_FIND) return find_ok(j, w, n);
+    if (r->pol == P_GIT) return judge_git_ok(j, w, n);
+    if (r->pol == P_FIND) return judge_find_ok(j, w, n);
     if (r->pol == P_COMMAND) return n >= 2 && (!strcmp(w[1].s, "-v") || !strcmp(w[1].s, "-V"));
     bool opts = true, pattern_given = false, first_pos = true;
     int npos = 0;
@@ -403,24 +95,24 @@ static bool simple_ok(judge *j, tok *w, int n) {
         const char *a = w[i].s;
         if (opts && !strcmp(a, "--")) { opts = false; continue; }
         if (opts && a[0] == '-' && a[1]) {
-            if (bad_option(r, a)) return false;
+            if (judge_bad_option(r, a)) return false;
             if (!strcmp(a, "-e") || !strcmp(a, "--regexp") || !strncmp(a, "--regexp=", 9) || !strcmp(a, "-f") ||
                 !strcmp(a, "--file") || !strncmp(a, "--file=", 7) || (a[1] == 'e' && a[2] && r->pol == P_PATTERN))
                 pattern_given = true;
             if (r->pol == P_SED && (!strcmp(a, "-e") || !strcmp(a, "--expression"))) {
-                if (i + 1 >= n || !sed_script_ok(w[i + 1].s)) return false;
+                if (i + 1 >= n || !judge_sed_script_ok(w[i + 1].s)) return false;
                 pattern_given = true;
                 i++;
                 continue;
             }
             if (r->pol == P_SED && !strncmp(a, "--expression=", 13)) {
-                if (!sed_script_ok(a + 13)) return false;
+                if (!judge_sed_script_ok(a + 13)) return false;
                 pattern_given = true;
                 continue;
             }
-            if (in_list(r->arg_opts, a) || in_list(r->path_opts, a)) {
+            if (judge_in_list(r->arg_opts, a) || judge_in_list(r->path_opts, a)) {
                 if (i + 1 >= n) return false;
-                if (in_list(r->path_opts, a) && !path_ok(j, w[i + 1].s, w[i + 1].glob)) return false;
+                if (judge_in_list(r->path_opts, a) && !judge_path_ok(j, w[i + 1].s, w[i + 1].glob)) return false;
                 if (r->pol == P_JQ && (!strcmp(a, "--arg") || !strcmp(a, "--argjson"))) i++;   // name and value
                 i++;
             }
@@ -429,14 +121,14 @@ static bool simple_ok(judge *j, tok *w, int n) {
         if (r->pol == P_TEXT) continue;
         if (first_pos && (r->pol == P_PATTERN || r->pol == P_JQ || r->pol == P_SED || r->pol == P_AWK) && !pattern_given) {
             first_pos = false;
-            if (r->pol == P_SED && !sed_script_ok(a)) return false;
-            if (r->pol == P_AWK && !awk_program_ok(a)) return false;
+            if (r->pol == P_SED && !judge_sed_script_ok(a)) return false;
+            if (r->pol == P_AWK && !judge_awk_program_ok(a)) return false;
             continue;
         }
         if (r->pol == P_AWK && strchr(a, '=')) continue;   // var=value between the files
         first_pos = false;
         if (r->max_pos && ++npos > r->max_pos) return false;
-        if (!path_ok(j, a, w[i].glob)) return false;
+        if (!judge_path_ok(j, a, w[i].glob)) return false;
         if (r->pol == P_CD) {
             char *abs = os_abspath(a, j->base);
             snprintf(j->base, sizeof(j->base), "%s", abs);
@@ -450,8 +142,8 @@ static bool simple_ok(judge *j, tok *w, int n) {
 
 bool judge_reads_only(const tool_ctx *c, const char *cmd) {
     toks t = {.n = 0};
-    if (!cmd || !*cmd || !lex(cmd, &t)) {
-        toks_free(&t);
+    if (!cmd || !*cmd || !judge_lex(cmd, &t)) {
+        judge_toks_free(&t);
         return false;
     }
     judge j = {.c = c};
@@ -467,8 +159,8 @@ bool judge_reads_only(const tool_ctx *c, const char *cmd) {
         }
         if (t.t[i].k == T_WORD) words[nw++] = t.t[i];
         else if (t.t[i].k == T_OUT) ok = !strcmp(t.t[i].s, "/dev/null");
-        else ok = path_ok(&j, t.t[i].s, t.t[i].glob);
+        else ok = judge_path_ok(&j, t.t[i].s, t.t[i].glob);
     }
-    toks_free(&t);
+    judge_toks_free(&t);
     return ok;
 }

@@ -4,8 +4,8 @@
 //   main.c      the exports app.js calls; each ends by drawing what changed (render.c)
 //   state.c     loading data from the server, the event stream, timers, toasts
 //   events.c    applying server events to the state
-//   session.c   the open session: open, draft, send, stop, approve, attachments
-//   actions.c   what the user's clicks do (data-a attributes in the HTML)
+//   session/    loading sessions, drafts, commands and search (session.c owns current state)
+//   actions/    form handlers grouped by feature and routed by actions.c
 //   render.c    which regions of the page to draw again
 //   views/      HTML for each part of the page;  text/  strings, Markdown, formatting
 #ifndef UI_APP_H
@@ -18,14 +18,14 @@
 #include "../../src/json.h"
 #include "text/buf.h"
 
-typedef enum { V_CHAT, V_ASTERS, V_SETTINGS, V_MONITOR, V_API, V_EXPLORE, V_SEARCH } view_id;
-typedef enum { M_NONE, M_PROJECT, M_ASTER } modal_id;
+typedef enum { V_CHAT, V_ASTERS, V_SETTINGS, V_MONITOR, V_API, V_EXPLORE } view_id;
+typedef enum { M_NONE, M_PROJECT, M_ASTER, M_API_KEY, M_HELP } modal_id;
 
 // regions of the page to draw again, in S.dirty
 enum {
     R_SIDE = 1 << 0,      // the sidebar
     R_HEAD = 1 << 1,      // the header
-    R_VIEW = 1 << 2,      // the main area, whole
+    R_VIEW = 1 << 2,      // the open tool panel
     R_HIST = 1 << 3,      // the messages of the open session
     R_LIVE = 1 << 4,      // the reply being written, approvals, errors
     R_STATUS = 1 << 5,    // the "working" line only
@@ -42,7 +42,8 @@ enum {
     R_DOWNLOADS = 1 << 16,
     R_UPDATES = 1 << 17,
     R_API = 1 << 18,
-    R_ALL = (1 << 19) - 1,
+    R_THREAD = 1 << 19,   // chat content, independently of any open panel
+    R_ALL = (1 << 20) - 1,
 };
 
 // data to load again, in S.refetch
@@ -93,7 +94,7 @@ typedef struct {
     // what is on screen
     view_id view;
     modal_id modal;
-    char modal_id[32];     // the project or aster being edited, "" for a new one
+    char modal_id[32];     // help topic, project or aster being edited, "" for a new one
     char modal_err[400];
     unsigned dirty;        // R_*
     int redraw[MAX_REDRAW], nredraw;   // message blocks to draw again
@@ -165,7 +166,7 @@ typedef struct {
     char query[200];
     jval *found;
     int query_n, reveal;
-    jval *api;
+    jval *api, *api_secret;
     int api_epoch;
     bool api_down, polling_api, saving_api, errors_only;
     // the monitor's history
@@ -203,10 +204,12 @@ void toast_add(const char *text, const char *session, bool error);
 double now_s(void);
 bool idset_has(const idset *s, const char *id);
 void idset_put(idset *s, const char *id, bool on);
+int project_session_count(const char *id);
 const jval *project_get(const char *id);
 const jval *session_get(const char *id);
 const char *setting(const char *key);
 bool has_monitor(void);
+bool inference_available(void);
 void go_view(view_id v);
 void js_op(const char *op, const char *arg);           // js_do with C strings
 void save_pref(const char *key, const char *value);    // kept by the browser for next time
@@ -218,7 +221,7 @@ void jpush(jval *arr, jval *v);
 /* events.c */
 void app_event(const char *json);
 
-/* session.c */
+/* session.c and session/ */
 void reload_session(void);
 void open_session(const char *id);
 void open_draft(const char *project);

@@ -40,7 +40,7 @@ void aster_clear(aster *a);
 // Create (empty id) or update from JSON fields; checks the schedule, project, when and mode. Returns the id.
 bool aster_set(const char *id, const jval *fields, char out_id[32], char *err, size_t errlen);
 bool aster_delete(const char *id);
-void asters_delete_project(const char *project);
+bool asters_delete_project(const char *project);
 bool aster_run_now(const char *id, char *err, size_t errlen);
 void aster_json(jw *w, const aster *a);
 

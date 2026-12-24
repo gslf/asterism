@@ -3,16 +3,16 @@
 CC      ?= gcc
 ARCH    ?= -march=native
 CFLAGS  ?= -O3 $(ARCH) -std=gnu23 -fopenmp -Wall -Wextra -Wno-unused-parameter -fno-strict-aliasing -g
-LDLIBS  = -lm -lpthread -luring -ldl -lpng -lturbojpeg
+LDLIBS  = -lm -lpthread -luring -ldl -lpng -lturbojpeg -lcrypto
 
-SRC = src/main.c src/engine.c src/model_fwd.c src/server.c src/http.c src/chat.c src/json.c src/gguf.c \
-      src/gpu.c src/quant.c src/quant_vnni.c src/tokenizer.c src/sampler.c src/threadpool.c src/expert_cache.c src/diag.c \
-      src/safetensors.c src/convert.c src/util.c src/vision.c src/catalog.c src/fetch.c src/hardware.c src/runtime.c src/openai.c src/monitor.c src/gpu_metrics.c src/update.c src/backend.c src/explore.c $(AGENT)
-# the assistant: projects, sessions, tools, permissions, asters, Telegram, terminal client (src/agent)
-AGENT_CORE = $(filter-out src/agent/cli.c src/agent/agent.c src/agent/api.c,$(wildcard src/agent/*.c src/agent/tools/*.c))
-AGENT = $(wildcard src/agent/*.c src/agent/tools/*.c)
+# The desktop launcher has its own entry point and links only the HTTP client.
+AGENT = $(wildcard src/agent/*.c src/agent/*/*.c src/agent/tools/*/*.c)
+AGENT_CORE = $(filter-out src/agent/cli.c src/agent/terminal/% src/agent/agent.c src/agent/api.c src/agent/api/%,$(AGENT))
+MODULES = $(filter-out src/agent/%,$(wildcard src/*/*.c))
+SRC = $(filter-out src/launcher.c,$(wildcard src/*.c)) $(MODULES) $(AGENT)
 OBJ = $(SRC:src/%.c=build/%.o)
-HDR = $(wildcard src/*.h src/agent/*.h src/agent/tools/*.h)
+CORE_OBJ = $(filter-out build/main.o,$(OBJ))
+HDR = $(wildcard src/*.h src/*/*.h src/agent/*/*.h src/agent/tools/*/*.h)
 
 # the web UI: C compiled to WebAssembly with clang and wasm-ld (package lld), no C library
 WASM_CC ?= clang
@@ -34,25 +34,28 @@ libasterism_cuda.so: src/cuda_head.cu src/cuda_experts.cuh src/cuda_prefill.cuh 
 
 all: asterism
 
-asterism-launch: src/launcher.c src/release.h src/agent/hclient.c src/agent/hclient.h src/util.h
+asterism-launch: src/launcher.c src/desktop.h src/release.h src/agent/hclient.c src/agent/hclient.h src/util.h
 	$(CC) -O2 -std=gnu2x -Wall -Wextra -o $@ src/launcher.c src/agent/hclient.c
 
 asterism: $(OBJ) | asterism-launch
 	$(CC) $(CFLAGS) -o $@ $(OBJ) $(LDLIBS)
 
-build/%.o: src/%.c $(HDR)
+# Track private headers per object so a local change stays local.
+-include $(OBJ:.o=.d) $(UI_OBJ:.o=.d)
+
+build/%.o: src/%.c Makefile
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -c $< -o $@
+	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
 
 build/agent/tools/ui.o tests/test_agent: src/agent/tools/ui.py
 build/agent/tools/shell.o tests/test_agent: src/agent/tools/terminal.py
 
-build/server.o: src/server.c $(HDR) web/index.html web/style.css web/app.js build/app.wasm
-	$(CC) $(CFLAGS) --embed-dir=build -c $< -o $@
+build/server.o: src/server.c Makefile web/index.html $(wildcard web/styles/*.css web/bridge/*.js) build/app.wasm
+	$(CC) $(CFLAGS) --embed-dir=build -MMD -MP -c $< -o $@
 
-build/wasm/%.o: %.c $(UI_HDR)
+build/wasm/%.o: %.c Makefile
 	@mkdir -p $(dir $@)
-	$(WASM_CC) $(WASM_CFLAGS) -c $< -o $@
+	$(WASM_CC) $(WASM_CFLAGS) -MMD -MP -c $< -o $@
 
 build/app.wasm: $(UI_OBJ)
 	$(WASM_LD) --no-entry --allow-undefined --initial-memory=1048576 -z stack-size=262144 --strip-all -o $@ $(UI_OBJ)
@@ -60,7 +63,7 @@ build/app.wasm: $(UI_OBJ)
 build/backend.o: src/qwen2.5.Modelfile src/backend.sh src/ollama.ps1
 build/catalog.o: models.json
 
-build/tokenizer.o: src/unicode_tables.inc
+build/tokenizer/unicode.o: src/unicode_tables.inc
 
 tools/hwprobe: tools/hwprobe.c
 	$(CC) -O3 $(ARCH) -pthread -o $@ $< -luring
@@ -78,7 +81,7 @@ test: asterism tests/test_quant tests/test_tokenizer tests/test_chat tests/test_
 	python3 tests/code_eval.py --selftest
 
 # Compile a second real release for the offline installer and restart test.
-VERSION_OBJ = build/main.o build/server.o build/update.o build/agent/api.o build/agent/mcp.o build/fetch.o build/convert.o
+VERSION_OBJ := $(patsubst src/%.c,build/%.o,$(shell grep -l ASTERISM_VERSION $(SRC)))
 build/next/%.o: src/%.c build/%.o
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) --embed-dir=build -DASTERISM_VERSION='"999998.0.0"' -c $< -o $@
@@ -109,43 +112,34 @@ tests/test_agent: tests/test_agent.c $(AGENT_CORE) src/json.c src/util.c $(HDR)
 tests/test_ui: tests/test_ui.c $(UI_TEST_SRC) $(UI_HDR)
 	$(CC) $(CFLAGS) -o $@ tests/test_ui.c $(UI_TEST_SRC) -lm
 
-tests/test_chat: tests/test_chat.c src/chat.c src/json.c src/util.c
-	$(CC) $(CFLAGS) -o $@ $^ -lm
+CHAT_SRC = src/chat.c $(wildcard src/chat/*.c src/chat/*.h) src/chat.h src/json.c src/util.c
+QUANT_SRC = src/quant.c src/quant_vnni.c $(wildcard src/quant/*.c src/quant/*.h src/quant/*.inc) src/quant.h src/util.c
+TOKENIZER_SRC = src/tokenizer.c $(wildcard src/tokenizer/*.c src/tokenizer/*.h) src/tokenizer.h src/unicode_tables.inc
 
-tests/test_chat_parse: tests/test_chat_parse.c src/chat.c src/json.c src/util.c
-	$(CC) $(CFLAGS) -o $@ $^ -lm
+tests/test_chat tests/test_chat_parse: tests/test_%: tests/test_%.c $(CHAT_SRC)
+	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^) -lm
 
-tests/test_quant: tests/test_quant.c src/quant.c src/quant_vnni.c src/util.c
-	$(CC) $(CFLAGS) -o $@ $^ -lm
+tests/test_quant tests/test_kernels: tests/test_%: tests/test_%.c $(QUANT_SRC)
+	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^) -lm
 
-tests/test_kernels: tests/test_kernels.c src/quant.c src/quant_vnni.c src/util.c
-	$(CC) $(CFLAGS) -o $@ $^ -lm
+tests/test_kernels_avx2: tests/test_kernels.c $(QUANT_SRC)
+	$(CC) $(CFLAGS) -mno-avxvnni -mno-avx512vnni -o $@ $(filter %.c,$^) -lm
 
-tests/test_kernels_avx2: tests/test_kernels.c src/quant.c src/quant_vnni.c src/util.c
-	$(CC) $(CFLAGS) -mno-avxvnni -mno-avx512vnni -o $@ $^ -lm
-
-tests/test_threadpool: tests/test_threadpool.c src/threadpool.c
+tests/test_threadpool: tests/test_threadpool.c src/threadpool.c src/threadpool/topology.c
 	$(CC) $(CFLAGS) -o $@ $^ -lpthread
 
-tests/test_forward: tests/test_forward.c $(HDR) src/gpu.c src/model_fwd.c src/quant.c src/quant_vnni.c src/threadpool.c src/util.c
-	$(CC) $(CFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ tests/test_forward.c src/gpu.c src/quant.c src/quant_vnni.c src/threadpool.c src/util.c -lm -lpthread -ldl
-
-build/test_hardware build/test_pixels: build/test_%: tests/test_%.c $(filter-out build/main.o,$(OBJ))
+# Exercise the same objects as the application, including ISA-specific kernels.
+tests/test_forward tests/test_vision: tests/test_%: tests/test_%.c $(CORE_OBJ)
 	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS)
 
-# Optional real-model checks (see tests/test_spec.c).
-build/test_spec: tests/test_spec.c $(addprefix build/,catalog.o engine.o model_fwd.o chat.o json.o gguf.o gpu.o quant.o quant_vnni.o tokenizer.o sampler.o threadpool.o expert_cache.o diag.o util.o vision.o)
+build/test_hardware build/test_pixels build/test_spec: build/test_%: tests/test_%.c $(CORE_OBJ)
 	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS)
 
-# the vision encoder on one picture, for tests/ref_vision.py (needs the converted vision weights)
-tests/test_vision: tests/test_vision.c src/vision.c src/gguf.c src/gpu.c src/model_fwd.c src/quant.c src/quant_vnni.c src/threadpool.c src/util.c $(HDR)
-	$(CC) $(CFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ tests/test_vision.c src/vision.c src/gguf.c src/gpu.c src/quant.c src/quant_vnni.c src/threadpool.c src/util.c -lm -lpthread -ldl -lpng -lturbojpeg
+tests/test_tokenizer: tests/test_tokenizer.c $(TOKENIZER_SRC) src/json.c src/util.c
+	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^) -lm
 
-tests/test_tokenizer: tests/test_tokenizer.c src/tokenizer.c src/json.c src/util.c
-	$(CC) $(CFLAGS) -o $@ $^ -lm
-
-tests/bench_matvec: tests/bench_matvec.c src/quant.c src/quant_vnni.c src/threadpool.c src/util.c
-	$(CC) $(CFLAGS) -o $@ $^ -lm -lpthread
+tests/bench_matvec: tests/bench_matvec.c $(QUANT_SRC) src/threadpool.c src/threadpool/topology.c
+	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^) -lm -lpthread
 
 clean:
 	rm -rf build asterism asterism-launch libasterism_cuda.so tests/test_quant tests/test_tokenizer tests/test_chat tests/test_chat_parse tests/test_forward tests/test_kernels tests/test_kernels_avx2 tests/test_threadpool tests/bench_matvec tools/hwprobe tests/test_agent tests/test_ui tests/test_vision

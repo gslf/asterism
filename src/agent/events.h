@@ -13,6 +13,7 @@
 uint64_t ev_emit(const char *session, const char *json);
 // Shorthand for {"type":"changed","what":what}: a list (projects, sessions, asters, settings) changed.
 void ev_changed(const char *what);
+void ev_forget(const char *session);   // discard replay data for a deleted session
 
 // The next event after `after` for `session` (NULL = all), waiting up to timeout_ms.
 // Returns a malloc'ed JSON text with "seq" set and stores its number in *seq; NULL on timeout, with *seq set to

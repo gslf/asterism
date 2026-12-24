@@ -33,12 +33,15 @@ set(ASTERISM_ARCH "${default_arch}" CACHE STRING "CPU architecture flags")
 add_compile_options(-std=gnu2x ${ASTERISM_ARCH} -fno-strict-aliasing -Wall -Wextra -Wno-unused-parameter)
 find_package(OpenMP REQUIRED)
 find_package(Threads REQUIRED)
-# the assistant: projects, sessions, tools, permissions, asters, Telegram, terminal client
-file(GLOB ASTERISM_AGENT CONFIGURE_DEPENDS src/agent/*.c src/agent/tools/*.c)
-add_library(asterism_core STATIC
-    src/engine.c src/model_fwd.c src/server.c src/http.c src/chat.c src/json.c
-    src/gpu.c src/gguf.c src/quant.c src/quant_vnni.c src/tokenizer.c src/sampler.c src/threadpool.c
-    src/expert_cache.c src/diag.c src/safetensors.c src/convert.c src/util.c src/vision.c src/catalog.c src/fetch.c src/hardware.c src/runtime.c src/openai.c src/monitor.c src/gpu_metrics.c src/update.c src/backend.c src/explore.c ${ASTERISM_AGENT})
+
+# Entry points are separate targets. Tests and the desktop server link the same core.
+file(GLOB core_sources CONFIGURE_DEPENDS
+    src/*.c src/*/*.c src/agent/*/*.c src/agent/tools/*/*.c)
+list(REMOVE_ITEM core_sources
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/main.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/desktop.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/launcher.c")
+add_library(asterism_core STATIC ${core_sources})
 set_source_files_properties(src/catalog.c PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/models.json")
 # pictures: PNG and JPEG decoding for the vision encoder
 find_package(PNG REQUIRED)
@@ -72,15 +75,17 @@ add_custom_command(OUTPUT "${app_wasm}"
     DEPENDS ${ui_objs} VERBATIM)
 add_custom_target(web_ui DEPENDS "${app_wasm}")
 add_dependencies(asterism_core web_ui)
+file(GLOB ui_assets CONFIGURE_DEPENDS web/styles/*.css web/bridge/*.js)
 set_source_files_properties(src/server.c PROPERTIES
     COMPILE_OPTIONS "--embed-dir=${CMAKE_CURRENT_BINARY_DIR}"
-    OBJECT_DEPENDS "${app_wasm};${CMAKE_CURRENT_SOURCE_DIR}/web/index.html;${CMAKE_CURRENT_SOURCE_DIR}/web/style.css;${CMAKE_CURRENT_SOURCE_DIR}/web/app.js")
+    OBJECT_DEPENDS "${app_wasm};${CMAKE_CURRENT_SOURCE_DIR}/web/index.html;${ui_assets}")
 if(WIN32)
     add_compile_definitions(_WIN32_WINNT=0x0A00 _FILE_OFFSET_BITS=64)
-    target_link_libraries(asterism_core PUBLIC ws2_32 synchronization psapi winpthread)
+    target_link_libraries(asterism_core PUBLIC ws2_32 synchronization psapi winpthread bcrypt)
     add_link_options(-Wl,--stack,16777216)
 else()
-    target_link_libraries(asterism_core PUBLIC uring m ${CMAKE_DL_LIBS})
+    find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+    target_link_libraries(asterism_core PUBLIC OpenSSL::Crypto uring m ${CMAKE_DL_LIBS})
 endif()
 set_source_files_properties(src/backend.c PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/qwen2.5.Modelfile;${CMAKE_CURRENT_SOURCE_DIR}/src/backend.sh;${CMAKE_CURRENT_SOURCE_DIR}/src/ollama.ps1")
 add_executable(asterism-launch WIN32 src/launcher.c src/agent/hclient.c)
@@ -89,7 +94,7 @@ if(WIN32)
     target_link_libraries(asterism-launch PRIVATE ws2_32 shell32 user32 winpthread)
 endif()
 
-add_executable(asterism src/main.c)
+add_executable(asterism src/main.c src/desktop.c)
 add_dependencies(asterism asterism-launch)
 target_link_libraries(asterism PRIVATE asterism_core)
 option(ASTERISM_CUDA "Build the optional hybrid CPU/CUDA backend when nvcc is available" ON)

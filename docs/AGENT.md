@@ -11,7 +11,8 @@ The engine itself never runs code. The assistant talks to the model through the 
 - A **project** has a name, an optional work folder and a default permission mode. Relative paths and commands start in the work folder.
 - **Chat** is the project for conversations outside any project. It has no work folder.
 - A **session** is one conversation. Each session has a files folder: attachments go there, and so do files the assistant makes for you. Sessions without a project folder work in it.
-- Deleting a project deletes its sessions and asters. Its work folder stays.
+- Deleting a session stops its background commands and removes its messages, attachments, generated files in the session folder, undo history, notes and logs. Branches share one files folder, which is removed when its last session is deleted. Files in an external project folder and the original files you uploaded stay in place.
+- Open the gear beside a project and choose **Delete project** to remove all its sessions, attachments, generated session files, memories, permission rules, diary and scheduled asters. The external work folder stays. The built-in **Chat** project offers **Clear Chat** to remove its contents while keeping it available for new conversations.
 - Under a message of yours, ✎ edits it: the conversation goes on from there and what followed is dropped. ⑂ makes a new session with the messages before it.
 - **Search** in the sidebar finds the messages of every session that hold all your words.
 - While you type, the engine already reads the conversation with your message, so the reply starts sooner.
@@ -150,9 +151,13 @@ You can also ask the assistant to make one: "every hour check the disk, and tell
 
 Everything lives in `~/.local/share/asterism` (`--data DIR` to change it): settings, projects, sessions with their messages, files and the files kept for undo, and asters, as plain JSON files.
 
-The `/api` routes answer only to this machine and to pages served by the server itself. Another web site cannot reach them, even one whose name points at 127.0.0.1.
+### Remote access
 
-**Remote access.** To use the assistant from another computer, set a key in Settings (12 characters or more) and start the server with `--host 0.0.0.0`. The other computer opens the page and enters the key once; `asterism chat --url http://HOST:8080 --key KEY` works too. Without a key, other computers get nothing.
+**Settings → Access → Remote access** controls requests to the assistant (`/api/`) from another device, in the web UI or through `asterism chat`. This is shared access to the same projects and conversations. Someone with the key can change sessions, access files and use tools with the session’s permissions.
+
+The desktop launcher listens on `127.0.0.1`. Saving a key alone leaves the assistant local. To share it, first save a key (12–159 ASCII letters, digits, hyphens, underscores or periods), then stop the launcher with `asterism stop`. Run `asterism serve --host LAN_IP` with this computer’s private network address. Connect to `http://LAN_IP:8080` from the other device, adjusting the port if necessary. Enter the key in the browser or use `asterism chat --url http://LAN_IP:8080 --key KEY`. The browser stores the key in a cookie.
+
+Use only a trusted private network. The server uses plain HTTP. Turning remote access off removes the key and blocks subsequent remote assistant requests. It does not change the listening address, close existing connections, disable Telegram or protect the OpenAI-compatible API. Configure [API keys](API.md#api-dashboard) separately before making a shared web port reachable. To return to local-only listening, stop the foreground server with Ctrl+C and run `asterism launch`.
 
 **MCP servers** are set in Settings as the text of an `mcp.json` (`{"mcpServers": {"NAME": {"command": …, "args": […], "env": {…}}}}`). Each starts the first time the model uses it.
 
@@ -166,6 +171,7 @@ The web UI and `asterism chat` use the same JSON API.
 | `POST /api/settings` | `mode`, `effort`, `context`, `sandbox_net`, `telegram_token`, `telegram_unpair`, `search_url`, `whisper`, `whisper_model`, `mcp`, `remote_key` |
 | `POST /api/login` | `{key}`: another computer, with the remote key (sets a cookie) |
 | `POST /api/projects`, `POST /api/projects/ID`, `DELETE /api/projects/ID` | `name`, `folder`, `mode` |
+| `DELETE /api/projects/chat/contents` | clear the built-in Chat project and keep its record |
 | `GET /api/sessions?project=ID`, `POST /api/sessions` | list, create (`project`, `title`) |
 | `GET`, `POST`, `DELETE /api/sessions/ID` | messages and the live turn; `title`, `mode`, `effort` |
 | `POST /api/sessions/ID/send`, `/stop`, `/approve`, `/undo` | `{text, files}` (during a turn it waits: `queued`; `/goal …` for long goals); `{id, allow, always}`; undo the latest turn with file changes |

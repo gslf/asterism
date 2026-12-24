@@ -10,6 +10,7 @@ import tarfile
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 REPO = Path(__file__).resolve().parents[1]
@@ -74,6 +75,13 @@ esac
     if shutil.which("desktop-file-validate"):
         subprocess.run(["desktop-file-validate", desktop], check=True)
     launcher = root / "asterism-launch"
+    cli = root / "releases" / VERSION / "asterism"
+
+    def control(command, success=True):
+        run = subprocess.run([cli, command], env=env, timeout=20, text=True, capture_output=True)
+        assert (run.returncode == 0) == success, (command, run.stdout, run.stderr)
+        return run.stdout if success else run.stderr
+
     instance = root / ".instance"
     opened = home / "opened"
     model = root / "models/keep"
@@ -111,11 +119,27 @@ esac
             assert all(saved[k] == v for k, v in tuning.items())
 
         check_persistence()
-        subprocess.run([root / "releases" / VERSION / "asterism", "launch"], env=env, check=True, timeout=10)
+        subprocess.run([cli, "launch"], env=env, check=True, timeout=10)
         wait(lambda: len(opened.read_text().splitlines()) == 2)
         assert opened.read_text().splitlines() == [url, url] and api("health") == initial
         post("stop", error=403, headers={"Content-Type": "text/plain"})
         post("stop", error=403, headers={"Origin": "http://example.org", "Content-Type": "application/json"})
+        api("api/updates/stop", {"pid": initial["pid"] + 1}, error=409)
+        marker = instance.read_text()
+        try:
+            instance.write_text("invalid\n")
+            assert "Cannot verify" in control("stop", success=False)
+            instance.write_text(f"{marker.split()[0]} {initial['pid'] + 1} {VERSION}\n")
+            assert "Cannot verify" in control("restart", success=False)
+            assert api("health") == initial
+        finally:
+            instance.write_text(marker)
+        launcher.chmod(0o644)
+        try:
+            assert "launcher unavailable" in control("restart", success=False)
+            assert api("health") == initial
+        finally:
+            launcher.chmod(0o755)
         post("apply", "../invalid", 409)
         (home / "VERSION").write_text("../invalid")
         post("check", error=409)
@@ -147,7 +171,25 @@ esac
         assert model.read_text() == "weights"
         assert (data / "keep").read_text() == "user data"
         assert (root / "current").read_text().strip() == VERSION
-        print("Desktop installation, relaunch, update, rollback and recovery passed.")
+        # A normal stop followed by a launch must preserve the browser origin
+        # even while the old server has TCP connections in TIME_WAIT.
+        old = api("health")
+        assert url in control("restart")
+        assert api("health")["pid"] != old["pid"]
+        assert opened.read_text().splitlines() == [url, url]
+        check_persistence()
+        control("stop")
+        assert not instance.exists()
+        assert "already stopped" in control("stop")
+        env["ASTERISM_PORT"] = str(urllib.parse.urlsplit(url).port)
+        assert url in control("restart")
+        check_persistence()
+        control("stop")
+        subprocess.run([launcher], env=env, check=True)
+        wait(lambda: len(opened.read_text().splitlines()) >= 3)
+        assert opened.read_text().splitlines()[-1] == url
+        check_persistence()
+        print("Desktop installation, stop, restart, update, rollback and port reuse passed.")
     except Exception:
         print((root / "launcher.log").read_text()[-2500:])
         raise

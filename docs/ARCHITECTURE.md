@@ -6,28 +6,15 @@ Asterism keeps the web server and agent alive across engine changes. One managed
 
 ## Source map
 
-| File | Role |
+| Area | Entry points |
 |---|---|
-| `main.c` | engine selection and commands including `models`, `backend`, `serve`, `run`, `bench`, `download`, `convert`, `info`, `dump` |
-| `runtime.c` | supervise child processes, check readiness and coordinate live swaps |
-| `explore.c` | replay raw or chat prompts plus chosen tokens, report probabilities, entropy, context usage and built-in expert routing, and generate previews |
-| `backend.c`, `backend.sh`, `ollama.ps1` | install and launch vLLM or Ollama under the current account |
-| `hardware.c` | check memory and storage budgets, benchmark local resources and estimate generation speed |
-| `catalog.c`, `fetch.c` | validate the embedded catalog and resume file downloads from Hugging Face |
-| `convert.c`, `safetensors.c` | official weights → the ⁂ asterism model file |
-| `quant.c`, `quant_vnni.c` | weight formats and the kernels that multiply them ([QUANTIZATION.md](QUANTIZATION.md)) |
-| `model_fwd.c` | the forward pass: every block of the model |
-| `vision.c` | pictures: decoding, resizing and the vision encoder ([below](#pictures)) |
-| `expert_cache.c` | the experts in RAM and their reads from the SSD ([STREAMING.md](STREAMING.md)) |
-| `engine.c` | loading, memory budget, sequence state, generation and speculative decoding ([SPECULATIVE.md](SPECULATIVE.md)) |
-| `gpu.c`, `cuda_head.cu` | the optional CUDA module |
-| `threadpool.c` | the thread pool |
-| `diag.c` | counters and traces ([DIAGNOSTICS.md](DIAGNOSTICS.md)) |
-| `tokenizer.c`, `chat.c` | text to tokens; the chat template and the parser of the model's output |
-| `server.c`, `http.c` | the HTTP APIs and the web UI ([API.md](API.md)) |
-| `gguf.c`, `json.c`, `sampler.c`, `util.c` | infrastructure |
-| `agent/` | the assistant ([AGENT.md](AGENT.md)); `agent/tools/` holds its tools |
-| `../web/ui/` | the web UI, written in C and compiled to WebAssembly |
+| Application | [Commands](../src/commands/) select the mode. The [runtime](../src/runtime/) starts workers and switches engines. |
+| Server | [HTTP](../src/http/) handles connections. [Inference](../src/openai/) and [assistant](../src/agent/api/) endpoints have separate access controls. |
+| Assistant | [Turns](../src/agent/run/turn.c) coordinate tools. [Projects](../src/agent/projects.c) own sessions and [storage](../src/agent/store/) tracks shared files. |
+| Browser | [State](../web/ui/state/) feeds the [views](../web/ui/views/). [Actions](../web/ui/actions/) handle input. |
+| Inference | [Generation](../src/engine/generate.c) drives the [forward pass](../src/forward/) and [expert cache](../src/cache/). |
+| Compute | [CPU kernels](../src/quant/kernels.h) share arithmetic across AVX2 and VNNI builds. [GPU dispatch](../src/gpu/) handles CUDA operations. |
+| Model files | [Conversion](../src/convert/) writes packed weights. [Quantization](../src/quant/) defines their formats. |
 
 ## Memory tiers
 

@@ -14,7 +14,7 @@
 #include "../web/ui/views/views.h"
 
 static int g_run, g_failed, composer_draws;
-static bool composer_hidden;
+static bool panel_open;
 
 #define CHECK(cond)                                                                                \
     do {                                                                                           \
@@ -90,7 +90,7 @@ void js_timer(int id, int ms) {}
 double js_now(void) { return g_now; }
 int js_tz(void) { return 0; }
 void js_do(const char *op, int on, const char *arg, int an) {
-    if (!strcmp(op, "chat")) composer_hidden = *arg != '1';
+    if (!strcmp(op, "panel")) panel_open = *arg != 0;
     snprintf(g_op, sizeof(g_op), "%.*s", on, op);
     snprintf(g_arg, sizeof(g_arg), "%.*s", an, arg);
 }
@@ -211,7 +211,8 @@ static const char *STATE =
     "\"catalog\":{\"asterism-inferenz\":[{\"id\":\"custom\",\"disk\":120000000000,\"ram\":20000000000}],"
     "\"ollama\":[{\"id\":\"standard\",\"disk\":2400000000,\"ram\":4300000000,\"tok_s\":23.4}]},"
     "\"updates\":{\"launcher\":true,\"managed\":true,\"previous\":\"0.8.0\"},"
-    "\"home\":\"/h\",\"busy\":[],\"settings\":{\"mode\":\"auto\",\"effort\":\"high\",\"context\":32768},"
+    "\"home\":\"/h\",\"busy\":[],\"settings\":{\"mode\":\"auto\",\"effort\":\"high\",\"context\":32768,"
+    "\"listen_host\":\"0.0.0.0\",\"listen_port\":9180,\"remote\":true},"
     "\"telegram\":{\"enabled\":true,\"paired\":false,\"pair_code\":\"123456\",\"bot\":\"astbot\",\"error\":\"\"},"
     "\"projects\":[{\"id\":\"chat\",\"name\":\"Chat\",\"folder\":\"\",\"mode\":\"auto\",\"created\":1},"
     "{\"id\":\"p1\",\"name\":\"Web <app>\",\"folder\":\"/h/web\",\"mode\":\"manual\",\"created\":2}]}";
@@ -253,12 +254,13 @@ static void test_start_and_sidebar(void) {
     HAS(side, "Fix &lt;b&gt;the&lt;/b&gt; build");
     HAS(side, "data-a=\"open\" data-v=\"s1\"");
     HAS(side, "class=\"conv active draft\"");          // the draft in Chat
-    HAS(side, "data-a=\"view\" data-v=\"asters\"");
-    HAS(side, "<div class=\"ver\">⁂ asterism 0.9</div>");   // the server's version, below its state
+    LACKS(side, "data-a=\"view\" data-v=\"asters\"");
+    HAS(side, "data-a=\"del-session\" data-v=\"s1\" title=\"Delete session\"");
+    HAS(side, "aria-label=\"Delete session\"><svg");
     HAS(region("composer"), "<textarea id=\"input\" name=\"text\"");
     HAS(region("composer"), "data-a=\"send\"");
     HAS(region("composer"), "<option value=\"auto\" selected>");   // the Chat project's mode
-    HAS(region("view"), "<div class=\"empty\">⁂</div>");
+    HAS(region("view"), "<div class=\"empty\"></div>");
     CHECK(!*region("foot"));   // a draft in Chat has no folder yet
 }
 
@@ -402,17 +404,17 @@ static void test_draft(void) {
 
 static void test_views(void) {
     action("view", "explore", "{}");
-    HAS(region("head"), ">Explorer<");
-    HAS(region("side"), "⑂</span>Explorer");
-    HAS(region("view"), "Inspect next token");
+    HAS(region("panel-head"), ">Explorer<");
+    LACKS(region("side"), "data-a=\"view\"");
+    HAS(region("panel-content"), "Inspect next token");
     action("explore", "start", "{\"prompt\":\"The <test>\"}");
     const char *choices = "{\"candidates\":[{\"text\":\" yes\",\"id\":1,\"prob\":0.6,\"logprob\":-0.510826,\"filtered\":1,\"pick\":true},"
                           "{\"text\":\" <no>\",\"id\":2,\"prob\":0.2,\"logprob\":-1.60944,\"filtered\":0,\"pick\":false}]}";
     answer("POST", "/api/explore", 200, choices);
-    HAS(region("view"), "60.00%");
-    HAS(region("view"), "&lt;no&gt;");
-    HAS(region("view"), "Temperature slider");
-    HAS(region("view"), "Min P slider");
+    HAS(region("panel-content"), "60.00%");
+    HAS(region("panel-content"), "&lt;no&gt;");
+    HAS(region("panel-content"), "Temperature slider");
+    HAS(region("panel-content"), "Min P slider");
     action("explore", "tune", "{\"temperature\":\"1.5\",\"min_p\":\"0.01\"}");
     int tune = find_fetch("POST", "/api/explore");
     HAS(g_fetch[tune].body, "\"temperature\":1.5");
@@ -446,29 +448,29 @@ static void test_views(void) {
     answer("POST", "/api/explore", 200, choices);
     action("explore", "peek-1", "{}");
     answer("POST", "/api/explore", 200, "{\"preview\":\" <result>\"}");
-    HAS(region("view"), "&lt;result&gt;");
+    HAS(region("panel-content"), "&lt;result&gt;");
     action("explore", "pick-1", "{}");
     int step = find_fetch("POST", "/api/explore");
     CHECK(step >= 0 && strstr(g_fetch[step].body, "\"tokens\":[2]"));
     answer("POST", "/api/explore", 200, choices);
-    HAS(region("view"), "class=\"forced\"");
-    HAS(region("view"), "Perplexity <b>5.00</b>");
+    HAS(region("panel-content"), "class=\"forced\"");
+    HAS(region("panel-content"), "Perplexity <b>5.00</b>");
     action("explore", "next", "{}");
     answer("POST", "/api/explore", 200, choices);
-    HAS(region("view"), "Perplexity <b>2.89</b> · 2 tokens");
+    HAS(region("panel-content"), "Perplexity <b>2.89</b> · 2 tokens");
     action("explore", "back-1", "{}");
-    HAS(region("view"), "Perplexity <b>5.00</b>");
+    HAS(region("panel-content"), "Perplexity <b>5.00</b>");
     action("explore", "back-0", "{}");
-    HAS(region("view"), "Perplexity <b>—</b>");
-    LACKS(region("view"), "class=\"forced\"");
+    HAS(region("panel-content"), "Perplexity <b>—</b>");
+    LACKS(region("panel-content"), "class=\"forced\"");
     action("explore", "next", "{}");
     step = find_fetch("POST", "/api/explore");
     CHECK(step >= 0 && strstr(g_fetch[step].body, "\"tokens\":[1]"));
     answer("POST", "/api/explore", 200, "{\"done\":true}");
-    HAS(region("view"), "End of generation");
-    HAS(region("view"), "Perplexity <b>1.67</b>");
+    HAS(region("panel-content"), "End of generation");
+    HAS(region("panel-content"), "Perplexity <b>1.67</b>");
     action("explore", "reset", "{}");
-    HAS(region("view"), "Reasoning on");
+    HAS(region("panel-content"), "Reasoning on");
     action("explore", "start", "{\"mode\":\"2\",\"prompt\":\"Two days?\"}");
     step = find_fetch("POST", "/api/explore");
     HAS(g_fetch[step].body, "\"reasoning\":true");
@@ -479,26 +481,26 @@ static void test_views(void) {
         "{\"mass\":0.55,\"ids\":[3,7],\"weights\":[0.75,0.25]},{\"mass\":0.3,\"ids\":[121,9],\"weights\":[0.7,0.3]}],"
         "\"end_reasoning\":{\"id\":12,\"text\":\"</think>\"},\"candidates\":[{\"id\":5,\"text\":\" test\",\"pick\":true}]}";
     answer("POST", "/api/explore", 200, thinking);
-    HAS(region("view"), "End reasoning");
-    HAS(region("view"), "19 / 4096 tokens");
-    HAS(region("view"), "4077 remaining");
-    HAS(region("view"), "5 cached");
-    HAS(region("view"), "2.50 bits");
-    HAS(region("view"), "1.20 bits");
-    HAS(region("view"), "45.00 pp");
-    HAS(region("view"), "85.00%");
-    HAS(region("view"), "Expert routing");
+    HAS(region("panel-content"), "End reasoning");
+    HAS(region("panel-content"), "19 / 4096 tokens");
+    HAS(region("panel-content"), "4077 remaining");
+    HAS(region("panel-content"), "5 cached");
+    HAS(region("panel-content"), "2.50 bits");
+    HAS(region("panel-content"), "1.20 bits");
+    HAS(region("panel-content"), "45.00 pp");
+    HAS(region("panel-content"), "85.00%");
+    HAS(region("panel-content"), "Expert routing");
     action("explore", "layer-1", "{}");
-    HAS(region("view"), "Layer 2");
-    HAS(region("view"), "#121");
-    HAS(region("view"), "70.0%");
+    HAS(region("panel-content"), "Layer 2");
+    HAS(region("panel-content"), "#121");
+    HAS(region("panel-content"), "70.0%");
     action("explore", "end-reasoning", "{}");
     step = find_fetch("POST", "/api/explore");
     HAS(g_fetch[step].body, "\"tokens\":[12]");
     HAS(g_fetch[step].body, "\"reasoning\":true");
     answer("POST", "/api/explore", 200, choices);
-    HAS(region("view"), "Answer");
-    LACKS(region("view"), "End reasoning");
+    HAS(region("panel-content"), "Answer");
+    LACKS(region("panel-content"), "End reasoning");
     action("explore", "mode-1", "{}");
     step = find_fetch("POST", "/api/explore");
     HAS(g_fetch[step].body, "\"reasoning\":false");
@@ -507,21 +509,37 @@ static void test_views(void) {
     int prior = g_nfetch;
     action("explore", "mode-2", "{}");
     CHECK(g_nfetch == prior);
-    HAS(region("view"), "&lt;/think&gt;");
+    HAS(region("panel-content"), "&lt;/think&gt;");
     action("explore", "back-0", "{}");
-    HAS(region("view"), "End reasoning");
+    HAS(region("panel-content"), "End reasoning");
     action("explore", "mode-0", "{}");
     step = find_fetch("POST", "/api/explore");
     LACKS(g_fetch[step].body, "\"reasoning\"");
     answer("POST", "/api/explore", 200, choices);
-    LACKS(region("view"), "Expert routing");
+    LACKS(region("panel-content"), "Expert routing");
     action("explore", "reset", "{}");
     action("view", "settings", "{}");
-    const char *v = region("view");
+    const char *v = region("panel-content");
     HAS(v, "data-a=\"settings-save\"");
     HAS(v, "name=\"temperature\"");
     HAS(v, "name=\"min_p\"");
     HAS(v, "data-a=\"tg-save\"");
+    HAS(v, "All network interfaces");
+    HAS(v, "0.0.0.0:9180");
+    HAS(v, "Turn off remote access");
+    HAS(v, "OpenAI-compatible API");
+    HAS(v, "aria-label=\"Help for Remote access\"");
+    const char *topics[] = {"remote", "telegram", "sandbox", "tools", "memory", "skills", "defaults", "inference", "sampling"};
+    for (size_t i = 0; i < sizeof(topics) / sizeof(topics[0]); i++) {
+        int requests = g_nfetch;
+        action("help", topics[i], "{}");
+        HAS(region("modal"), "aria-labelledby=\"help-title\"");
+        HAS(region("modal"), "Close help");
+        if (!i) HAS(region("modal"), "API keys cannot open your chats");
+        action("close", "", "{}");
+        CHECK(!*region("modal") && S.view == V_SETTINGS && g_nfetch == requests);
+    }
+    LACKS(v, "Key saved · local only");
     HAS(v, "<code>/pair 123456</code>");
     HAS(v, "@astbot");
     HAS(v, "Check for updates");
@@ -538,9 +556,9 @@ static void test_views(void) {
     LACKS(v, "standard ·");
     action("engine", "ollama", "{}");
     HAS(region("card"), "lamp red\">Not loaded");
-    HAS(region("card"), ">ollama</b>");
-    HAS(region("card"), ">standard</b>");
-    v = region("view");
+    LACKS(region("card"), "ollama");
+    LACKS(region("card"), "standard");
+    v = region("panel-content");
     HAS(v, "standard · 2.4 GB disk · 4.3 GB RAM");
     LACKS(v, "custom ·");
     HAS(v, "model-download");
@@ -557,7 +575,7 @@ static void test_views(void) {
     HAS(region("downloads"), "a&lt;b");
     HAS(region("downloads"), "Downloading…");
     action("view", "explore", "{}");
-    HAS(region("side"), "62.5%");
+    HAS(region("side-downloads"), "62.5%");
     app_timer(T_TICK);
     answer("GET", "/api/downloads", 200, "[]");
     CHECK(!*region("side-downloads"));
@@ -572,13 +590,13 @@ static void test_views(void) {
            "[{\"id\":\"a1\",\"name\":\"Disk <watch>\",\"project\":\"chat\",\"schedule\":\"every 2h\",\"check\":\"df -h\","
            "\"when\":\"changes\",\"mode\":\"auto\",\"prompt\":\"Tell me\",\"enabled\":true,\"created\":1,"
            "\"last_run\":0,\"next_run\":1765001500,\"last_note\":\"\",\"last_session\":\"s2\"}]");
-    v = region("view");
+    v = region("panel-content");
     HAS(v, "Disk &lt;watch&gt;");
     HAS(v, "data-a=\"aster-run\" data-v=\"a1\"");
     HAS(v, "data-a=\"open\" data-v=\"s2\"");
     HAS(v, "wakes the model when its output changes");
     HAS(v, "next in 25 min");
-    HAS(region("head"), "data-a=\"aster-new\"");
+    HAS(region("panel-head"), "data-a=\"aster-new\"");
     action("aster-edit", "a1", "{}");
     HAS(region("modal"), "data-a=\"aster-save\"");
     HAS(region("modal"), "value=\"Disk &lt;watch&gt;\"");
@@ -597,8 +615,10 @@ static void test_views(void) {
     answer("POST", "/api/projects", 200, "{\"id\":\"p7\",\"name\":\"New\",\"folder\":\"/h/x\",\"mode\":\"full\"}");
     CHECK(S.modal == M_NONE && !strcmp(S.draft_project, "p7") && S.view == V_CHAT);
     action("view", "monitor", "{}");
-    HAS(region("view"), "No active model");
+    HAS(region("panel-content"), "No active model");
     CHECK(!*region("foot") && !*region("plan"));
+    action("view", "monitor", "{}");   // toggle the current tool
+    CHECK(S.view == V_CHAT && !panel_open);
 }
 
 static void test_api_view(void) {
@@ -608,10 +628,13 @@ static void test_api_view(void) {
                         "{\"status\":401,\"method\":\"POST\",\"path\":\"/v1/completions\"}]}";
     action("view", "api", "{}");
     CHECK(S.view == V_API);
+    HAS(region("panel-head"), "Help for OpenAI-compatible API");
     answer("GET", "/api/openai", 200, state);
-    HAS(region("view"), "127.0.0.1:9500/v1");
-    HAS(region("view"), "a&lt;b");
-    HAS(region("view"), "GET /v1/models");
+    HAS(region("panel-content"), "Help for API keys");
+    HAS(region("panel-content"), "Help for Request log");
+    HAS(region("panel-content"), "127.0.0.1:9500/v1");
+    HAS(region("panel-content"), "a&lt;b");
+    HAS(region("panel-content"), "GET /v1/models");
     action("api", "filter", "{}");
     HAS(region("api-status"), "class=\"api-error\">401");
     LACKS(region("api-status"), "<td><code>GET /v1/models");
@@ -628,6 +651,19 @@ static void test_api_view(void) {
     render_flush();
     HAS(region("api-status"), "127.0.0.1:9200/v1");
     HAS(region("api-status"), "Logging is off");
+    action("api", "generate", "{\"name\":\"Laptop\"}");
+    HAS(g_fetch[find_fetch("POST", "/api/openai")].body, "\"create_key\":\"Laptop\"");
+    answer("POST", "/api/openai", 200, "{\"secret\":\"private\",\"keyed\":true,\"keys\":[{\"id\":\"abc\",\"name\":\"A<b\"}]}");
+    HAS(region("modal"), "private");
+    HAS(region("api-status"), "A&lt;b");
+    LACKS(region("api-status"), "private");
+    CHECK(!json_get(S.api, "secret"));
+    action("close", "", "{}");
+    CHECK(!S.api_secret && !*region("modal"));
+    action("api", "revoke:abc", "{}");
+    HAS(g_fetch[find_fetch("POST", "/api/openai")].body, "\"revoke_key\":\"abc\"");
+    answer("POST", "/api/openai", 200, "{\"keyed\":true,\"keys\":[]}");
+    HAS(region("api-status"), "No active keys");
 }
 
 static void test_monitor(void) {
@@ -653,7 +689,7 @@ static void test_monitor(void) {
         app_timer(T_TICK);
         answer("GET", "/v1/diag", 200, diag);
     }
-    const char *v = region("view");
+    const char *v = region("panel-content");
     HAS(v, "9.87 tok/s");
     HAS(v, "80.0%");
     HAS(v, "Host GPU · Test &lt;GPU&gt; · nvidia-0");
@@ -673,11 +709,11 @@ static void test_monitor(void) {
     HAS(v, "<td>experts</td><td>60.0%</td>");
     HAS(v, "class=\"heat\"");
     HAS(v, "data-a=\"trace\"");
-    HAS(region("card"), "Qwen3.8-Flash-Next");
+    LACKS(region("card"), "Qwen3.8-Flash-Next");
     HAS(region("card"), "lamp green\">Ready");
-    HAS(region("card"), "decoding · 9.87 tok/s");
-    HAS(region("card"), "<div class=\"ver\">⁂ asterism ");
-    HAS(region("head"), "9.87 tok/s");
+    LACKS(region("card"), "tok/s");
+    LACKS(region("card"), "asterism");
+    HAS(region("panel-head"), "9.87 tok/s");
     app_timer(T_READINESS);
     answer("GET", "/api/readiness", 200,
            "{\"engine\":\"asterism-inferenz\",\"model\":\"weights\",\"activating\":true,"
@@ -698,39 +734,39 @@ static void test_monitor(void) {
     load_state();
     answer("GET", "/api/state", 200, "{\"engine\":false,\"diagnostics\":true,\"inference_engine\":\"vllm\","
            "\"model_id\":\"qwen\",\"device\":\"CPU\"}");
-    HAS(region("view"), "Loading");
-    LACKS(region("view"), "9.87 tok/s");
+    HAS(region("panel-content"), "Loading");
+    LACKS(region("panel-content"), "9.87 tok/s");
     answer("GET", "/v1/diag", 200, "{\"engine\":\"vllm\",\"model\":\"qwen\",\"running\":1,\"waiting\":3,"
            "\"host_gpus\":[{\"id\":\"card-1\",\"name\":\"Intel\",\"clock_mhz\":850,\"awake_fraction\":0.31}],"
            "\"decode_tps\":9.43,\"telemetry_available\":1,\"kv_fraction\":0.125,\"generation_tokens_total\":166}");
-    HAS(region("view"), "vLLM · qwen · CPU");
-    HAS(region("view"), "9.43 tok/s");
-    HAS(region("view"), "12.5%");
-    HAS(region("view"), "Queued requests");
-    HAS(region("view"), "GPU awake");
-    HAS(region("view"), "31.0%");
-    HAS(region("view"), "850 MHz");
-    LACKS(region("view"), "GPU utilization");
-    LACKS(region("view"), "GPU temperature");
-    LACKS(region("view"), "GPU power");
-    LACKS(region("view"), "VRAM in use");
-    LACKS(region("view"), "data-a=\"trace\"");
-    LACKS(region("view"), "Expert cache");
+    HAS(region("panel-content"), "vLLM · qwen · CPU");
+    HAS(region("panel-content"), "9.43 tok/s");
+    HAS(region("panel-content"), "12.5%");
+    HAS(region("panel-content"), "Queued requests");
+    HAS(region("panel-content"), "GPU awake");
+    HAS(region("panel-content"), "31.0%");
+    HAS(region("panel-content"), "850 MHz");
+    LACKS(region("panel-content"), "GPU utilization");
+    LACKS(region("panel-content"), "GPU temperature");
+    LACKS(region("panel-content"), "GPU power");
+    LACKS(region("panel-content"), "VRAM in use");
+    LACKS(region("panel-content"), "data-a=\"trace\"");
+    LACKS(region("panel-content"), "Expert cache");
     app_timer(T_TICK);
     g_now += 1000;
     answer("GET", "/v1/diag", 200, "{\"engine\":\"vllm\",\"model\":\"qwen\",\"running\":0,\"active_calls\":1,"
            "\"call_seconds\":3.25,\"call_chunks\":0,\"telemetry_available\":1,\"generation_tokens_total\":166}");
-    LACKS(region("view"), "Host GPU");
-    HAS(region("view"), "Awaiting first token");
-    HAS(region("view"), "Current call");
+    LACKS(region("panel-content"), "Host GPU");
+    HAS(region("panel-content"), "Awaiting first token");
+    HAS(region("panel-content"), "Current call");
     app_timer(T_TICK);
     g_now += 1000;
     answer("GET", "/v1/diag", 200, "{\"engine\":\"vllm\",\"model\":\"qwen\",\"running\":1,\"active_calls\":1,"
            "\"call_seconds\":4.25,\"call_chunks\":11,\"call_prompt\":1024,\"call_output\":12,\"call_tps\":11.84,"
            "\"telemetry_available\":1,\"generation_tokens_total\":178}");
-    HAS(region("view"), "12.0 <small>tok/s");
-    HAS(region("view"), "11.84 tok/s");
-    HAS(region("view"), "1,024");
+    HAS(region("panel-content"), "12.0 <small>tok/s");
+    HAS(region("panel-content"), "11.84 tok/s");
+    HAS(region("panel-content"), "1,024");
     app_timer(T_TICK);
     int old = find_fetch("GET", "/v1/diag");
     load_state();
@@ -739,20 +775,20 @@ static void test_monitor(void) {
     net_done(g_fetch[old].req, 200, diag);
     CHECK(!S.diag && !S.nh);
     answer("GET", "/v1/diag", 503, "{}");
-    HAS(region("view"), "Retrying");
+    HAS(region("panel-content"), "Retrying");
     app_timer(T_TICK);
     answer("GET", "/v1/diag", 200, "{\"engine\":\"ollama\",\"model\":\"other\",\"model_loaded\":1,"
            "\"telemetry_available\":1,\"model_bytes\":2147483648,\"vram_bytes\":1073741824,\"context_length\":4096}");
-    HAS(region("view"), "Ollama · other");
-    HAS(region("view"), "1.0 GB in VRAM");
-    HAS(region("view"), "4,096");
-    LACKS(region("view"), "KV cache");
+    HAS(region("panel-content"), "Ollama · other");
+    HAS(region("panel-content"), "1.0 GB in VRAM");
+    HAS(region("panel-content"), "4,096");
+    LACKS(region("panel-content"), "KV cache");
 }
 
 // A page loaded in the middle of a turn: the reply is already saved (its text is in the messages) and its call
 // waits for an OK. The text is drawn once, and the approval shows its tool and risk.
 static void test_snapshot_mid_turn(void) {
-    action("open", "s1", "{}");
+    reload_session();
     answer("GET", "/api/sessions/s1", 200,
            "{\"seq\":50,\"session\":{\"id\":\"s1\",\"project\":\"p1\",\"title\":\"T\",\"mode\":\"auto\",\"effort\":\"low\"},"
            "\"busy\":true,\"workdir\":\"/h/web\",\"files_dir\":\"/d/f\",\"messages\":["
@@ -775,7 +811,7 @@ static void test_snapshot_mid_turn(void) {
 
 // A turn with a plan, a message written while it runs, a note about an unfinished plan, and a cut reply.
 static void test_plan_and_steer(void) {
-    action("open", "s1", "{}");
+    reload_session();
     answer("GET", "/api/sessions/s1", 200,
            "{\"seq\":60,\"session\":{\"id\":\"s1\",\"project\":\"p1\",\"title\":\"T\",\"mode\":\"auto\",\"effort\":\"low\"},"
            "\"busy\":false,\"workdir\":\"/h/web\",\"files_dir\":\"/d/f\",\"messages\":["
@@ -852,7 +888,7 @@ static void test_plan_and_steer(void) {
 
 // The latest turn that changed files can be undone, from a button under its last reply, between turns.
 static void test_undo(void) {
-    action("open", "s1", "{}");
+    reload_session();
     answer("GET", "/api/sessions/s1", 200,
            "{\"seq\":80,\"session\":{\"id\":\"s1\",\"project\":\"p1\",\"title\":\"T\",\"mode\":\"auto\",\"effort\":\"low\"},"
            "\"busy\":false,\"undo\":2,\"workdir\":\"/h/web\",\"files_dir\":\"/d/f\",\"messages\":["
@@ -880,7 +916,7 @@ static void test_undo(void) {
 
 // pictures: one the user attached, a screenshot the model took, and one it opened outside the files folder
 static void test_pictures(void) {
-    action("open", "s1", "{}");
+    reload_session();
     answer("GET", "/api/sessions/s1", 200,
            "{\"seq\":85,\"session\":{\"id\":\"s1\",\"project\":\"p1\",\"title\":\"T\",\"mode\":\"auto\",\"effort\":\"low\"},"
            "\"busy\":false,\"undo\":0,\"workdir\":\"/h/web\",\"files_dir\":\"/d/f\",\"messages\":["
@@ -894,14 +930,14 @@ static void test_pictures(void) {
     const char *h = region("view");
     HAS(h, "<a class=\"timg\" target=\"_blank\" href=\"/api/sessions/s1/files/a%20b.png\"><img alt=\"\" "
            "src=\"/api/sessions/s1/files/a%20b.png\"></a>");
-    HAS(h, "<a class=\"chip\" download href=\"/api/sessions/s1/files/notes.txt\">📄 notes.txt</a>");
+    HAS(h, "<a class=\"chip\" download href=\"/api/sessions/s1/files/notes.txt\"><svg class=\"ico\" aria-hidden=\"true\"><use href=\"#i-file\"/></svg>notes.txt</a>");
     HAS(h, "</details><a class=\"timg\" target=\"_blank\" href=\"/api/sessions/s1/files/shot-1.png\">");
     LACKS(h, "logo.png\"");   // not in the files folder: nothing to show it from
 }
 
 // the engine reads the prompt, the model writes a file, asks a question; the turn's files with a diff
 static void test_turn_extras(void) {
-    action("open", "s1", "{}");
+    reload_session();
     answer("GET", "/api/sessions/s1", 200,
            "{\"seq\":90,\"session\":{\"id\":\"s1\",\"project\":\"p1\",\"title\":\"T\",\"mode\":\"auto\",\"effort\":\"low\"},"
            "\"busy\":false,\"undo\":0,\"workdir\":\"/h/web\",\"files_dir\":\"/d/f\",\"messages\":["
@@ -993,8 +1029,7 @@ static void test_turn_extras(void) {
 }
 
 static void test_search(void) {
-    action("view", "search", "{}");
-    HAS(region("view"), "id=\"find\"");
+    CHECK(S.view == V_CHAT);
     g_nfetch = 0;
     action("search", "build <x>", "{}");
     HAS(region("found"), "class=\"spin\"");
@@ -1039,35 +1074,76 @@ int main(void) {
     answer("GET", "/api/sessions/s1", 200, SNAPSHOT);
     int draws = composer_draws;
     action("view", "monitor", "{}");
-    CHECK(composer_hidden);
+    CHECK(panel_open);
     event("{\"type\":\"reset\"}");
     answer("GET", "/api/sessions/s1", 200, SNAPSHOT);
-    CHECK(S.view == V_MONITOR && composer_hidden);
-    action("view", "chat", "{}");
-    answer("GET", "/api/sessions/s1", 200, SNAPSHOT);
-    CHECK(S.view == V_CHAT && !composer_hidden && composer_draws == draws);
+    CHECK(S.view == V_MONITOR && panel_open);
+    action("close", "", "{}");
+    CHECK(S.view == V_CHAT && !panel_open && composer_draws == draws);
     HAS(region("composer"), "id=\"input\"");
     HAS(region("controls"), ">Send</button>");
+    load_state();
+    answer("GET", "/api/state", 200, STATE);
+    action("view", "settings", "{}");
+    HAS(region("panel-content"), "data-a=\"project-del\" data-v=\"p1\"");
+    LACKS(region("panel-content"), "data-a=\"project-del\" data-v=\"chat\"");
+    action("project-edit", "chat", "{}");
+    LACKS(region("modal"), "project-del");
+    HAS(region("modal"), "Clear Chat");
+    action("project-clear", "chat", "{}");
+    answer("DELETE", "/api/projects/chat/contents", 200, "{}");
+    CHECK(S.modal == M_NONE && !strcmp(S.cur, "s1"));
+    action("project-edit", "p1", "{}");
+    HAS(region("modal"), "Delete project");
+    HAS(region("modal"), "Attachments and generated files");
+    action("project-del", "p1", "{}");
+    answer("DELETE", "/api/projects/p1", 409, "{\"error\":\"Stop active sessions\"}");
+    HAS(region("merr"), "Stop active sessions");
+    CHECK(S.modal == M_PROJECT);
+    action("project-del", "p1", "{}");
+    answer("DELETE", "/api/projects/p1", 200, "{}");
+    CHECK(S.modal == M_NONE && !S.cur[0] && !strcmp(S.draft_project, "chat"));
+    action("open", "s1", "{}");
+    answer("GET", "/api/sessions/s1", 200, SNAPSHOT);
+    action("del-session", "s1", "{}");
+    answer("DELETE", "/api/sessions/s1", 200, "{}");
+    CHECK(!S.cur[0] && !strcmp(S.draft_project, "p1"));
+    load_state();
+    answer("GET", "/api/state", 200, "{\"inference_engine\":\"setup\",\"readiness\":{\"activating\":true,"
+           "\"model_state\":\"loading\"},\"projects\":[{\"id\":\"p1\",\"name\":\"Work\"}]}");
+    CHECK(S.view == V_CHAT);
+    HAS(region("side"), "Fix &lt;b&gt;");
+    LACKS(region("side"), "Search");
+    LACKS(region("side"), "Monitor");
+    HAS(region("controls"), "data-a=\"send\" disabled");
+    draws = composer_draws;
+    int requests = g_nfetch;
+    action("send", "", "{\"text\":\"pending\"}");
+    CHECK(requests == g_nfetch && !S.send_text);
+    load_state();
+    answer("GET", "/api/state", 200, STATE);
+    CHECK(S.view == V_CHAT && composer_draws == draws);
+    LACKS(region("controls"), "disabled");
+    CHECK(!strcmp(S.draft_project, "p1") && composer_draws == draws);
     // /api/state can arrive before /api/sessions. The draft must not hide first-run settings.
     S.ready = false;
     app_start();
     answer("GET", "/api/state", 200, "{\"inference_engine\":\"setup\",\"catalog\":{\"vllm\":[{\"id\":\"qwen\"}]}}");
     answer("GET", "/api/sessions", 200, "[]");
     CHECK(S.view == V_SETTINGS);
-    HAS(region("view"), "Choose a model");
-    HAS(region("side"), "lamp red\">Not loaded");
-    HAS(region("side"), ">qwen</b>");
-    LACKS(region("side"), "newchat");
+    HAS(region("panel-content"), "Choose a model");
+    HAS(region("card"), "lamp red\">Not loaded");
+    LACKS(region("card"), "qwen");
     load_state();
     answer("GET", "/api/state", 200,
            "{\"inference_engine\":\"setup\",\"downloading\":true,\"catalog\":{\"ollama\":[{\"id\":\"other\"}],"
            "\"vllm\":[{\"id\":\"qwen\"},{\"id\":\"selected\"}]},\"readiness\":{\"activating\":true,"
            "\"engine\":\"vllm\",\"model\":\"selected\",\"engine_state\":\"loading\",\"model_state\":\"loading\"}}");
-    HAS(region("view"), "Preparing vllm · selected");
-    HAS(region("view"), "<option selected>vllm</option>");
-    HAS(region("view"), "value=\"selected\" selected");
-    HAS(region("side"), "lamp yellow\">Loading");
-    LACKS(region("view"), "Choose a model");
+    HAS(region("panel-content"), "Preparing vllm · selected");
+    HAS(region("panel-content"), "<option selected>vllm</option>");
+    HAS(region("panel-content"), "value=\"selected\" selected");
+    HAS(region("card"), "lamp yellow\">Loading");
+    LACKS(region("panel-content"), "Choose a model");
     printf("%d checks, %d failed\n", g_run, g_failed);
     return g_failed ? 1 : 0;
 }

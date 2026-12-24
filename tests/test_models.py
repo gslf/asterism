@@ -71,7 +71,7 @@ def serve(exe, *args):
             process.wait(5)
 
 
-def check(tmp):
+def mock_backends(tmp):
     exe = tmp / "asterism"
     shutil.copy(ROOT / "asterism", exe)
     os.environ.update(PATH=f"{tmp}:{os.environ['PATH']}", XDG_DATA_HOME=str(tmp / "data"),
@@ -92,22 +92,6 @@ int cuMemGetInfo_v2(size_t *n,size_t *t) {*n=*t=(size_t)atoi(getenv("TEST_GPU"))
     subprocess.run(["cc", "-shared", "-fPIC", driver, "-o", tmp / "libcuda.so.1"], check=True)
     os.environ["LD_LIBRARY_PATH"] = str(tmp)
     os.environ.pop("TEST_GPU", None)
-
-    def wait(url):
-        for _ in range(160):
-            state = api(url, "/api/state")
-            if not state["downloading"]:
-                return state
-            time.sleep(.05)
-        raise AssertionError(state["download_status"])
-
-    def transfers(url, kind):
-        for _ in range(160):
-            rows = api(url, "/api/downloads")
-            if rows and rows[0]["kind"] == kind:
-                return rows
-            time.sleep(.04)
-        raise AssertionError((kind, rows))
 
     # Stand-ins never contact HF or launch inference. Sparse files model multi-GB weights.
     for command in ["curl", "uv", "ollama"]:
@@ -206,9 +190,13 @@ elif sys.argv[1] == "serve":
                 self.answer({"prompt_eval_count":17,"logprobs":[{"token":" sky","logprob":-0.5,"top_logprobs":scores}]})
             elif self.path == "/api/generate":
                 assert body["keep_alive"] == -1
-                if Path(os.environ["TEST_LOG"] + ".load").exists():
+                gate = Path(os.environ["TEST_LOG"] + ".load")
+                if gate.exists():
                     import time
-                    time.sleep(.5)
+                    for _ in range(500):
+                        if not gate.exists():
+                            break
+                        time.sleep(.02)
                 self.server.loaded = body["model"]
                 fail = Path(os.environ["TEST_LOG"] + ".fail").exists() and "3b" in body["model"]
                 self.answer({"done":not fail}, 500 if fail else 200)
@@ -225,6 +213,28 @@ elif sys.argv[1] == "create":
     assert Path(sys.argv[-1]).exists()
 ''')
         tool.chmod(0o755)
+
+    return exe
+
+
+def check(tmp):
+    exe = mock_backends(tmp)
+
+    def wait(url):
+        for _ in range(160):
+            state = api(url, "/api/state")
+            if not state["downloading"]:
+                return state
+            time.sleep(.05)
+        raise AssertionError(state["download_status"])
+
+    def transfers(url, kind):
+        for _ in range(160):
+            rows = api(url, "/api/downloads")
+            if rows and rows[0]["kind"] == kind:
+                return rows
+            time.sleep(.04)
+        raise AssertionError((kind, rows))
 
     def cli(*args, fail=False):
         result = subprocess.run([exe, *args], input="", text=True, capture_output=True, timeout=15)
@@ -283,6 +293,18 @@ elif sys.argv[1] == "create":
                 break
             time.sleep(.04)
         assert r["model"] == SMALL and r["model_state"] == "loading" and r["activating"], r
+        project = api(url, "/api/projects", {"name": "While loading"})["id"]
+        session = api(url, "/api/sessions", {"project": project})["session"]["id"]
+        path = f"/api/sessions/{session}"
+        api(url, path, {"title": "Draft"})
+        assert api(url, path)["session"]["title"] == "Draft"
+        api(url, path + "/send", {"text": "wait"}, 409)
+        api(url, path + "/draft", {"text": "wait"}, 409)
+        assert not api(url, path)["messages"]
+        for target in [path, f"/api/projects/{project}"]:
+            with urlopen(Request(url + target, method="DELETE"), timeout=2) as res:
+                assert res.status == 200
+        assert api(url, "/api/readiness")["activating"]
         (tmp / "calls.load").unlink()
         state = wait(url)
         assert api(url, "/api/readiness")["model_state"] == "ready"

@@ -38,6 +38,18 @@ uint64_t ev_emit(const char *session, const char *json) {
     return seq;
 }
 
+void ev_forget(const char *session) {
+    pthread_mutex_lock(&g_mu);
+    for (int i = 0; i < EV_RING; i++) {
+        event *e = &g_ring[i];
+        if (!strcmp(e->session, session)) {
+            free(e->json);
+            *e = (event){0};
+        }
+    }
+    pthread_mutex_unlock(&g_mu);
+}
+
 void ev_changed(const char *what) {
     char j[128];
     snprintf(j, sizeof(j), "{\"type\":\"changed\",\"what\":\"%s\"}", what);

@@ -56,6 +56,7 @@ char *run_branch(const char *sid, int at, char *err, size_t errlen);
 // Undo the file changes of the session's latest turn that made some (undo.c); a note about it goes in the session.
 bool run_undo(const char *sid, char *err, size_t errlen);
 bool run_busy(const char *sid);
+bool run_delete_session(const char *sid);   // idle only, including background commands and replay data
 bool run_stop(const char *sid);
 // Answer a pending approval; always: allow such calls in the project from now on (allow.h). False when there is no
 // such approval.

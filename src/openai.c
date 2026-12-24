@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "openai/keys.h"
 
 enum { CAP = 100 };
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
@@ -16,12 +17,37 @@ static http_listener *listener;
 static http_handler dispatch;
 static int web, port;
 static char file[4352], address[64];
-static bool enabled = true, logging = true, keyed, failed;
+static bool enabled = true, logging = true, cli_keyed, failed;
 static api_entry ring[CAP];
 static int next, used, active;
 static unsigned epoch;
 static long long requests, errors;
 static double started;
+
+bool openai_authorized(const char *bearer, const char *header, const char *cli_key) {
+    pthread_mutex_lock(&mu);
+    bool ok = (!api_keys_managed() && (!cli_key || !*cli_key)) || api_keys_match(bearer, cli_key) || api_keys_match(header, cli_key);
+    pthread_mutex_unlock(&mu);
+    return ok;
+}
+
+static bool save_config(int p, bool on, bool log) {
+    jw w;
+    jw_init(&w);
+    jw_obj(&w);
+    jw_kint(&w, "port", p);
+    jw_kbool(&w, "enabled", on);
+    jw_kbool(&w, "logging", log);
+    if (api_keys_managed()) api_keys_write(&w, true);
+    jw_obj_end(&w);
+    bool ok = os_write_file(file, w.buf, w.len);
+    jw_free(&w);
+    return ok;
+}
+
+static bool save_current_config(void) {
+    return save_config(port, enabled, logging);
+}
 
 const char *openai_path(const char *path) {
     static const char *const paths[] = {"/v1/models", "/v1/chat/completions", "/v1/completions"};
@@ -65,7 +91,7 @@ static bool valid(const jval *v) {
 
 void openai_start(int web_port, const char *host, bool auth, http_handler handler) {
     web = web_port;
-    keyed = auth;
+    cli_keyed = auth;
     dispatch = handler;
     started = asterism_now();
     snprintf(address, sizeof(address), "%s", !strcmp(host, "0.0.0.0") ? "127.0.0.1" : host);
@@ -75,7 +101,7 @@ void openai_start(int web_port, const char *host, bool auth, http_handler handle
     if (!data && !os_exists(file)) return;
     jval *v = data ? json_parse(data, n, NULL, 0) : NULL;
     free(data);
-    if (valid(v)) {
+    if (valid(v) && api_keys_load(json_get(v, "keys"))) {
         port = (int)json_int(json_get(v, "port"), 0);
         enabled = json_bool(json_get(v, "enabled"), false);
         logging = json_bool(json_get(v, "logging"), false);
@@ -83,7 +109,10 @@ void openai_start(int web_port, const char *host, bool auth, http_handler handle
             if (port != web) listener = http_listen_local(port, dispatch);
             failed = !listener;
         }
-    } else failed = true;
+    } else {
+        failed = true;
+        api_keys_lock_out();
+    }
     if (failed) fprintf(stderr, "asterism: OpenAI API offline. Check the API settings and port.\n");
     json_free(v);
 }
@@ -102,7 +131,9 @@ static void clear_log(void) {
     memset(ring, 0, sizeof(ring));
 }
 
-static const char *configure(const jval *v) {
+static const char *configure(const jval *v, char secret[72]) {
+    const jval *create = json_get(v, "create_key"), *revoke = json_get(v, "revoke_key");
+    if (create || revoke) return api_keys_change(create, revoke, secret, save_current_config);
     if (json_bool(json_get(v, "clear"), false)) { clear_log(); return NULL; }
     if (!valid(v)) return "Choose a whole port number from 1 to 65535 or use the web port.";
     int p = (int)json_int(json_get(v, "port"), 0);
@@ -114,10 +145,7 @@ static const char *configure(const jval *v) {
         replacement = p == port && listener ? listener : http_listen_local(p, dispatch);
         if (!replacement) return "Cannot bind that port. Check permissions or choose another port.";
     }
-    char data[128];
-    int n = snprintf(data, sizeof(data), "{\"port\":%d,\"enabled\":%s,\"logging\":%s}\n",
-                     p, on ? "true" : "false", log ? "true" : "false");
-    if (!os_write_file(file, data, n)) {
+    if (!save_config(p, on, log)) {
         if (replacement != listener) http_unlisten(replacement);
         return "Cannot save OpenAI API settings.";
     }
@@ -148,7 +176,8 @@ void openai_control(http_req *r, http_conn *c) {
     jw_init(&w);
     jw_obj(&w);
     pthread_mutex_lock(&mu);
-    const char *err = post ? configure(v) : NULL;
+    char secret[72] = "";
+    const char *err = post ? configure(v, secret) : NULL;
     if (err) jw_kstr(&w, "error", err);
     else {
         jw_kint(&w, "web_port", web);
@@ -156,7 +185,10 @@ void openai_control(http_req *r, http_conn *c) {
         jw_kstr(&w, "host", port ? "127.0.0.1" : address);
         jw_kbool(&w, "enabled", enabled);
         jw_kbool(&w, "failed", failed);
-        jw_kbool(&w, "keyed", keyed);
+        jw_kbool(&w, "keyed", cli_keyed || api_keys_managed());
+        jw_kbool(&w, "cli_keyed", cli_keyed);
+        api_keys_write(&w, false);
+        if (*secret) jw_kstr(&w, "secret", secret);
         jw_kbool(&w, "logging", logging);
         jw_kint(&w, "active", active);
         jw_kint(&w, "requests", requests);

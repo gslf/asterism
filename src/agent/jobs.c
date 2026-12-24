@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "os.h"
 #include "run.h"
@@ -18,7 +19,7 @@
 
 typedef struct job {
     int id;
-    char sid[32], *cmd, log[1200], workdir[1100];
+    char sid[32], *cmd, log[4300], workdir[4096];
     char **argv;
     double timeout, started, ended;
     volatile int cancel;   // stopped: by the model (jobs tool) or because the server ends
@@ -29,8 +30,16 @@ typedef struct job {
 } job;
 
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_finished = PTHREAD_COND_INITIALIZER;
 static job *g_jobs;
 static int g_next = 1;
+
+static void free_job(job *j) {
+    for (int i = 0; j->argv[i]; i++) free(j->argv[i]);
+    free(j->argv);
+    free(j->cmd);
+    free(j);
+}
 
 static void secs_text(char *out, size_t n, double s) {
     const int t = (int)(s + 0.5);
@@ -57,7 +66,6 @@ static void *job_main(void *arg) {
     bool timed_out;
     const int rc = os_run_logged(j->argv, j->workdir, j->log, j->timeout, &j->cancel, &status, &timed_out);
     pthread_mutex_lock(&g_mu);
-    j->done = true;
     j->status = rc == 0 ? status : -1;
     j->timed_out = timed_out;
     j->ended = os_time();
@@ -79,6 +87,10 @@ static void *job_main(void *arg) {
         free(text);
         free(tail);
     }
+    pthread_mutex_lock(&g_mu);
+    j->done = true;   // the command and its callback have both finished using j
+    pthread_cond_broadcast(&g_finished);
+    pthread_mutex_unlock(&g_mu);
     return NULL;
 }
 
@@ -99,13 +111,10 @@ int jobs_start(const char *sid, const char *cmd, char *const argv[], const char 
         job *o = *p;
         if (!o->done || j->started - o->ended < 86400) { p = &o->next; continue; }
         *p = o->next;
-        for (int i = 0; o->argv[i]; i++) free(o->argv[i]);
-        free(o->argv);
-        free(o->cmd);
-        free(o);
+        free_job(o);
     }
-    j->id = g_next++;
-    char dir[1100];
+    const int id = j->id = g_next++;
+    char dir[4096];
     snprintf(dir, sizeof(dir), "%s/sessions/%s/jobs", store_root(), sid);
     snprintf(j->log, sizeof(j->log), "%s/%d.log", dir, j->id);
     j->next = g_jobs;
@@ -122,11 +131,12 @@ int jobs_start(const char *sid, const char *cmd, char *const argv[], const char 
         pthread_mutex_lock(&g_mu);
         j->done = true;
         j->status = -1;
+        pthread_cond_broadcast(&g_finished);
         pthread_mutex_unlock(&g_mu);
         snprintf(err, errlen, "cannot start a background command");
         return -1;
     }
-    return j->id;
+    return id;
 }
 
 char *jobs_text(const char *sid) {
@@ -160,6 +170,37 @@ bool jobs_stop(const char *sid, int id) {
         if (j->id == id && !strcmp(j->sid, sid) && !j->done) { j->cancel = 1; ok = true; }
     pthread_mutex_unlock(&g_mu);
     return ok;
+}
+
+// Do not hold the turn lock here. A command that just exited can still be
+// delivering run_tell. Only detach records once the thread has finished.
+bool jobs_forget(const char *sid) {
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_sec += 4;
+    pthread_mutex_lock(&g_mu);
+    for (;;) {
+        bool running = false;
+        for (job **p = &g_jobs; *p;) {
+            job *j = *p;
+            if (strcmp(j->sid, sid)) { p = &j->next; continue; }
+            if (!j->done) {
+                j->cancel = 1;
+                running = true;
+                p = &j->next;
+            } else {
+                *p = j->next;
+                free_job(j);
+            }
+        }
+        if (!running) break;
+        if (pthread_cond_timedwait(&g_finished, &g_mu, &until) != 0) {
+            pthread_mutex_unlock(&g_mu);
+            return false;
+        }
+    }
+    pthread_mutex_unlock(&g_mu);
+    return true;
 }
 
 void jobs_shutdown(void) {

@@ -9,6 +9,7 @@ import base64
 import http.client
 import json
 import os
+from pathlib import Path
 import re
 import shutil
 import signal
@@ -682,7 +683,18 @@ def test_rewind(api, project):
     open(os.path.join(s["files_dir"], "kept.txt"), "w").write("kept")
     api.req("DELETE", f"/api/sessions/{sid}")
     check(os.path.isfile(os.path.join(s["files_dir"], "kept.txt")), "the files stay while a branch uses them")
+    owner = Path(s["files_dir"])
+    branch = Path(DATA) / "sessions" / b["id"]
+    check(set(owner.parent.iterdir()) == {owner}, "only the shared folder remains")
+    if hasattr(os, "geteuid") and os.geteuid() != 0:
+        owner.chmod(0o500)
+        try:
+            api.req("DELETE", f"/api/sessions/{b['id']}", expect=500)
+            check((branch / "session.json").exists(), "failed cleanup can be retried")
+        finally:
+            owner.chmod(0o700)
     api.req("DELETE", f"/api/sessions/{b['id']}")
+    check(not branch.exists(), "branch state removed")
     check(not os.path.exists(os.path.dirname(s["files_dir"])), "they go with the last session that used them")
 
 
@@ -825,6 +837,10 @@ def test_stop(api, sid):
     wait_for(lambda: (api.session(sid).get("live") or {}).get("content"), 10, "streaming text")
     live = api.session(sid)["live"]
     check(live["content"].startswith("w0"), "live text while streaming")
+    project = api.session(sid)["session"]["project"]
+    before = api.get(f"/api/sessions?project={project}")
+    api.req("DELETE", f"/api/projects/{project}", expect=409)
+    check(api.get(f"/api/sessions?project={project}") == before, "busy project retains all sessions")
     t0 = time.time()
     api.post(f"/api/sessions/{sid}/stop")
     s = api.idle(sid, 5)
@@ -1332,14 +1348,79 @@ def test_asters(api, project):
     api.req("DELETE", f"/api/asters/{u['id']}")
 
 
+def test_session_cleanup(api, project, folder):
+    print("session files and private state")
+    def create():
+        data = api.post("/api/sessions", {"project": project["id"]})
+        return f"/api/sessions/{data['session']['id']}", Path(data["files_dir"])
+
+    path, files = create()
+    other, other_files = create()
+    kept = Path(folder) / "original.txt"
+    kept.write_text("original")
+    for route in [path, other]:
+        api.post(route + "/files?name=original.txt", raw=kept.read_bytes())
+    # Generated files, a nested tree, a dangling link, and private data outside files/.
+    root = files.parent
+    for name in ["files/report/plot.png", "files/.hidden", "undo/42/before", "jobs/1.log",
+                 "notes.json", "context.txt", "messages.jsonl", "goal.json", "upload.tmp123"]:
+        item = root / name
+        item.parent.mkdir(parents=True, exist_ok=True)
+        item.write_text("temporary")
+    (files / "external").symlink_to(folder)
+    (files / "missing").symlink_to(files / "absent")
+    api.req("DELETE", path)
+    check(not root.exists(), "session directory and all its contents removed")
+    check(kept.read_text() == "original", "project files outside the session survive")
+    check((other_files / kept.name).read_text() == "original", "another session's attachment survives")
+    api.post(path + "/files?name=late.txt", raw=b"late", expect=404)
+    api.post(path, {"title": "late"}, expect=404)
+    check(not root.exists(), "late writes do not recreate the session")
+    api.req("DELETE", other)
+    check(not other_files.parent.exists(), "second session cleaned up")
+
+
 def test_delete(api, project, folder):
     print("delete")
+    pid = project["id"]
+    data = Path(DATA)
+    chat = api.post("/api/sessions", {"project": "chat"})
+    chat_dir = Path(chat["files_dir"])
+    (chat_dir / "keep.txt").write_text("another project")
     api.req("DELETE", "/api/projects/chat", expect=400)
-    api.req("DELETE", f"/api/projects/{project['id']}")
+    api.req("DELETE", f"/api/projects/{pid}/contents", expect=404)
+    roots = []
+    for title in ("First", "Second"):
+        created = api.post("/api/sessions", {"project": pid, "title": title})
+        files = Path(created["files_dir"])
+        roots.append(files.parent)
+        api.post(f"/api/sessions/{created['session']['id']}/files?name=attachment.txt", raw=b"private")
+        (files / "generated").mkdir()
+        (files / "generated" / "report.txt").write_text("private")
+        (files / "work").symlink_to(folder)
+    records = [data / "projects" / f"{pid}.json", data / "diary" / f"{pid}.txt",
+               data / "allow" / f"{pid}.json", data / "memory" / f"{pid}.json"]
+    for path in records[1:]:
+        path.parent.mkdir(exist_ok=True)
+        if not path.exists():
+            path.write_text("[]")
+    if hasattr(os, "geteuid") and os.geteuid() != 0:
+        records[-1].parent.chmod(0o500)
+        try:
+            api.req("DELETE", f"/api/projects/{pid}", expect=500)
+            check(records[0].is_file(), "project remains available for a cleanup retry")
+        finally:
+            records[-1].parent.chmod(0o700)
+    api.req("DELETE", f"/api/projects/{pid}")
+    check(not any(p.exists() for p in roots + records), "private files and all project records removed")
+    check((chat_dir / "keep.txt").read_text() == "another project", "other project untouched")
     check(not [p for p in api.get("/api/state")["projects"] if p["id"] == project["id"]], "project gone")
     check(not api.get(f"/api/sessions?project={project['id']}"), "its sessions are gone")
     check(api.get("/api/asters") == [], "its asters are gone")
     check(os.path.isfile(os.path.join(folder, "hello.txt")), "its folder stays")
+    api.req("DELETE", "/api/projects/chat/contents")
+    check(not api.get("/api/sessions?project=chat") and not chat_dir.parent.exists(), "Chat cleared")
+    check(api.post("/api/sessions", {})["session"]["project"] == "chat", "default Chat is still usable")
 
 
 def main():
@@ -1386,6 +1467,7 @@ def main():
         test_remote(tmp)
         test_telegram(api)
         test_asters(api, project)
+        test_session_cleanup(api, project, os.path.join(tmp, "proj"))
         test_delete(api, project, os.path.join(tmp, "proj"))
         openings = {json.dumps(r["messages"][0]) + json.dumps(r["tools"]) for i, r in enumerate(Model.requests) if i not in Model.odd}
         check(len(openings) == 1, f"every session starts the same way, for reuse ({len(openings)} openings)")

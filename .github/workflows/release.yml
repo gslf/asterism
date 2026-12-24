@@ -30,7 +30,7 @@ jobs:
       - name: Install the tools
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends cmake nasm patchelf liburing-dev libpng-dev zlib1g-dev g++-12 xz-utils curl ca-certificates
+          apt-get install -y --no-install-recommends cmake nasm patchelf liburing-dev libssl-dev libpng-dev zlib1g-dev g++-12 xz-utils curl ca-certificates
           curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o /etc/apt/trusted.gpg.d/apt.llvm.org.asc
           echo "deb http://apt.llvm.org/bookworm/ llvm-toolchain-bookworm-21 main" > /etc/apt/sources.list.d/llvm.list
           apt-get update
@@ -58,7 +58,7 @@ jobs:
       - name: Build
         run: |
           make -j4 ARCH="$ARCH" WASM_CC=clang-21 WASM_LD=wasm-ld-21 CUDA=1 NVCC="nvcc -ccbin g++-12" \
-               LDLIBS="-lm -lpthread -ldl -Wl,-Bstatic -luring -lpng16 -lturbojpeg -lz -Wl,-Bdynamic"
+               LDLIBS="-lm -lpthread -ldl -Wl,-Bstatic -luring -lpng16 -lturbojpeg -lz -lcrypto -Wl,-Bdynamic"
           patchelf --set-rpath '$ORIGIN' asterism
       - name: Test
         run: |
@@ -75,6 +75,7 @@ jobs:
           mkdir -p $d/licenses
           cp asterism asterism-launch install.sh asterism.svg libasterism_cuda.so README.md LICENSE $d/
           cp "$(gcc -print-file-name=libgomp.so.1)" $d/
+          cp /usr/share/doc/libssl-dev/copyright $d/licenses/openssl
           cp /usr/share/doc/liburing-dev/copyright $d/licenses/liburing
           cp /usr/share/doc/libpng-dev/copyright $d/licenses/libpng
           cp /usr/share/doc/zlib1g-dev/copyright $d/licenses/zlib

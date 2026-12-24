@@ -53,4 +53,27 @@ Generating a token is limited by memory, because each weight is used once. Readi
 - **4-bit experts** cost little precision, and they are most of the model.
 - **4-bit dense weights** cost much more, above all the attention projections, the most sensitive weights of the model.
 
-The recipe therefore keeps every dense weight at 8 bits and stores the experts at 4 bits: a 124 GB file. The [README](../README.md#get-the-model-and-convert-it) has the commands.
+The recipe therefore keeps every dense weight at 8 bits and stores the experts at 4 bits: a 124 GB file. See the [conversion commands](#get-the-model-and-convert-it).
+
+## Get the model and convert it
+
+The converted files are on [Hugging Face](https://huggingface.co/gioeleslfierro/qwen3.8-flash-next-asterism). To convert them yourself you need about 300 GB of free disk.
+
+`tools/hfget.py` downloads the official FP8 checkpoint in priority order: dense weights first, then the n-gram table, then the experts layer by layer. It resumes after interruptions. The converter can start while the download is still running.
+
+```sh
+mkdir -p models && chattr +C models          # btrfs: no CoW/compression, so O_DIRECT works
+python3 -I tools/hfget.py Qwen/Qwen3.8-Flash-Next-FP8 models/Qwen3.8-Flash-Next-FP8   # --skip-vision: no pictures
+
+# 1. the exact recipe (also the reference for the others)
+./asterism convert --src models/Qwen3.8-Flash-Next-FP8 --out models/qwen3.8-flash-next-q8.asterism.gguf --head F16 --embed F16
+
+# 2. importance matrix: input statistics of every matrix on a calibration text (token ids, comma-separated)
+ASTERISM_IMATRIX=qwen38.imx ./asterism dump -m models/qwen3.8-flash-next-q8.asterism.gguf --exact-head --tokens @calib.txt --last 1 --out /dev/null
+
+# 3. the recommended recipe
+./asterism convert --src models/Qwen3.8-Flash-Next-FP8 --out models/qwen3.8-flash-next-q4q8.asterism.gguf --imatrix qwen38.imx --experts Q4L --dense Q8G --hc Q8G --shared Q8G --ple Q8G --router F16 --head F16 --screen Q4L --embed F16
+
+# 4. the vision encoder (F16: smaller formats change what it sees)
+./asterism convert --src models/Qwen3.8-Flash-Next-FP8 --out models/qwen3.8-flash-next-vision.asterism.gguf --vision
+```

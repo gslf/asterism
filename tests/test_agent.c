@@ -12,12 +12,15 @@
 #include <unistd.h>
 
 #include "../src/agent/allow.h"
+#include "../src/agent/projects.h"
 #include "../src/agent/asters.h"
 #include "../src/agent/diary.h"
 #include "../src/agent/memory.h"
 #include "../src/agent/skills.h"
 #include "../src/agent/events.h"
 #include "../src/agent/hclient.h"
+#include "../src/agent/jobs.h"
+#include "../src/agent/run.h"
 #include "../src/agent/os.h"
 #include "../src/agent/prompt.h"
 #include "../src/agent/sandbox.h"
@@ -1033,7 +1036,12 @@ static void test_allow(void) {
 
 static void test_memory(void) {
     puts("memory");
-    tool_ctx mc = {.workdir = tmp_path("work"), .session = "s9", .project = "pm"};
+    project p = {.id = "pm", .name = "Demo", .mode = "auto"};
+    snprintf(p.folder, sizeof(p.folder), "%s", tmp_path("work"));
+    CHECK(store_project_put(&p));
+    session_info s;
+    CHECK(store_session_new(p.id, "Memory", &s));
+    tool_ctx mc = {.workdir = tmp_path("work"), .session = s.id, .project = "pm"};
     bool ok;
     char *out = tool_run("memory", "{\"action\":\"save\",\"text\":\"The staging server is staging.example.org, port 7311\"}", &mc, &ok);
     CHECK(ok);
@@ -1064,7 +1072,7 @@ static void test_memory(void) {
     free(rules);
     CHECK(memory_count("pm") == 2);
     CHECK(memory_count("other") == 0);
-    char *notes = memory_notes("s9");
+    char *notes = memory_notes(s.id);
     HAS(notes, "tests take 3 minutes");
     free(notes);
     out = tool_run("memory", "{\"action\":\"list\"}", &mc, &ok);
@@ -1082,12 +1090,7 @@ static void test_memory(void) {
     free(out);
 
     // the session context carries the rules, the count and the diary
-    session_info s = {.created = 0};
-    snprintf(s.id, sizeof(s.id), "s9");
-    project p = {0};
-    snprintf(p.id, sizeof(p.id), "pm");
-    snprintf(p.name, sizeof(p.name), "Demo");
-    snprintf(p.folder, sizeof(p.folder), "%s", tmp_path("work"));
+    s.created = 0;
     const char *turn_json = "[{\"role\":\"user\",\"content\":\"Fix the build\\nplease\"},"
                             "{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"a\",\"function\":{\"name\":"
                             "\"edit_file\",\"arguments\":\"{\\\"path\\\":\\\"src/main.c\\\"}\"}}]},"
@@ -1110,6 +1113,8 @@ static void test_memory(void) {
     HAS(ctx, "- Changed: main.c");
     HAS(ctx, "- Answer: Fixed: a missing include.");
     free(ctx);
+
+    CHECK(store_session_delete(s.id));
 
     // skills: our own folder and the SKILL.md of other agents
     char err[200];
@@ -1153,6 +1158,59 @@ static void test_memory(void) {
 }
 
 // ---------------------------------------------------------------------------------------------------- store
+
+static void *delete_branch(void *arg) {
+    return store_session_delete(arg) ? arg : NULL;
+}
+
+static void test_session_cleanup(void) {
+    puts("session cleanup");
+    session_info s, b, c;
+    CHECK(store_session_new(CHAT_PROJECT, "Source", &s));
+    char *files = store_files_dir(s.id);
+    char *attachment = tool_printf("%s/photo.png", files);
+    CHECK(os_write_file(attachment, "photo", 5));
+    CHECK(store_branch(s.id, 0, &b));
+    CHECK(store_branch(b.id, 0, &c));
+    char *temp = store_temp_dir(s.id);
+    CHECK(temp && os_is_dir(temp));
+    CHECK(store_session_delete(s.id));
+    CHECK(temp && !os_exists(temp));
+    free(temp);
+    CHECK(!store_temp_dir(s.id));
+    CHECK(!store_session_put(&s));   // stale title/mode change
+    CHECK(!store_save_attachment(s.id, "late.txt", "late", 4));
+    CHECK(store_save_attachment(c.id, "other.txt", "ok", 2));
+    CHECK(os_exists(attachment));
+    pthread_t left, right;
+    CHECK(!pthread_create(&left, NULL, delete_branch, b.id));
+    CHECK(!pthread_create(&right, NULL, delete_branch, c.id));
+    void *x, *y;
+    pthread_join(left, &x);
+    pthread_join(right, &y);
+    CHECK(x && y);
+    CHECK(!os_exists(files) && !os_exists(attachment));
+    CHECK(!store_session_put(&c));
+    free(attachment);
+    free(files);
+
+    CHECK(store_session_new(CHAT_PROJECT, "Commands", &s));
+    uint64_t before = ev_last(), seq;
+    ev_emit(s.id, "{\"type\":\"message\",\"text\":\"deleted\"}");
+    char *args[] = {"sh", "-c", "echo started; sleep 20", NULL};
+    char log[1200], err[256];
+    CHECK(jobs_start(s.id, args[2], args, g_tmp, 30, log, sizeof(log), err, sizeof(err)) > 0);
+    for (int i = 0; i < 100 && os_size(log) <= 0; i++) os_sleep_ms(20);
+    CHECK(os_size(log) > 0);
+    CHECK(run_delete_session(s.id));
+    CHECK(!os_exists(log));
+    char *jobs = jobs_text(s.id);
+    HAS(jobs, "no background commands");
+    free(jobs);
+    char *event = ev_next(before, s.id, 0, &seq);
+    CHECK(event == NULL);
+    free(event);
+}
 
 static void test_store(void) {
     puts("store");
@@ -1226,10 +1284,19 @@ static void test_store(void) {
     session_info g;
     CHECK(store_session_get(s.id, &g) && !strcmp(g.title, "renamed"));
 
-    CHECK(store_project_delete(p.id));
+    CHECK(store_project_begin_removal(p.id));
+    CHECK(!store_session_new(p.id, "late", &g));
+    CHECK(!store_branch(s.id, 0, &g));
+    CHECK(!store_project_update(&p));
+    CHECK(store_project_finish_removal(p.id, false));
+    CHECK(project_remove(p.id) == PROJECT_REMOVED);
+    CHECK(!store_project_update(&p));
+    char late_id[16];
+    CHECK(!memory_save(p.id, "late memory", false, NULL, 0, late_id));
     CHECK(!store_session_get(s.id, &g));
     CHECK(os_is_dir(p.folder));             // the work folder stays
-    CHECK(!store_project_delete(CHAT_PROJECT));
+    CHECK(store_project_begin_removal(CHAT_PROJECT));
+    CHECK(!store_project_finish_removal(CHAT_PROJECT, true));
     CHECK(store_session_delete(c.id));
     CHECK(!store_session_get(c.id, &g));
 
@@ -1355,6 +1422,7 @@ int main(void) {
     test_plan();
     test_prompt();
     test_store();
+    test_session_cleanup();
     test_compact();
     test_allow();
     test_memory();

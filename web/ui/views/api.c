@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../net.h"
+#include "../js.h"
 #include "../text/fmt.h"
 #include "views.h"
 
@@ -22,7 +23,12 @@ static void received(int status, jval **body, intptr_t epoch) {
     *body = NULL;
     S.api_down = false;
     if (S.view == V_API) S.dirty |= initial ? R_VIEW : R_API;
-    if (saving) toast_add("API updated.", NULL, false);
+    if (saving && json_get(S.api, "secret")) {
+        S.api_secret = jtake(S.api, "secret");
+        S.modal = M_API_KEY;
+        S.dirty |= R_MODAL;
+        js_op("clear", "#key-name");
+    } else if (saving) toast_add("API updated.", NULL, false);
 }
 
 void api_poll(void) {
@@ -41,7 +47,17 @@ void api_action(const char *v, const jval *f) {
     jw w;
     jw_init(&w);
     if (!strcmp(v, "clear")) jw_raw(&w, "{\"clear\":true}");
-    else {
+    else if (!strcmp(v, "generate") || !strncmp(v, "revoke:", 7)) {
+        bool create = !strcmp(v, "generate");
+        if (!create) {
+            const char *q = "Revoke this API key? Clients using it will lose access immediately.";
+            if (!js_confirm(q, (int)strlen(q))) { jw_free(&w); return; }
+        }
+        jw_obj(&w);
+        if (create) jw_kstr(&w, "create_key", json_str(json_get(f, "name"), ""));
+        else jw_kstr(&w, "revoke_key", v + 7);
+        jw_obj_end(&w);
+    } else {
         const char *p = json_str(json_get(f, "port"), "");
         int n = 0;
         for (const char *q = p; *q; q++) {
@@ -114,7 +130,28 @@ static void log_table(buf *b) {
     buf_s(b, "</tbody></table></div>");
 }
 
+static void key_list(buf *b) {
+    const jval *keys = json_get(S.api, "keys");
+    if (flag("cli_keyed")) buf_s(b, "<div class=\"mu\">A separate key is configured with --api-key.</div>");
+    if (!flag("keyed"))
+        buf_s(b, "<div class=\"mu\">Generating your first key will require a key for all completions.</div>");
+    else if (!flag("cli_keyed") && (!keys || !keys->len))
+        buf_s(b, "<div class=\"mu\">No active keys. Generate one to allow completions.</div>");
+    for (const jval *k = keys ? keys->child : NULL; k; k = k->next) {
+        const char *name = json_str(json_get(k, "name"), "");
+        const char *id = json_str(json_get(k, "id"), "");
+        buf_s(b, "<div class=\"manage-row\"><span>");
+        buf_esc(b, *name ? name : "API key");
+        buf_s(b, "</span><code>…");
+        buf_esc(b, id);
+        buf_s(b, "</code><button class=\"btn danger\" data-a=\"api\" data-v=\"revoke:");
+        buf_esc(b, id);
+        buf_s(b, "\">Revoke</button></div>");
+    }
+}
+
 void view_api_status(buf *b) {
+    key_list(b);
     const jval *r = json_get(S.api, "readiness");
     bool ready = !strcmp(json_str(json_get(r,"model_state"),""),"ready") &&
                  !strcmp(json_str(json_get(r,"engine_state"),""),"ready");
@@ -156,11 +193,19 @@ void view_api(buf *b) {
                  "<input name=\"port\" inputmode=\"numeric\" maxlength=\"5\" placeholder=\"Shared\" value=\"");
         if (count(S.api, "port")) buf_f(b, "%d", (int)count(S.api,"port"));
         buf_f(b, "\"></label><label><input type=\"checkbox\" name=\"enabled\"%s> Enable API</label>"
-                 "<label><input type=\"checkbox\" name=\"logging\"%s> Log requests</label>"
-                 "<button class=\"btn primary\" data-a=\"api\" data-v=\"save\" data-submit>Apply</button>"
-                 "<div class=\"mu\">Leave the port blank to share web port %d. A dedicated port moves only the three routes below to 127.0.0.1.</div></div>",
-              flag("enabled") ? " checked" : "", flag("logging") ? " checked" : "", (int)count(S.api,"web_port"));
-        buf_s(b, "<div id=\"api-status\">");
+                 "<div class=\"help-heading\"><label><input type=\"checkbox\" name=\"logging\"%s> Log requests</label>",
+              flag("enabled") ? " checked" : "", flag("logging") ? " checked" : "");
+        help_button(b, "logging");
+        buf_f(b, "</div><button class=\"btn primary\" data-a=\"api\" data-v=\"save\" data-submit>Apply</button>"
+                 "<div class=\"mu\">Apps and scripts can use the model here. Access to your chats is managed separately in Settings → Access. "
+                 "Leave the port blank to share web port %d, or choose a separate port for local use only.</div></div>",
+              (int)count(S.api,"web_port"));
+        buf_s(b, "<div class=\"api-config key-config\" data-form=\"key\">");
+        help_heading(b, "keys");
+        buf_s(b, "<input id=\"key-name\" name=\"name\" maxlength=\"32\" autocomplete=\"off\" "
+                 "aria-label=\"Key name\" placeholder=\"Key name (optional)\">"
+                 "<button class=\"btn\" data-a=\"api\" data-v=\"generate\" data-submit>Generate key</button></div>"
+                 "<div id=\"api-status\">");
         view_api_status(b);
         buf_s(b, "</div>");
     }

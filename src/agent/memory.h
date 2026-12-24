@@ -9,7 +9,7 @@
 // files: absolute paths the memory is about (their change time is kept). id gets the new memory's id.
 bool memory_save(const char *scope, const char *text, bool rule, const char *const *files, int nfiles, char id[16]);
 bool memory_delete(const char *scope, const char *id);
-void memory_delete_scope(const char *scope);   // a project or session that is gone
+bool memory_delete_scope(const char *scope);   // a project or session that is gone
 // For the model: the memories of the session, the project and global that hold the query's words, best first.
 char *memory_search(const char *project, const char *session, const char *query);
 char *memory_list(const char *project, const char *session);

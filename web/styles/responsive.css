@@ -1,0 +1,67 @@
+@media (max-width: 760px) {
+  :root { --bar: 56px; }
+  .mobile { display: grid; }
+  .brand { justify-content: flex-start; }
+  #side-close { margin-left: auto; }
+  #side-close .ico { width: 19px; color: var(--fg2); }
+  #sidebar { position: absolute; inset: 0 auto 0 0; width: min(330px, 88vw); z-index: 18; visibility: hidden; transform: translateX(-100%); transition: transform .24s var(--ease), visibility 0s .24s; }
+  #scrim { display: block; position: absolute; inset: 0; z-index: 17; background: #101b184d; opacity: 0; visibility: hidden; transition: opacity .2s, visibility 0s .2s; }
+  .drawer-open #sidebar, .drawer-open #scrim { visibility: visible; transform: none; opacity: 1; transition-delay: 0s; }
+  header { gap: 6px; padding: 0 9px; }
+  #head { font-size: 13px; }
+  .crumb, #head .ico, #shortcut { display: none; }
+  #tools { gap: 0; }
+  .tool-key { width: 35px; height: 40px; }
+  .tool-key .ico { width: 18px; height: 18px; }
+  .tool-key:last-child { margin-left: 6px; }
+  .tool-key:last-child::before { left: -4px; }
+  #find { font-size: 16px; }
+  .session-link { min-height: 42px; }
+  .prow .plain, .conv .del { width: 36px; height: 36px; }
+  #workspace:has(.empty):has(#lstat:only-child:empty):has(#plan:empty) { padding-bottom: 5vh; }
+  .thread { padding: 12px 16px; }
+  #composer { padding: 8px 12px 12px; }
+  #composer .box { padding: 12px 10px 10px; border-radius: 17px; }
+  #composer .opts { gap: 1px; min-width: 0; flex-wrap: nowrap; flex: 1; }
+  #composer select { min-width: 0; flex: 0 1 auto; font-size: 12px; padding: 6px 1px; text-overflow: ellipsis; }
+  #composer .send { padding: 0 12px; font-size: 13px; }
+  #composer .acts { flex: none; }
+  #composer .row { gap: 5px; }
+  #foot { padding: 0 12px max(6px, env(safe-area-inset-bottom)); }
+  #layer { padding: 8px; }
+  .panel { border-radius: 16px; }
+  .panel-bar { padding: 0 10px 0 16px; min-height: 54px; }
+  #panel-title { font-size: 16px; }
+  #panel-content .mon, #panel-content .page { padding: 14px; }
+  [data-tool=settings] #groups { padding: 10px 10px 0; gap: 2px; }
+  #groups button { padding: 7px 8px; font-size: 12px; }
+  section { padding-inline: 12px; }
+  .heat { grid-template-columns: repeat(30, 1fr); }
+  .arow, .manage-row { flex-wrap: wrap; }
+  .api-config .btn { margin-left: 0; }
+  .api-config input { min-width: 0; max-width: 100%; }
+  .api-config { gap: 8px; }
+  .api-config label { margin-block: 4px; }
+}
+@media (max-width: 370px) {
+  #composer .opts select { width: 100%; }
+  #composer .row { align-items: flex-end; }
+  #composer .opts { display: grid; grid-template-columns: auto 1fr; }
+  #composer .icon { grid-row: span 2; }
+  #groups button { padding-inline: 5px; }
+}
+@media (max-height: 620px) {
+  #welcome .landscape { display: none; }
+  #welcome h1 { margin: 0 0 10px; font-size: 26px; }
+  #workspace:has(.empty):has(#lstat:only-child:empty):has(#plan:empty) { padding-bottom: 0; }
+  .panel-bar { min-height: 46px; }
+}
+@media (max-height: 390px) {
+  #welcome h1, .brand > svg { display: none; }
+  .brand { height: 40px; }
+  .side-actions { margin-block: 0 6px; gap: 4px; }
+  .modelcard { padding-block: 3px; margin-block: 4px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; transition-delay: 0s !important; scroll-behavior: auto !important; }
+}

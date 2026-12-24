@@ -1,5 +1,6 @@
+import sys
 from pathlib import Path
-src=Path('../../src')
+src=Path(sys.argv[1])
 dest=Path('../../build/verify')
 def patch(a,b):
     global s

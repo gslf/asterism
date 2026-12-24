@@ -143,10 +143,11 @@ bool allow_remove(const char *project, int index) {
     return ok;
 }
 
-void allow_delete_project(const char *project) {
+bool allow_delete_project(const char *project) {
     char *path = file_of(project);
     pthread_mutex_lock(&g_mu);
-    os_rmtree(path);
+    bool ok = os_rmtree(path);
     pthread_mutex_unlock(&g_mu);
     free(path);
+    return ok;
 }

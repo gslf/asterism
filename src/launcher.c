@@ -1,8 +1,7 @@
 // Per-installation desktop supervisor. Only an explicit restart exit code
 // allows a staged release to replace the last known working server.
 #define _GNU_SOURCE
-#include "release.h"
-#include "agent/hclient.h"
+#include "desktop.h"
 #include "util.h"
 #include <errno.h>
 #ifdef _WIN32
@@ -115,17 +114,6 @@ static void abort_start(void) {
     child_status(true);
 }
 
-static bool healthy(const char *version) {
-    char url[96], expected[160];
-    snprintf(url, sizeof(url), "http://127.0.0.1:%d/health", port);
-    snprintf(expected, sizeof(expected), "\"app\":\"asterism\",\"pid\":%lu,\"version\":\"%s\"", pid, version);
-    hc_result res = {0};
-    char *body = hc_probe(url, NULL, NULL, .5, NULL, &res);
-    bool ok = res.status == 200 && body && strstr(body, expected);
-    free(body);
-    return ok;
-}
-
 static bool boot(const char *version) {
     if (!start_server(version)) return false;
     double end = asterism_now() + 45;
@@ -137,7 +125,7 @@ static bool boot(const char *version) {
 #endif
             return false;
         }
-        if (healthy(version)) return true;
+        if (desktop_healthy(port, pid, version)) return true;
         pause_ms(150);
     }
 #ifdef _WIN32
@@ -167,6 +155,14 @@ static int open_browser(void) {
 static int available_port(int preferred) {
     SOCKET s = socket(AF_INET, SOCK_STREAM, 0);
     if (s == INVALID_SOCKET) return 0;
+    // Match the server's bind policy. A previous instance's closing
+    // connections should not move the UI and API to another port.
+    int one = 1;
+#ifdef _WIN32
+    setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&one, sizeof(one));
+#else
+    setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+#endif
     struct sockaddr_in addr = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK),
                                .sin_port = htons((uint16_t)preferred)};
     socklen_t len = sizeof(addr);
@@ -183,13 +179,15 @@ static int available_port(int preferred) {
 static int reopen(void) {
     double end = asterism_now() + 50;
     do {
-        FILE *f = fopen(".instance", "r");
-        if (f) {
-            char v[VERSION_SIZE];
-            int fields = fscanf(f, "%d %lu %31s", &port, &pid, v);
-            fclose(f);
-            if (fields == 3 && port > 0 && port <= 65535 && release_number(v) >= 0 && healthy(v))
-                return open_browser();
+        char v[VERSION_SIZE];
+        if (desktop_instance(".instance", &port, &pid, v) && desktop_healthy(port, pid, v)) {
+#ifndef _WIN32
+            fprintf(stderr, "Reopening Asterism %s at http://127.0.0.1:%d/ (PID %lu).\n", v, port, pid);
+            if (access("current", F_OK) && strcmp(v, ASTERISM_VERSION))
+                fprintf(stderr, "The launcher is version %s. Run 'asterism restart' to switch versions.\n",
+                        ASTERISM_VERSION);
+#endif
+            return open_browser();
         }
         pause_ms(200);
     } while (asterism_now() < end);

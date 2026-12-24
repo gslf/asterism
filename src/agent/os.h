@@ -41,6 +41,7 @@ bool os_rmtree(const char *path);              // a file, or a folder and everyt
 bool os_copy(const char *from, const char *to);   // a file, or a folder and everything in it; links stay links
 long long os_du(const char *path);             // bytes in a file or folder (links are not followed)
 bool os_is_dir(const char *path);
+bool os_plain_dir(const char *path);   // excludes symlinks and Windows junctions
 bool os_exists(const char *path);
 long long os_size(const char *path);           // -1 when missing
 double os_mtime(const char *path);             // seconds since the epoch, 0 when missing
@@ -50,6 +51,7 @@ bool os_append_file(const char *path, const char *text);
 
 // Names in a folder, without "." and ".."; *n gets the count. Free with os_free_list.
 char **os_list(const char *dir, int *n);
+bool os_list_checked(const char *dir, char ***names, int *n);   // distinguish an empty directory from an error
 void os_free_list(char **names, int n);
 
 // Absolute, normalized path ("." and ".." resolved, "~" expanded); `base` is the folder for relative paths.

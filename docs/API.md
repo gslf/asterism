@@ -8,21 +8,27 @@
 - diagnostics;
 - the assistant's API under `/api` ([AGENT.md](AGENT.md)).
 
-`--api-key KEY` requires `Authorization: Bearer KEY` (or `x-api-key: KEY`) on the generation endpoints.
+Use `Authorization: Bearer KEY` or `x-api-key: KEY` on generation endpoints when authentication is enabled. The model list remains public.
 
 ## API dashboard
 
 Open **API** on the local machine to see the current base URL, model readiness, active requests, errors and recent requests. A blank port shares the web port. Enter a different port and press **Apply** to move `GET /v1/models`, `POST /v1/chat/completions` and `POST /v1/completions` to an API-only listener on `127.0.0.1`. Existing requests finish on their original connection. The web interface, diagnostics and other endpoints stay on the original port. Disabling the OpenAI API disables these three routes. It leaves the assistant and the separate Anthropic endpoint available.
 
+In **API keys**, enter an optional name for a client and select **Generate key**. Copy the secret before closing the dialog. Asterism stores the name, the last 12 characters as the ID and a SHA-256 digest. **Revoke** invalidates one key for new requests. Keys persist across restarts and port changes.
+
+Completions accept anonymous requests until you generate the first key or start with `--api-key KEY`. Revoking the last generated key keeps authentication enabled. Generate a replacement to restore client access. A command-line key works alongside generated keys and can be changed by restarting with a different value. These keys are separate from the remote access key for the assistant.
+
 The in-memory log holds the latest 100 completed requests. It records method, route, port, time, duration, HTTP status, streaming mode and token counts when supplied by the engine. A client disconnect may be recorded as 499. Missing counts appear as a dash. Prompts, responses, query strings, headers and keys are excluded. Clearing the log or switching logging off discards the entries. Aggregate request and error counters reset at server restart.
 
-Local `GET /api/openai` returns the status and log. Send JSON to `POST /api/openai` to update the settings or clear the log.
+Local `GET /api/openai` returns the status, log and `keys` (name and ID only). The `keyed` flag indicates whether authentication is required. Send JSON to `POST /api/openai` for the following operations.
 
 | Body | Action |
 | --- | --- |
 | `{"enabled":true,"logging":true,"port":9000}` | Move the three OpenAI routes to loopback port 9000. |
 | `{"enabled":true,"logging":false,"port":0}` | Share the web port and stop retaining request history. |
 | `{"clear":true}` | Clear history and keep current settings. |
+| `{"create_key":"Laptop"}` | Generate a key. Only this response includes `secret`. Use an empty name for an unnamed key. |
+| `{"revoke_key":"0123456789ab"}` | Revoke the generated key with this ID. |
 
 Settings are saved in `openai.json` in the agent data folder. If binding fails during a change, the current listener stays active. If the saved dedicated port is unavailable during startup, the dashboard reports the failure and the three routes remain offline until you apply a valid configuration.
 
@@ -159,7 +165,7 @@ After a reply the engine knows most of the next prompt: the same conversation, w
 
 ### Pictures
 
-With the vision file beside the model (`asterism convert --vision`, see the [README](../README.md#get-the-model-and-convert-it)), a message's content can be a list of parts with pictures among them:
+With the vision file beside the model (`asterism convert --vision`, see the [conversion guide](QUANTIZATION.md#get-the-model-and-convert-it)), a message's content can be a list of parts with pictures among them:
 
 ```json
 {"role": "user", "content": [{"type": "text", "text": "What is this?"},
@@ -208,7 +214,7 @@ Use `diagnostics` in `GET /api/state` to decide whether to poll. The older `engi
 
 ## Clients
 
-Use the base URL shown on the **API** page. The default is `http://127.0.0.1:8080/v1`. Supply the configured bearer key if `--api-key` is set.
+Use the base URL shown on the **API** page. The default is `http://127.0.0.1:8080/v1`. Supply a valid bearer key if the dashboard shows that completions require one.
 
 ```sh
 curl http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/json' \

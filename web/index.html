@@ -10,14 +10,119 @@
 </head>
 <body>
 <!-- The page is drawn by web/ui (C, as /app.wasm) into these regions; app.js carries the HTML. -->
+<svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></symbol>
+  <symbol id="i-mark" viewBox="0 0 24 24"><path id="ray" d="M12 2.9v7.2M8.88 4.7l6.24 3.6M8.88 8.3l6.24-3.6"/>
+    <use href="#ray" x="-5.7" y="9.85"/><use href="#ray" x="5.7" y="9.85"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M2.5 6a2 2 0 0 1 2-2H9l2.5 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2z"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 2h8l6 6v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2ZM14 2v6h6M8 13h8m-8 4h6"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="m16 4 4 4M3 21l5-1L21 7a2.8 2.8 0 0 0-4-4L4 16z"/></symbol>
+  <symbol id="i-branch" viewBox="0 0 24 24"><path d="M6 3v13m12-8c0 6-12 3-12 9"/><circle cx="18" cy="5" r="3"/><circle cx="6" cy="19" r="3"/></symbol>
+  <symbol id="i-clip" viewBox="0 0 24 24"><path d="m20 11-8.5 8.5a5.3 5.3 0 0 1-7.5-7.5L13 3a3.6 3.6 0 0 1 5 5l-9 9a1.8 1.8 0 0 1-2.5-2.5l8-8"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24">
+    <path d="M10 2h4l.6 2.4 1.8.8 2.2-1.3 2 2-1.1 2.3.8 1.8 2.2.6v3l-2.2.6-.8 1.8 1.1 2.3-2 2-2.2-1.3-1.8.8L14 22h-4l-.6-2.2-1.8-.8-2.2 1.3-2-2L4.5 16l-.8-1.8-2.2-.6v-3l2.2-.6.8-1.8-1.1-2.3 2-2 2.2 1.3 1.8-.8z"/>
+    <circle cx="12" cy="12" r="3.3"/>
+  </symbol>
+</svg>
 <div id="app">
-  <aside id="side"></aside>
+  <div id="scrim"></div>
+  <aside id="sidebar" aria-label="Conversations">
+    <div class="brand"><svg class="ico" aria-hidden="true"><use href="#i-mark"/></svg>asterism
+      <button id="side-close" class="plain mobile" aria-label="Close sidebar"><svg class="ico"><use href="#i-x"/></svg></button>
+    </div>
+    <div class="side-actions">
+      <button class="newchat" data-a="new" data-v="chat"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-7M17.5 3.5a2.1 2.1 0 0 1 3 3l-9 9L8 16l.5-3.5z"/></svg>New chat</button>
+      <div class="search" role="search">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg>
+        <input id="find" type="search" maxlength="160" autocomplete="off" placeholder="Search sessions" aria-label="Search all sessions" aria-controls="found" aria-keyshortcuts="Control+k Meta+k">
+        <kbd id="shortcut">Ctrl K</kbd>
+        <button id="clear-search" class="plain" aria-label="Clear search"><svg class="ico"><use href="#i-x"/></svg></button>
+      </div>
+    </div>
+    <div id="side" class="tree"></div>
+    <div id="found" aria-live="polite" aria-label="Search results"></div>
+    <div id="side-downloads" data-s="transfer-list"></div>
+    <div class="modelcard" id="card"></div>
+  </aside>
   <main>
-    <header id="head"></header>
-    <div id="body"><div id="view"></div></div>
-    <div id="plan"></div>
-    <div id="composer"></div>
-    <div id="foot"></div>
+    <header>
+      <button class="plain mobile" id="side-open" aria-label="Show conversations" aria-controls="sidebar" aria-expanded="false"><svg class="ico" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button>
+      <div id="head"></div>
+      <div id="tools" role="group" aria-label="Tools">
+        <button class="tool-key" data-a="view" data-v="asters" aria-label="Asters" aria-haspopup="dialog"><svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="13" r="8.5"/><path d="M12 8v5l3 2M2 5l3-3m14 0 3 3"/></svg></button>
+        <button class="tool-key" data-a="view" data-v="explore" aria-label="Explorer" aria-haspopup="dialog"><svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><path d="m16.5 7.5-2.9 6.1-6.1 2.9 2.9-6.1z"/></svg></button>
+        <button class="tool-key" data-a="view" data-v="monitor" aria-label="Monitor" aria-haspopup="dialog"><svg class="ico" viewBox="0 0 24 24"><path d="M2 12h5l3.2-9 4.2 18 3-9H22"/></svg></button>
+        <button class="tool-key" data-a="view" data-v="api" aria-label="API" aria-haspopup="dialog"><svg class="ico" viewBox="0 0 24 24"><path d="m6 7-5 5 5 5m12-10 5 5-5 5M14.5 4l-5 16"/></svg></button>
+        <button class="tool-key" data-a="view" data-v="settings" aria-label="Settings" aria-haspopup="dialog"><svg class="ico"><use href="#i-gear"/></svg></button>
+      </div>
+    </header>
+    <div id="workspace">
+      <div id="welcome">
+        <svg class="landscape" viewBox="0 0 360 104" aria-hidden="true">
+          <defs>
+            <linearGradient id="mist"><stop stop-color="currentColor" stop-opacity="0"/><stop offset=".29" stop-color="currentColor"/><stop offset=".71" stop-color="currentColor"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></linearGradient>
+            <path id="north-star" d="M0-9Q.8-.8 7 0 1 1 0 9-.8 1-7 0-.8-.8 0-9"/>
+          </defs>
+          <g fill="currentColor">
+            <use href="#north-star" transform="translate(165 21) scale(1.13)"/>
+            <use href="#north-star" transform="translate(199 30) scale(.68)"/>
+            <use href="#north-star" transform="translate(136 43) scale(.58)"/>
+            <circle cx="99" cy="29" r="1.25"/><circle cx="236" cy="13" r="1.2"/><circle cx="260" cy="30" r=".95"/><circle cx="186" cy="47" r="1"/><circle cx="123" cy="12" r=".8"/>
+          </g>
+          <g fill="none" stroke="url(#mist)" stroke-width=".92">
+            <path opacity="0.76" d="M1 69C49 68 79 21 151 65S248 46 359 71"/>
+            <path opacity="0.72" d="M1 70.35C49 69.35 79 24.645 151 66.35S248 48.835 359 72.35"/>
+            <path opacity="0.68" d="M1 71.7C49 70.7 79 28.29 151 67.7S248 51.67 359 73.7"/>
+            <path opacity="0.64" d="M1 73.05C49 72.05 79 31.935 151 69.05S248 54.505 359 75.05"/>
+            <path opacity="0.60" d="M1 74.4C49 73.4 79 35.58 151 70.4S248 57.34 359 76.4"/>
+            <path opacity="0.55" d="M1 75.75C49 74.75 79 39.225 151 71.75S248 60.175 359 77.75"/>
+            <path opacity="0.51" d="M1 77.1C49 76.1 79 42.87 151 73.1S248 63.01 359 79.1"/>
+            <path opacity="0.47" d="M1 78.45C49 77.45 79 46.515 151 74.45S248 65.845 359 80.45"/>
+            <path opacity="0.43" d="M1 79.8C49 78.8 79 50.16 151 75.8S248 68.68 359 81.8"/>
+            <path opacity="0.39" d="M1 81.15C49 80.15 79 53.805 151 77.15S248 71.515 359 83.15"/>
+            <path opacity="0.35" d="M1 82.5C49 81.5 79 57.45 151 78.5S248 74.35 359 84.5"/>
+            <path opacity="0.31" d="M1 83.85C49 82.85 79 61.095 151 79.85S248 77.185 359 85.85"/>
+            <path opacity="0.27" d="M1 85.2C49 84.2 79 64.74 151 81.2S248 80.02 359 87.2"/>
+            <path opacity="0.86" d="M1 74C104 47 119 110 202 58S279 77 359 68"/>
+            <path opacity="0.81" d="M1 75.3C104 49.6 119 110.78 202 60.08S279 78.3 359 69.3"/>
+            <path opacity="0.77" d="M1 76.6C104 52.2 119 111.56 202 62.16S279 79.6 359 70.6"/>
+            <path opacity="0.72" d="M1 77.9C104 54.8 119 112.34 202 64.24S279 80.9 359 71.9"/>
+            <path opacity="0.68" d="M1 79.2C104 57.4 119 113.12 202 66.32S279 82.2 359 73.2"/>
+            <path opacity="0.63" d="M1 80.5C104 60 119 113.9 202 68.4S279 83.5 359 74.5"/>
+            <path opacity="0.58" d="M1 81.8C104 62.6 119 114.68 202 70.48S279 84.8 359 75.8"/>
+            <path opacity="0.54" d="M1 83.1C104 65.2 119 115.46 202 72.56S279 86.1 359 77.1"/>
+            <path opacity="0.49" d="M1 84.4C104 67.8 119 116.24 202 74.64S279 87.4 359 78.4"/>
+            <path opacity="0.45" d="M1 85.7C104 70.4 119 117.02 202 76.72S279 88.7 359 79.7"/>
+            <path opacity="0.40" d="M1 87C104 73 119 117.8 202 78.8S279 90 359 81"/>
+            <path opacity="0.35" d="M1 88.3C104 75.6 119 118.58 202 80.88S279 91.3 359 82.3"/>
+            <path opacity="0.31" d="M1 89.6C104 78.2 119 119.36 202 82.96S279 92.6 359 83.6"/>
+            <path opacity="0.26" d="M1 90.9C104 80.8 119 120.14 202 85.04S279 93.9 359 84.9"/>
+            <path opacity="0.22" d="M1 92.2C104 83.4 119 120.92 202 87.12S279 95.2 359 86.2"/>
+          </g>
+        </svg>
+        <h1>What can I help with?</h1>
+      </div>
+      <div id="body"><div id="view"></div></div>
+      <div id="plan"></div>
+      <div id="composer"></div>
+      <div id="foot"></div>
+    </div>
+    <div id="layer" inert>
+      <div class="panel" role="dialog" aria-labelledby="panel-title">
+        <div class="panel-bar">
+          <div id="panel-head"></div>
+          <button class="plain" id="panel-close" aria-label="Close panel" data-a="close"><svg class="ico"><use href="#i-x"/></svg></button>
+        </div>
+        <div id="groups" role="group" aria-label="Settings categories">
+          <button data-group="model">Model</button><button data-group="workspace">Workspace</button>
+          <button data-group="tools">Tools</button><button data-group="access">Access</button>
+          <button data-group="system">System</button>
+        </div>
+        <div id="panel-content"></div>
+      </div>
+    </div>
   </main>
 </div>
 <div id="modal"></div>

@@ -4,7 +4,7 @@
 //   tests/test_vision VISION.gguf PICTURE OUTDIR [THREADS]
 //
 // writes OUTDIR/grid.txt (rows cols), OUTDIR/rgb.u8 (the picture as resized) and OUTDIR/emb.f32 ([rows*cols][2560]).
-#include "../src/model_fwd.c"
+#include "../src/forward/internal.h"
 
 int main(int argc, char **argv) {
     if (argc < 4) { fprintf(stderr, "usage: %s VISION.gguf PICTURE OUTDIR [THREADS]\n", argv[0]); return 1; }

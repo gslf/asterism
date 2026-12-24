@@ -1,5 +1,5 @@
 #include <assert.h>
-#include "../src/model_fwd.c"
+#include "../src/forward/internal.h"
 
 // The projection must match the full head on every retained row, even when
 // the prompt contains image markers and the recent-ID ring wraps.
@@ -16,19 +16,19 @@ static void test_draft_screen(asterism_engine *e) {
     free(weights);
     assert(q_bind_lin(&e->head_screen, T, Q_VOCAB, C, data));
     float *full = malloc(sizeof(float) * Q_VOCAB), *small = malloc(sizeof(float) * Q_VOCAB);
-    lin_mm(e, &e->head_screen, x, C, 1, full, Q_VOCAB);
+    fwd_lin_mm(e, &e->head_screen, x, C, 1, full, Q_VOCAB);
     q_draft_vocab *v = e->draft_vocab = calloc(1, sizeof(*v));
-    assert(draft_screen(e, x, small) == Q_DRAFT_BASE);
+    assert(fwd_draft_screen(e, x, small) == Q_DRAFT_BASE);
     q_draft_remember(v, ids, sizeof(ids) / sizeof(*ids));
     assert(v->count == 3);
     for (int pass = 0; pass < 2; pass++) {
-        assert(draft_screen(e, x, small) == Q_DRAFT_BASE + 2);
+        assert(fwd_draft_screen(e, x, small) == Q_DRAFT_BASE + 2);
         for (int i = 0; i < Q_VOCAB; i++)
             assert(small[i] == (i <= Q_DRAFT_BASE || i == Q_VOCAB - 1 ? full[i] : -INFINITY));
     }
     const int32_t id = Q_DRAFT_BASE + 123;
     for (int i = 0; i < Q_DRAFT_RECENT; i++) q_draft_remember(v, &id, 1);
-    assert(draft_screen(e, x, small) == Q_DRAFT_BASE + 1);
+    assert(fwd_draft_screen(e, x, small) == Q_DRAFT_BASE + 1);
     assert(small[id] == full[id] && small[Q_VOCAB - 1] == -INFINITY);
     free(full); free(small); free(v);
     e->draft_vocab = NULL;
@@ -49,7 +49,7 @@ static void test_snapshots(asterism_engine *e) {
     for (int n = 1; n <= N; n++) {
         e->st.S = expected[n - 1];
         job.n = n; job.o = ref;
-        dn_scan_task(&job, 0, 1, 0);
+        fwd_dn_scan_task(&job, 0, 1, 0);
     }
     for (int k = 1; k < N; k++) for (int keep = 0; keep <= k; keep++) {
         memset(s[0], 0, sizeof(s[0]));
@@ -58,8 +58,8 @@ static void test_snapshots(asterism_engine *e) {
             e->snap[i] = (q_state){.S=s[i+1], .conv=&conv[i], .ple_conv=&ple[i]};
         e->snap_n = k;
         job.n = k + 1; job.o = out;
-        dn_scan_task(&job, 0, 1, 0);
-        finish_snapshots(e);
+        fwd_dn_scan_task(&job, 0, 1, 0);
+        fwd_finish_snapshots(e);
         assert(!memcmp(out, ref, sizeof(float) * job.n * Q_DN_VAL));
         if (keep < k) q_rewind_rec(&e->st, &e->snap[keep]);
         assert(!memcmp(e->st.S, expected[keep], sizeof(s[0])));
@@ -96,13 +96,13 @@ int main(void) {
         }
         for (int t = 0; t < 2; t++) for (size_t k = 0; k < sizeof(counts) / sizeof(*counts); k++) {
             int n = counts[k];
-            lin_mm(e, &m[t], X, C, n, a, R);
-            lin_mm_after(e, &m[1 - t], &m[t], X, C, n, b, R);
-            lin_mm(e, &m[1 - t], X, C, n, a, R);
+            fwd_lin_mm(e, &m[t], X, C, n, a, R);
+            fwd_lin_mm_after(e, &m[1 - t], &m[t], X, C, n, b, R);
+            fwd_lin_mm(e, &m[1 - t], X, C, n, a, R);
             assert(!memcmp(a, b, sizeof(float) * n * R));
             m[t].q.rot_seed++;
-            lin_mm(e, &m[t], X, C, n, b, R);
-            lin_mm_after(e, &m[1 - t], &m[t], X, C, n, b, R);
+            fwd_lin_mm(e, &m[t], X, C, n, b, R);
+            fwd_lin_mm_after(e, &m[1 - t], &m[t], X, C, n, b, R);
             assert(!memcmp(a, b, sizeof(float) * n * R));
             m[t].q.rot_seed--;
         }
@@ -131,7 +131,7 @@ int main(void) {
                 if (n >= GEMM_MIN_T) continue;
                 const lin *Wg[3] = {&m[0], &m[1], &m[2]};
                 float *Y[3] = {Yg[0], Yg[1], Yg[2]};
-                lin_mm_group(e, Wg, Y, rows, 3, X2, 320, n);
+                fwd_lin_mm_group(e, Wg, Y, rows, 3, X2, 320, n);
                 for (int i = 0; i < 3; i++) {
                     if (i == 2)
                         for (int t = 0; t < n; t++) asterism_matvec_f32_rows(W2, K, X2 + t * 320, Ys + t * rows[i], 0, rows[i]);

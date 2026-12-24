@@ -13,12 +13,14 @@ typedef void (*tp_fn)(void *ctx, int64_t begin, int64_t end, int tid);
 
 typedef struct tp_pool tp_pool;
 
+enum { TP_MAX = 256 };
+
 typedef struct {
     int n_cpu;
-    int cpu_id[256];
-    int cpu_class[256];   // 0 = performance, 1 = efficient, 2 = low-power efficient
-    int max_khz[256];
-    int first_sibling[256]; // 1 if this cpu is the first SMT thread of its core
+    int cpu_id[TP_MAX];
+    int cpu_class[TP_MAX];   // 0 = performance, 1 = efficient, 2 = low-power efficient
+    int max_khz[TP_MAX];
+    int first_sibling[TP_MAX]; // 1 if this cpu is the first SMT thread of its core
     int n_p, n_e, n_lp, n_p_cores;
 } tp_topology;
 
@@ -38,8 +40,8 @@ void tp_each(tp_pool *p, tp_fn fn, void *ctx);
 // statistics for diagnostics
 typedef struct {
     uint64_t jobs;
-    double busy_s[256];   // time each thread spent inside fn
-    uint64_t chunks[256]; // chunks taken by each thread
+    double busy_s[TP_MAX];   // time each thread spent inside fn
+    uint64_t chunks[TP_MAX]; // chunks taken by each thread
 } tp_stats;
 const tp_stats *tp_get_stats(const tp_pool *p);
 void tp_reset_stats(tp_pool *p);

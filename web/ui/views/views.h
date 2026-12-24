@@ -6,12 +6,14 @@
 #include "../app.h"
 
 /* side.c */
-void view_side(buf *b);       // projects, their sessions, navigation
+void view_side(buf *b);       // projects and their sessions
 void view_card(buf *b);       // the model card at the bottom of the sidebar
 /* frame.c */
+void view_chat_title(buf *b);
+void view_chat(buf *b);
 void view_head(buf *b);
 void view_foot(buf *b);       // the folders of the open session
-void view_main(buf *b);       // the main area of the current view
+void view_main(buf *b);       // contents of the open tool panel
 void view_toasts(buf *b);
 void select_mode(buf *b, const char *attrs, const char *cur);     // <select ATTRS> of the permission modes
 void select_effort(buf *b, const char *attrs, const char *cur);
@@ -33,7 +35,6 @@ void view_composer(buf *b);
 void view_controls(buf *b);
 void view_attach(buf *b);
 /* search.c */
-void view_search(buf *b);
 void view_found(buf *b);      // the results
 /* asters.c, settings.c, monitor.c, modal.c */
 void view_asters(buf *b);
@@ -48,5 +49,9 @@ void view_explore(buf *b);
 void view_candidates(buf *b);
 void view_modal(buf *b);
 void view_modal_err(buf *b);
+/* help.c */
+void help_button(buf *b, const char *id);
+void help_heading(buf *b, const char *id);
+void view_help(buf *b);
 
 #endif

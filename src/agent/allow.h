@@ -12,6 +12,6 @@ bool allow_has(const char *project, const char *tool, const jval *args, int risk
 bool allow_add(const char *project, const char *tool, const jval *args, int risk);
 char *allow_json(const char *project);   // [{tool, match}], in the order they were added (malloc'ed)
 bool allow_remove(const char *project, int index);
-void allow_delete_project(const char *project);
+bool allow_delete_project(const char *project);
 
 #endif
