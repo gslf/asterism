@@ -1,0 +1,48 @@
+math	120	Un prezzo aumenta del 25%, poi cala del 20%. Adesso è 120 euro. Quanto era all'inizio?
+math	45	Two taps fill a pool in 60 and 180 minutes separately. How many minutes together?
+math	28	How many distinct handshakes occur if each of eight people shakes hands once with everyone else?
+math	36	Qual è il minimo comune multiplo fra 12 e 18?
+math	246	A box contains 360 items. A third are removed, then 6 items are added. How many remain?
+math	13	How many multiples of 7 lie in the closed interval [10,100]?
+math	17	Find the median of 32, 4, 17, 91, 13, 17, 22.
+math	1	What is the remainder of 2^100 when divided by 101? Return an integer.
+logic	Bea	Ada entra prima di Bea. Carlo entra dopo Bea ma prima di Dino. Chi entra per secondo?
+logic	no	All kites are red. Some red objects float. Does it follow necessarily that some kites float? Answer yes or no.
+logic	Thursday	If today is Tuesday what day will it be in 100 days? English weekday only.
+logic	4	A cube has its faces painted then is cut into 27 smaller equal cubes. How many small cubes have exactly two painted faces and lie on the top face?
+logic	8	Quanti mesi hanno esattamente cinque lettere nel seguente calendario inventato: marzo, giugno, aprile, maggi, luglio, agost, settem, ottob, novem, dicem, genna, febbr?
+logic	3	How many minimum weighings on a balance scale suffice to find one known-heavier counterfeit among 20 coins?
+logic	6	A father is four times his son's age. In 6 years he will be 2.5 times his son's age. What is the son's current age in years?
+logic	Sara	In una gara Sara supera Luca, che era al secondo posto. Chi ora è secondo?
+code	3	Python 3: what is printed by print(len({True,1,1.0,False,0,None}))?
+code	edc	Python 3: what is printed by print('abcdef'[4:1:-1])?
+code	2	Python 3: what is printed by print((-7) % 3)?
+code	7	In C, what is the decimal value of (0xB ^ 0xC)?
+code	4	How many rows does SELECT COUNT(*) FROM a CROSS JOIN b count when a and b each contain 2 rows?
+code	5	Python 3: a=[1,2,3]; b=a; a=a+[4]; b.append(8); print(a[-1]+b[0]). What is printed?
+code	10	JavaScript: what is the numeric result of [1,2,3,4].reduce((s,x)=>s+x,0)?
+code	4	What is the longest common subsequence length of ABCBDAB and BDCABA?
+read	AMBRA	Registro in ordine: 10:00 BLU, 10:01 ROSSO, 10:03 AMBRA, 10:05 VERDE. Ultimo colore strettamente prima delle 10:05?
+read	Q7	Three bins: A holds Q7, B holds Z3, C holds E5. A and B exchange contents then B and C exchange contents. What is in C?
+read	12	Siamo partiti in 19. Alla prima fermata scendono quattro e salgono due. Alla seconda scendono cinque. Quanti restano?
+read	84	The new quote supersedes the first: original price 76, new price 84. Delivery costs 6 separately. Return only the current price excluding delivery.
+read	Paris	In the sentence 'Despite living in Lima and working in Oslo, Al was born in Paris', where was Al born?
+read	29	Nel testo '14 pipistrelli, 29 falene, 33 lucertole', quanti insetti sono citati?
+read	11:15	The log is in UTC. An event starts at 08:45 and lasts 150 minutes. Give the UTC end time as HH:MM.
+read	TR-9	Estrai il codice tra barre verticali da 'note: TR-1 |TR-9| scartare TR-3'.
+facts	Fe	Simbolo chimico del ferro?
+facts	Canberra	What is the capital of Australia?
+facts	1945	In what year did the Second World War end?
+facts	8	How many bits are in an octet?
+facts	Jupiter	Which planet in the Solar System has the largest mass? English name.
+facts	azoto	Qual è il gas più abbondante per volume nell'atmosfera terrestre secca? Nome italiano.
+facts	ottagono	Come si chiama in italiano un poligono con otto lati?
+facts	Newton	Who formulated the three classical laws of motion? Surname only.
+format	ACGT	Uppercase acgt.
+format	3,5,8,13	Sort 13 3 8 5 numerically ascending. Separate with commas without spaces.
+format	ana	Esponi i caratteri dal secondo al quarto inclusi della parola banana, contando da uno.
+format	00109	Pad decimal 109 to five digits with leading zeros.
+format	satellites	Pluralize the English noun satellite.
+format	verde	Traduci green in italiano al maschile singolare.
+format	5072	Concatenate only the digits from a5 b0c7-X2.
+format	2028-02-29	Write the last date in February 2028 in YYYY-MM-DD format.

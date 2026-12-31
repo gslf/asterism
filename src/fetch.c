@@ -1,4 +1,4 @@
-// Download of the converted model from Hugging Face, with curl: resumable, checked by size.
+// Download of the converted model from Hugging Face, with curl: resumable, checked by size and catalog digest when available.
 #include "fetch.h"
 
 #include <errno.h>
@@ -13,6 +13,7 @@
 #include <process.h>
 #include <windows.h>
 #else
+#include <openssl/evp.h>
 #include <spawn.h>
 #include <sys/file.h>
 #include <sys/ioctl.h>
@@ -35,11 +36,16 @@ static int64_t file_size(const char *path) {
 #endif
 }
 
-// A .part survives interruption. Only report it while the downloader owns
-// the folder lock, including transfers started by the CLI or another server.
-static bool downloading(const char *dir) {
+// Keep the existing lock name for Flash Next and the per-model backend directories.
+static void download_lock(char *lock, size_t cap, const char *dir, const jval *model) {
+    if (catalog_worker(model->key)) snprintf(lock, cap, "%s/.download-%s.lock", dir, model->key);
+    else snprintf(lock, cap, "%s/.download.lock", dir);
+}
+
+// A .part survives interruption. Report it only while this model's lock is held.
+static bool downloading(const char *dir, const jval *model) {
     char lock[4200];
-    snprintf(lock, sizeof(lock), "%s/.download.lock", dir);
+    download_lock(lock, sizeof(lock), dir, model);
 #ifdef _WIN32
     HANDLE fd = CreateFileA(lock, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
     if (fd == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_SHARING_VIOLATION;
@@ -58,10 +64,10 @@ void fetch_progress(jw *w) {
     for (const jval *e = catalog()->child; e; e = e->next) {
         for (const jval *m = e->child; m; m = m->next) {
             char dir[4096], path[4400];
-            if (!catalog_dir(dir, sizeof(dir), e->key, m) || !downloading(dir)) continue;
+            if (!catalog_dir(dir, sizeof(dir), e->key, m) || !downloading(dir, m)) continue;
             // fetch_files transfers the first missing file in catalog order.
             for (const jval *f = json_get(m, "files")->child; f; f = f->next) {
-                snprintf(path, sizeof(path), "%s/%s", dir, f->key);
+                if (!catalog_path(path, sizeof(path) - 5, dir, m, f)) continue;
                 if (file_size(path) >= 0) continue;
                 strcat(path, ".part");
                 int64_t have = file_size(path), total = json_int(f, 0);
@@ -135,6 +141,31 @@ static void no_cow(const char *dir) {
 #endif
 }
 
+// Only newly downloaded files are hashed. A second activation stays offline
+// and avoids reading tens of GB before mapping the weights.
+static bool matches_sha256(const char *path, const char *expected) {
+#ifdef _WIN32
+    // The catalog's checksummed CPU workers are Linux-only.
+    return false;
+#else
+    FILE *in = fopen(path, "rb");
+    if (!in) return false;
+    EVP_MD_CTX *ctx = EVP_MD_CTX_new();
+    unsigned char buf[65536], digest[EVP_MAX_MD_SIZE];
+    unsigned int len = 0;
+    bool ok = ctx && EVP_DigestInit_ex(ctx, EVP_sha256(), NULL);
+    size_t n;
+    while (ok && (n = fread(buf, 1, sizeof(buf), in)) > 0) ok = EVP_DigestUpdate(ctx, buf, n);
+    ok = ok && !ferror(in) && EVP_DigestFinal_ex(ctx, digest, &len) && len == 32;
+    EVP_MD_CTX_free(ctx);
+    fclose(in);
+    if (!ok) return false;
+    char hex[65];
+    for (unsigned i = 0; i < len; i++) snprintf(hex + 2*i, 3, "%02x", digest[i]);
+    return !strcmp(hex, expected);
+#endif
+}
+
 static bool fetch_files(const jval *model, const char *dir, char *err, size_t errlen) {
     const char *repo = json_str(json_get(model, "repo"), "");
     const char *revision = json_str(json_get(model, "revision"), "");
@@ -143,7 +174,7 @@ static bool fetch_files(const jval *model, const char *dir, char *err, size_t er
         const int64_t bytes = json_int(f, 0);
         const bool needed = strcmp(f->key, optional) != 0;
         char path[4096], part[4200], url[512];
-        if (snprintf(path, sizeof(path), "%s/%s", dir, f->key) >= (int)sizeof(path) ||
+        if (!catalog_path(path, sizeof(path), dir, model, f) ||
             snprintf(url, sizeof(url), "https://huggingface.co/%s/resolve/%s/%s", repo, revision, f->key) >= (int)sizeof(url)) {
             snprintf(err, errlen, "model path too long");
             return false;
@@ -183,6 +214,11 @@ static bool fetch_files(const jval *model, const char *dir, char *err, size_t er
                 continue;
             }
         }
+        const char *sha = json_str(json_get(model, "sha256"), NULL);
+        if (sha && f == json_get(model, "files")->child && !matches_sha256(part, sha)) {
+            snprintf(err, errlen, "SHA-256 verification failed for %s. Move the partial file aside and retry.", part);
+            return false;
+        }
         if (rename(part, path) != 0) { snprintf(err, errlen, "cannot rename %s: %s", part, strerror(errno)); return false; }
     }
     return true;
@@ -196,7 +232,7 @@ bool asterism_fetch_model(const jval *model, const char *dir, char *err, size_t 
         no_cow(dir);
     }
     char lock[4200];
-    snprintf(lock, sizeof(lock), "%s/.download.lock", dir);
+    download_lock(lock, sizeof(lock), dir, model);
 #ifdef _WIN32
     HANDLE fd = CreateFileA(lock, GENERIC_WRITE, 0, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (fd == INVALID_HANDLE_VALUE) {

@@ -21,8 +21,6 @@ static void render_content(sbuf *s, const jval *content) {
     }
 }
 
-static bool is_ws(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f'; }
-
 void chat_prefix_free(chat_prefix *p) {
     free(p->rendered);
     free(p->generated);
@@ -56,6 +54,9 @@ int32_t *chat_continue(const chat_prefix *p, const int32_t *ids, int *n) {
     return out;
 }
 
+#ifndef ASTERISM_NANO
+static bool is_ws(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f'; }
+
 // Jinja's `trim` (Python str.strip())
 static char *trimmed(const jval *content, size_t *len) {
     sbuf s = {0};
@@ -88,6 +89,7 @@ bool chat_thinking_enabled(const char *effort) {
     return t;
 }
 
+#ifndef ASTERISM_QWEN4
 static const char *reasoning_text(const char *eff) {
     if (!eff) return "";
     if (!strcmp(eff, "xhigh"))
@@ -98,6 +100,8 @@ static const char *reasoning_text(const char *eff) {
                "without unnecessary elaboration.";
     return "";  // medium: no instructions
 }
+
+#endif
 
 static const char *role_of(const jval *m) { return json_str(json_get(m, "role"), ""); }
 
@@ -122,8 +126,28 @@ char *chat_render(const jval *messages, const jval *tools, const char *effort, b
     sbuf s = {0};
     bool thinking;
     const char *eff = resolve_effort(effort, &thinking);
-    const char *ri = thinking ? reasoning_text(eff) : "";
     const size_t nmsg = messages && messages->type == JARR ? messages->len : 0;
+#ifdef ASTERISM_QWEN4
+    // Qwen4 has a separate instruction turn, including when thinking is off.
+    const char *level = !thinking ? "off" : !strcmp(eff, "low") ? "low" :
+                        effort && (!strcmp(effort, "xhigh") || !strcmp(effort, "max")) ? "xhigh" : "high";
+    chat_sb_puts(&s, IM_START "system\nReasoning effort is set to ");
+    chat_sb_puts(&s, level);
+    chat_sb_puts(&s, ".");
+    if (tools && tools->type == JARR && tools->len) {
+        chat_sb_puts(&s, "\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\n"
+                         "You are provided with function signatures within <tools></tools> XML tags:\n<tools>\n");
+        for (jval *t = tools->child; t; t = t->next) {
+            chat_py_json(&s, t);
+            chat_sb_puts(&s, "\n");
+        }
+        chat_sb_puts(&s, "</tools>\n\nIf you choose to call a function, use exactly this format:\n"
+                         "<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n"
+                         "{parameter-value}\n</parameter>\n</function>\n</tool_call>");
+    }
+    chat_sb_puts(&s, IM_END "\n");
+#else
+    const char *ri = thinking ? reasoning_text(eff) : "";
     const jval *first = json_at(messages, 0);
     const bool first_system = first && is_system(role_of(first));
 
@@ -165,6 +189,8 @@ char *chat_render(const jval *messages, const jval *tools, const char *effort, b
         chat_sb_puts(&s, IM_START "system\n"); chat_sb_puts(&s, ri); chat_sb_puts(&s, IM_END "\n");
     }
 
+#endif
+
     // last_query_index: the last user message that is not a pure tool_response wrapper
     long last_query = -1;
     for (long i = (long)nmsg - 1; i >= 0; i--) {
@@ -180,6 +206,16 @@ char *chat_render(const jval *messages, const jval *tools, const char *effort, b
     for (size_t i = 0; i < nmsg; i++) {
         const jval *m = json_at(messages, i);
         const char *role = role_of(m);
+#ifdef ASTERISM_QWEN4
+        if (is_system(role) || !strcmp(role, "user") || !strcmp(role, "tool")) {
+            chat_sb_puts(&s, IM_START);
+            chat_sb_puts(&s, is_system(role) ? "system" : role);
+            chat_sb_puts(&s, "\n");
+            render_content(&s, json_get(m, "content"));
+            chat_sb_puts(&s, !strcmp(role, "tool") ? "\n" IM_END "\n" : IM_END "\n");
+            continue;
+        }
+#endif
         size_t cn;
         char *content = trimmed(json_get(m, "content"), &cn);
         if (is_system(role)) {
@@ -190,22 +226,34 @@ char *chat_render(const jval *messages, const jval *tools, const char *effort, b
             chat_sb_puts(&s, IM_START "user\n"); chat_sb_put(&s, content, cn); chat_sb_puts(&s, IM_END "\n");
         } else if (!strcmp(role, "assistant")) {
             const jval *rc = json_get(m, "reasoning_content");
+#ifdef ASTERISM_QWEN4
+            if (!rc) rc = json_get(m, "reasoning");
+#endif
             size_t rn = 0;
             char *reasoning = rc && rc->type == JSTR ? trimmed(rc, &rn) : asterism_strdup("");
+#ifdef ASTERISM_QWEN4
+            chat_sb_puts(&s, IM_START "assistant\n" THINK_BEGIN);
+            chat_sb_put(&s, reasoning, rn);
+            chat_sb_puts(&s, THINK_END);
+#else
             // preserve_thinking is undefined (true) here: every assistant turn keeps its <think> block
             chat_sb_puts(&s, IM_START "assistant\n" THINK_BEGIN "\n");
             chat_sb_put(&s, reasoning, rn);
             chat_sb_puts(&s, "\n" THINK_END "\n\n");
+#endif
             chat_sb_put(&s, content, cn);
             free(reasoning);
             const jval *tc = json_get(m, "tool_calls");
             if (tc && tc->type == JARR) {
-                size_t k = 0;
-                for (jval *call = tc->child; call; call = call->next, k++) {
+                for (jval *call = tc->child; call; call = call->next) {
                     const jval *fn = json_get(call, "function") ? json_get(call, "function") : call;
                     const char *name = json_str(json_get(fn, "name"), "");
-                    if (k == 0) chat_sb_puts(&s, cn ? "\n\n" TOOLCALL_BEGIN "\n<function=" : TOOLCALL_BEGIN "\n<function=");
+#ifdef ASTERISM_QWEN4
+                    chat_sb_puts(&s, TOOLCALL_BEGIN "\n<function=");
+#else
+                    if (call == tc->child) chat_sb_puts(&s, cn ? "\n\n" TOOLCALL_BEGIN "\n<function=" : TOOLCALL_BEGIN "\n<function=");
                     else chat_sb_puts(&s, "\n" TOOLCALL_BEGIN "\n<function=");
+#endif
                     chat_sb_puts(&s, name);
                     chat_sb_puts(&s, ">\n");
                     jval *owned;
@@ -235,8 +283,15 @@ char *chat_render(const jval *messages, const jval *tools, const char *effort, b
     (void)last_query;  // only affects rendering when preserve_thinking is false
     if (add_generation_prompt) {
         chat_sb_puts(&s, IM_START "assistant\n");
+#ifdef ASTERISM_QWEN4
+        chat_sb_puts(&s, thinking ? THINK_BEGIN : THINK_BEGIN THINK_END);
+#else
         chat_sb_puts(&s, thinking ? THINK_BEGIN "\n" : THINK_BEGIN "\n\n" THINK_END "\n\n");
+#endif
     }
     if (!s.b) chat_sb_puts(&s, "");
     return s.b;
 }
+#else
+#include "nano/template.h"
+#endif

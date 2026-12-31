@@ -1,0 +1,8 @@
+Mean PPL(Q)                   :   3.084695 ±   0.266326
+Mean PPL(base)                :   3.087111 ±   0.266239
+Mean ln(PPL(Q)/PPL(base))     :  -0.000783 ±   0.003021
+Mean PPL(Q)/PPL(base)         :   0.999217 ±   0.003019
+Mean PPL(Q)-PPL(base)         :  -0.002416 ±   0.009318
+Mean    KLD:   0.001808 ±   0.000159
+Mean    Δp:  0.032 ± 0.053 %
+Same top p: 98.268 ± 0.518 %

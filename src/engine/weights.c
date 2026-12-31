@@ -197,12 +197,19 @@ void eng_load_dense(asterism_engine *e) {
         // two-stage head: the screen in RAM, exact rows from the file (page cache) for the candidates only
         dlin(&d, &e->head_screen, "output_screen.weight", 0, Q_VOCAB, Q_H);
         const gguf_tensor *t = gguf_find_tensor(g, "output.weight");
+        if (!t || t->ne[0] != Q_H || t->ne[1] != Q_VOCAB ||
+            t->nbytes < asterism_mat_bytes(t->type, Q_VOCAB, Q_H))
+            asterism_die("model: invalid exact output matrix");
         e->two_stage = true;
         e->head_fd = open(g->path, O_RDONLY | ASTERISM_BINARY);
         e->head_off = g->data_offset + t->offset;
         e->head.type = (int)t->type;
         e->head.rows = Q_VOCAB;
         e->head.cols = Q_H;
+        // Each Qwen4 F16 row occupies exactly one 4 KiB page. Read it
+        // directly from the random-access mapping without a syscall/copy.
+        if (t->type == ASTERISM_T_F16 && Q_H * sizeof(uint16_t) == 4096 &&
+            !getenv("ASTERISM_HEAD_PREAD")) e->head.h = (const uint16_t *)t->data;
         if (t->type != ASTERISM_T_F16) {
             if (asterism_pread(e->head_fd, &e->head_hdr, sizeof(e->head_hdr), (off_t)e->head_off) != (ssize_t)sizeof(e->head_hdr) ||
                 !asterism_qmat_view(&e->head.q, &e->head_hdr) || e->head.q.rot_block)

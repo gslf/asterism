@@ -145,3 +145,76 @@ tokenizer *tok_load_hf_json(const char *path, char *err, size_t errlen) {
     bpe_finish_init(t);
     return t;
 }
+
+#ifdef ASTERISM_NANO
+#include "../gguf.h"
+
+// Tekken exports a GPT-2 byte alphabet and a contiguous prefix of reserved IDs.
+tokenizer *nano_tokenizer(gguf_file *g) {
+    const gguf_kv *pieces = gguf_find_kv(g,"tokenizer.ggml.tokens");
+    const gguf_kv *pairs = gguf_find_kv(g,"tokenizer.ggml.merges");
+    if (!pieces || !pairs || pieces->arr_type != GGUF_T_STR || pairs->arr_type != GGUF_T_STR ||
+        pieces->arr_n != 262144 || pairs->arr_n != 532391) asterism_die("unexpected Nano tokenizer");
+    bl_init();
+    tokenizer *t = asterism_calloc(1,sizeof(*t));
+    t->n_vocab = pieces->arr_n;
+    t->piece = asterism_calloc(t->n_vocab,sizeof(char *));
+    t->plen = asterism_calloc(t->n_vocab,sizeof(uint32_t));
+    t->added_id = asterism_calloc(1000,sizeof(int32_t));
+    t->added_str = asterism_calloc(1000,sizeof(char *));
+    t->added_len = asterism_calloc(1000,sizeof(uint32_t));
+    t->added_special = asterism_calloc(1000,1);
+    const uint8_t *p = pieces->data;
+    for (int i = 0; i < t->n_vocab; ++i) {
+        const char *s;
+        size_t n = gguf_arr_next_str(&p,&s);
+        if (n > 4096) asterism_die("oversized Nano token");
+        char *buf = t->piece[i] = asterism_calloc(n+1,1);
+        if (i < 1000) {
+            memcpy(buf,s,n);
+            t->plen[i] = n;
+            if (strncmp(buf,"<SPECIAL_",9)) {
+                int k = t->n_added++;
+                t->added_id[k] = i;
+                t->added_str[k] = asterism_strdup(buf);
+                t->added_len[k] = n;
+                t->added_special[k] = true;
+            }
+        } else {
+            int len = bl_decode(s,n,buf);
+            if (len <= 0) asterism_die("bad Tekken byte mapping at %d",i);
+            t->plen[i] = len;
+        }
+    }
+    t->m_a = asterism_malloc(pairs->arr_n*sizeof(int32_t));
+    t->m_b = asterism_malloc(pairs->arr_n*sizeof(int32_t));
+    t->m_res = asterism_malloc(pairs->arr_n*sizeof(int32_t));
+    // Exclude special tokens from ordinary merge lookup.
+    char *reserved[1000];
+    memcpy(reserved,t->piece,sizeof(reserved));
+    memset(t->piece,0,sizeof(reserved));
+    bpe_vtab_build(t);
+    p = pairs->data;
+    for (int i = 0; i < (int)pairs->arr_n; i++) {
+        const char *s;
+        size_t n = gguf_arr_next_str(&p,&s);
+        const char *sep = memchr(s,' ',n);
+        if (!sep || n > 4096) asterism_die("invalid Tekken merge");
+        char buf[4096];
+        int a = bl_decode(s,sep-s,buf);
+        if (a < 0) asterism_die("invalid Tekken left piece");
+        int b = bl_decode(sep+1,s+n-sep-1,buf+a);
+        if (b < 0) asterism_die("invalid Tekken right piece");
+        int left = bpe_vfind(t,buf,a), right = bpe_vfind(t,buf+a,b), result = bpe_vfind(t,buf,a+b);
+        if (left < 0 || right < 0 || result < 0) asterism_die("missing Tekken merge at %d",i);
+        t->m_a[i] = left; t->m_b[i] = right; t->m_res[i] = result;
+        t->n_merges++;
+    }
+    free(t->vtab);
+    bpe_finish_init(t);
+    memcpy(t->piece,reserved,sizeof(reserved));
+    for (uint32_t j = 0; j <= t->mmask; j++)
+        if (t->mtab[j].a != -1) t->mtab[j].rank = t->mtab[j].res;
+    return t;
+}
+#endif

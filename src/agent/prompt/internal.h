@@ -15,6 +15,7 @@
 #include "../memory.h"
 #include "../os.h"
 #include "../../util.h"
+#include "../../model.h"
 #include "../tools/tools.h"
 
 #define BYTES_PER_TOKEN 2      // agent sessions (code, JSON, logs) measure about 2.2 bytes per token

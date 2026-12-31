@@ -38,11 +38,13 @@ Open **Settings → System → Updates** to check [GitHub Releases](https://gith
 
 ## Choose an engine and model
 
-Open **Settings → Model → Inference**, select a compatible pair and choose **Activate**. Asterism downloads missing files and prepares the runtime. You can search and manage conversations while the model loads.
+Open **Settings → Model → Inference**, select a compatible pair and choose **Activate**. Asterism downloads missing files and prepares the runtime. [Reuse existing Qwen4 and NemoChonk weights](docs/MOE.md#reuse-local-weights) to skip the download. You can search and manage conversations while the model loads.
 
 | Engine | Catalog models | Local requirements |
 |---|---|---|
 | `asterism-inferenz` | `qwen3.8-flash-next` (124.5 GB including vision) | Custom Asterism GGUF. Streams experts from SSD. The RAM budget includes 12 GiB for model and working memory plus an adaptive expert cache. Use `--cache` to set the cache explicitly. |
+| `asterism-inferenz` | `qwen4-35b-a3b` (42.34 GB) | [Qwen4 GGUF](https://huggingface.co/gioeleslfierro/qwen4-35b-a3b-asterism) for Linux x64 CPU. Allow 8 GiB for working memory plus an adaptive expert cache up to 17 GiB. |
+| `asterism-inferenz` | `nemochonk-nano-95b-a7b-preview` (56.09 GB) | [NemoChonk GGUF](https://huggingface.co/gioeleslfierro/nemochonk-nano-95b-a7b-preview-asterism) for Linux x64 CPU with memory-mapped MXFP4 experts. Allow 40 GiB plus system overhead, preferably 64 GiB or more. |
 | `vllm` | `qwen2.5-1.5b-instruct`, `qwen2.5-7b-instruct` | SafeTensors. Prefer [CUDA capability 7.5+](https://docs.vllm.ai/en/latest/getting_started/installation/gpu/) with 8 or 22 GiB available VRAM. Otherwise use the [CPU build](https://docs.vllm.ai/en/latest/getting_started/installation/cpu/) with 12 or 26 GiB available RAM respectively. The CPU wheel requires glibc 2.39+ and a supported CPU (AVX2 on x86-64). |
 | `ollama` | `qwen2.5-1.5b-instruct`, `qwen2.5-3b-instruct` | Q4_K_M GGUF with an [import template](https://docs.ollama.com/import). Runs on CPU or uses GPU acceleration supported by the installed Ollama build. The host memory budgets are 4 and 6 GiB. |
 
@@ -59,7 +61,7 @@ asterism serve --engine asterism-inferenz --model qwen3.8-flash-next
 
 CLI flags override the saved selection for one invocation. Use `--model-url http://HOST:PORT/v1` for an existing endpoint. Rebuild after editing the [catalog](models.json).
 
-The built-in engine uses [Asterism weights](https://huggingface.co/gioeleslfierro/qwen3.8-flash-next-asterism). Pass `-m PATH` for a [local conversion](docs/QUANTIZATION.md#get-the-model-and-convert-it).
+The default built-in model uses [Flash Next weights](https://huggingface.co/gioeleslfierro/qwen3.8-flash-next-asterism). Pass `-m PATH` for a [local conversion](docs/QUANTIZATION.md#get-the-model-and-convert-it).
 
 ## Conversations and access
 
@@ -72,10 +74,10 @@ The built-in engine uses [Asterism weights](https://huggingface.co/gioeleslfierr
 
 ### Linux
 
-Install GCC 15 or later (or Clang 19 with `make CC=clang-19`), liburing, OpenSSL (libcrypto), libpng, libjpeg-turbo 3 and OpenMP. The web UI is C compiled to WebAssembly: it needs `clang` and `lld` (`wasm-ld`). The assistant uses `bash` and `curl`. The default build detects `nvcc` on `PATH`. On Arch Linux:
+Install GCC 15 or later (or Clang 19 with `make CC=clang-19`), liburing, OpenSSL (libcrypto), libpng, libjpeg-turbo 3, PCRE2 (8-bit) and OpenMP. The web UI is C compiled to WebAssembly: it needs `clang` and `lld` (`wasm-ld`). The assistant uses `bash` and `curl`. The default build detects `nvcc` on `PATH`. On Arch Linux:
 
 ```sh
-sudo pacman -S --needed gcc make clang lld liburing openssl libpng libjpeg-turbo curl python
+sudo pacman -S --needed gcc make clang lld pcre2 liburing openssl libpng libjpeg-turbo curl python
 make
 ./asterism serve
 ```
@@ -95,12 +97,12 @@ For **Windows 11 ARM64 / RTX Spark N1X**, use native MSYS2 CLANGARM64 packages, 
 
 ### CPU and CUDA
 
-Keep `asterism_cuda.dll` or `libasterism_cuda.so` beside the executable. The built-in engine uses CUDA for supported operations after its numerical checks pass. Set `ASTERISM_CUDA=0` to force CPU inference. See [CPU and CUDA diagnostics](docs/DIAGNOSTICS.md#cpu-and-cuda).
+Keep `asterism_cuda.dll` or `libasterism_cuda.so` beside the executable. Flash Next uses CUDA for supported operations after its numerical checks pass. Set `ASTERISM_CUDA=0` to force CPU inference. See [CPU and CUDA diagnostics](docs/DIAGNOSTICS.md#cpu-and-cuda).
 
 ## Guides
 
 - [Assistant and permissions](docs/AGENT.md) · [API](docs/API.md) · [Sampling and Explorer](docs/API.md#sampling-and-explorer)
-- [Architecture](docs/ARCHITECTURE.md) · [Diagnostics](docs/DIAGNOSTICS.md) · [Quantization](docs/QUANTIZATION.md) · [Expert streaming](docs/STREAMING.md) · [Speculative decoding](docs/SPECULATIVE.md)
+- [Qwen4 and NemoChonk Nano](docs/MOE.md) · [Architecture](docs/ARCHITECTURE.md) · [Diagnostics](docs/DIAGNOSTICS.md) · [Quantization](docs/QUANTIZATION.md) · [Expert streaming](docs/STREAMING.md) · [Speculative decoding](docs/SPECULATIVE.md)
 
 ## License
 

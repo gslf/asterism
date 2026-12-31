@@ -37,6 +37,7 @@ int cmd_worker(int argc, char **argv) {
     c.model_url = NULL;
     c.setup = false;
     cmd_select_model(&c, "worker");
+    cmd_dispatch_worker(&c, argc, argv);
     asterism_engine *e = cmd_open_local(&c);
     int rc = server_run(e, "127.0.0.1", atoi(argv[1]), c.api_key, c.effort, NULL);
     engine_close(e);

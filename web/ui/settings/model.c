@@ -113,7 +113,9 @@ static void inference(buf *b) {
         else buf_s(b, json_num(json_get(bench, "cpu"), 0) ? "Unavailable" : "—");
         buf_s(b, "</dd></div></dl><p class=\"state\">");
         if (!strcmp(name, "ollama")) buf_s(b, "Disk includes the imported copy. ");
-        if (!strcmp(name, "asterism-inferenz")) buf_s(b, "RAM includes the expert cache. ");
+        if (!strcmp(name, "asterism-inferenz") && !strcmp(json_str(json_get(choice, "format"), ""), "gguf"))
+            buf_s(b, "Weights are memory mapped. Allow extra RAM for the file cache. ");
+        else if (!strcmp(name, "asterism-inferenz")) buf_s(b, "RAM includes the expert cache. ");
         buf_s(b, "Activation downloads missing files from Hugging Face");
         double install = json_num(json_get(choice, "install"), 0);
         if (install > 0) buf_f(b, " and installs the runtime (allow %.1f GB extra during setup)", install / 1e9);
@@ -123,8 +125,8 @@ static void inference(buf *b) {
     if (!busy) {
         buf_s(b, "<div class=\"abtn\">");
         if (catalog->child)
-            buf_s(b, "<button class=\"btn primary\" data-a=\"model-save\">Activate</button>"
-                     "<button class=\"btn\" data-a=\"model-download\">Download only</button>");
+            buf_s(b, "<button class=\"btn primary\" data-a=\"model-save\">Activate</button>");
+        if (catalog->child) buf_s(b, "<button class=\"btn\" data-a=\"model-download\">Download only</button>");
         buf_s(b, "<button class=\"btn\" data-a=\"benchmark\">Benchmark hardware</button></div>");
     }
     buf_s(b, "<p class=\"state\" role=\"status\">");

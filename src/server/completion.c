@@ -52,12 +52,20 @@ void srv_handle_completion(http_req *r, http_conn *c, bool chat, bool anthropic)
     // The built-in agent keeps complete assistant messages, including reasoning.
     const jval *budget = json_get(req, "asterism_thinking_tokens");
     const bool agent = chat && budget && budget->type == JNUM;
+#ifdef ASTERISM_NANO
+    if (agent) {
+        const double limit = json_num(budget, 0);
+        go.thinking_end = tok_find(tok, "[/THINK]");
+        if (go.thinking_end >= 0 && limit >= 1 && limit < go.max_tokens) go.thinking_limit = (int)limit;
+    }
+#else
     if (agent && chat_thinking_enabled(effort)) {
         const double limit = json_num(budget, 0);
         go.thinking_end = tok_find(tok, "</think>");
         go.thinking_nl = tok_find(tok, "\n");
         if (go.thinking_end >= 0 && limit >= 1 && limit < go.max_tokens) go.thinking_limit = (int)limit;
     }
+#endif
     const int32_t stop_ids[2] = {engine_eos(g_srv.eng), engine_eot(g_srv.eng)};
     go.stop_ids = stop_ids;
     go.n_stop = 2;

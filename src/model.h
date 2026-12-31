@@ -1,22 +1,47 @@
-// Qwen3.8-Flash-Next: fixed shapes and the ⁂ asterism GGUF tensor layout.
-// The engine is specialized for exactly this model; shapes are compile-time constants and
-// are verified against the GGUF metadata at load time.
+// Fixed shapes per worker. The GGUF architecture and dimensions must match the binary.
 #ifndef ASTERISM_MODEL_H
 #define ASTERISM_MODEL_H
 
 #include <stdint.h>
 
+#define NANO_ID "nemochonk-nano-95b-a7b-preview"
+#define Q4_ARCH "qwen4-35b-a3b"
+#ifdef ASTERISM_QWEN4
+#define Q_ARCH Q4_ARCH
+#define Q_NAME "Qwen4-35B-A3B"
+#define Q_N_LAYER 40
+#define Q_H 2048
+#define Q_DN_NV 32
+#define Q_NH 16
+#define Q_N_EXPERT 256
+#define Q_TOPK 8
+#define Q_FF 512
+#define Q_NG_BASE 10000000
+#else
 #define Q_ARCH "qwen3.8-flash-next"
+#define Q_NAME "Qwen3.8-Flash-Next"
 #define Q_N_LAYER 48
 #define Q_H 2560                           // hidden size
-#define Q_HC 4                             // hyper-connection streams
-#define Q_HCW (Q_HC * Q_H)                 // residual width 10240
-#define Q_HC_RANK 320
+#define Q_DN_NV 48
+#define Q_NH 24
+#define Q_N_EXPERT 512
+#define Q_TOPK 10
+#define Q_FF 640
+#define Q_NG_BASE 20000000
+#endif
+#define Q_SHARED_FF Q_FF
+#define Q_HC 4
+#define Q_HCW (Q_HC * Q_H)
+#define Q_HC_RANK (Q_H / 8)
 #define Q_VOCAB 248320
 #define Q_EOS 248044                       // <|endoftext|>: also the n-gram segment separator
 #define Q_IM_START 248045
 #define Q_IM_END 248046
+#ifdef ASTERISM_NANO
+#define Q_RMS_EPS 1e-5f
+#else
 #define Q_RMS_EPS 1e-6f
+#endif
 
 // Vision: a ViT in a file of its own (src/vision.c) turns a picture into embeddings of image tokens
 #define Q_VISION_START 248053
@@ -50,7 +75,6 @@ static inline int q_dn_index(int l) { return l - l / 4; }     // for l % 4 != 3 
 
 // Gated DeltaNet
 #define Q_DN_NK 16
-#define Q_DN_NV 48
 #define Q_DN_DK 128
 #define Q_DN_DV 128
 #define Q_DN_KEY (Q_DN_NK * Q_DN_DK)        // 2048
@@ -59,7 +83,6 @@ static inline int q_dn_index(int l) { return l - l / 4; }     // for l % 4 != 3 
 #define Q_DN_KS 4                           // conv kernel
 
 // QSA attention
-#define Q_NH 24
 #define Q_NKV 2
 #define Q_HD 256
 #define Q_ROT 64                            // rotary dims (partial factor 0.25)
@@ -72,12 +95,6 @@ static inline int q_dn_index(int l) { return l - l / 4; }     // for l % 4 != 3 
 #define Q_IDX_BLOCK 4                       // compress ratio
 #define Q_IDX_TOPK 512                      // blocks attended (budget 2048 tokens)
 
-// MoE
-#define Q_N_EXPERT 512
-#define Q_TOPK 10
-#define Q_FF 640
-#define Q_SHARED_FF 640
-
 // Optional inspection of the last input position. Probabilities are the
 // router softmax before renormalizing the selected experts for the FFN.
 struct q_routing {
@@ -89,8 +106,7 @@ struct q_routing {
 // Per-layer n-gram embedding (layer 1)
 #define Q_PLE_LAYER 1
 #define Q_NG_HEADS 16                       // (ngram_size - 1) * heads_per_ngram
-#define Q_NG_DIM 160                        // per head
-#define Q_NG_BASE 20000000
+#define Q_NG_DIM (Q_H / Q_NG_HEADS)
 #define Q_NG_SEED 1234
 #define Q_PLE_CONV_K 4
 #define Q_PLE_CONV_DIL 3

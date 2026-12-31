@@ -1,6 +1,40 @@
 // Resolve catalog settings and paths for a selected model.
 #define _GNU_SOURCE
 #include "internal.h"
+#include "../model.h"
+#ifndef _WIN32
+#include <unistd.h>
+#endif
+
+static const char *arch_of(const char *path) {
+    char err[256];
+    gguf_file *g = gguf_open(path, err, sizeof(err));
+    if (!g) return NULL;
+    const char *arch = gguf_get_str(g, "general.architecture", "");
+    const char *id = !strcmp(arch, Q4_ARCH) ? Q4_ARCH : !strcmp(arch, "nemochonk") ? NANO_ID : NULL;
+    gguf_close(g);
+    return id;
+}
+
+// The parent server can switch models. Only replace the process for a
+// single-model command or a private HTTP worker, after resolving settings.
+void cmd_dispatch_worker(const cli *c, int argc, char **argv) {
+#if !defined(ASTERISM_QWEN4) && !defined(ASTERISM_NANO)
+    if (c->model_url) return;
+    const char *id = c->entry ? c->model : arch_of(c->eo.model_path);
+    const char *worker = catalog_worker(id);
+    if (!worker) return;
+#ifndef _WIN32
+    char path[4200];
+    snprintf(path, sizeof(path), "%s/%s", asterism_exe_dir(), worker);
+    char **args = asterism_calloc((size_t)argc + 2, sizeof(*args));
+    args[0] = path;
+    memcpy(args + 1, argv, argc * sizeof(*args));
+    execv(path, args);
+#endif
+    asterism_die("%s requires the %s worker (see docs/MOE.md)", id, worker);
+#endif
+}
 
 // A command line selection overrides the saved pair. A bare URL uses the OpenAI client.
 void cmd_select_model(cli *c, const char *cmd) {
@@ -28,7 +62,8 @@ void cmd_select_model(cli *c, const char *cmd) {
     if (!c->entry) {
         // Preserve the converter and local experiments. engine_open checks the actual GGUF metadata.
         if (local && c->model && !use_saved && strcmp(cmd, "download") && os_exists(c->model)) {
-            c->model = catalog_find(INTERNAL_ENGINE, NULL)->key;
+            c->model = arch_of(c->eo.model_path);
+            if (!c->model) c->model = catalog_find(INTERNAL_ENGINE, NULL)->key;
             return;
         }
         asterism_die("unsupported model '%s' for %s (see asterism models)", c->model ? c->model : "", c->engine);

@@ -45,8 +45,10 @@ static inline void axpy_f16(float *y, float w, const uint16_t *x, int n) {  // y
         _mm256_storeu_ps(y + i, _mm256_fmadd_ps(vw, _mm256_cvtph_ps(_mm_loadu_si128((const __m128i *)(x + i))), _mm256_loadu_ps(y + i)));
 }
 
+#ifndef ASTERISM_NANO
 static inline const int32_t *pos_at(const asterism_engine *e, int p) { return e->rpos[p - e->rpos_base]; }
 static inline bool float_act(int type) { return type == ASTERISM_T_F32 || type == ASTERISM_T_F16; }
+#endif
 static inline __m256 sigmoid256(__m256 x) {
     const __m256 one = _mm256_set1_ps(1.0f);
     return _mm256_div_ps(one, _mm256_add_ps(one, exp256_ps(_mm256_sub_ps(_mm256_setzero_ps(), x))));

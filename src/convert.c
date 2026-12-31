@@ -8,6 +8,11 @@ int convert_run(const convert_opts *o) {
     char err[512];
     st_model *m = st_open(o->src_dir, err, sizeof(err));
     if (!m) { fprintf(stderr, "asterism convert: %s\n", err); return 1; }
+    const st_tensor *head = cvt_need(m, "lm_head.weight");
+    const st_tensor *embed = cvt_need(m, SRC "embed_tokens.weight");
+    if (head->ndim != 2 || head->shape[0] != Q_VOCAB || head->shape[1] != Q_H ||
+        embed->ndim != 2 || embed->shape[0] != Q_VOCAB || embed->shape[1] != Q_H)
+        asterism_die("convert: checkpoint does not match " Q_NAME);
     char tpath[4096];
     snprintf(tpath, sizeof(tpath), "%s/tokenizer.json", o->src_dir);
     tokenizer *tok = tok_load_hf_json(tpath, err, sizeof(err));
@@ -23,7 +28,7 @@ int convert_run(const convert_opts *o) {
 
     // ---------------- metadata ----------------
     gguf_w_str(c.w, "general.architecture", Q_ARCH);
-    gguf_w_str(c.w, "general.name", "Qwen3.8-Flash-Next (⁂ asterism)");
+    gguf_w_str(c.w, "general.name", Q_NAME " (⁂ asterism)");
     gguf_w_str(c.w, "asterism.version", ASTERISM_VERSION);
     gguf_w_u32(c.w, "asterism.n_layer", (uint32_t)NL);
     gguf_w_u32(c.w, "asterism.n_layer_full", Q_N_LAYER);

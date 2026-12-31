@@ -2,26 +2,6 @@
 #define _GNU_SOURCE
 #include "engine/internal.h"
 
-void asterism_opts_default(asterism_opts *o) {
-    memset(o, 0, sizeof(*o));
-    // the recommended recipe (README), in the models folder beside the program
-    static char model[4200];
-    snprintf(model, sizeof(model), "%s/models/%s", asterism_model_root(), catalog_default_file());
-    o->model_path = model;
-    o->ctx = 32768;
-    o->ram_reserve_gb = 0;    // auto: max(10 GB, 30% of RAM)
-    o->cache_decay = 0.01f;
-    o->sqpoll_cpu = -2;       // auto: a low-power E-core
-    o->spec = true;
-    o->spec_k = 0;           // automatic for greedy CPU decoding
-    o->lookahead = 1;
-    o->prefix_cache = 2;      // agent harnesses: one opening for tool calls, one spare
-    o->read_ahead = true;
-    o->state_dir = "auto";    // ~/.cache/asterism/state
-    o->state_space_gb = 16;
-    o->hotlist = "auto";      // ~/.cache/asterism/<model file>.<size>.scores
-}
-
 asterism_engine *engine_open(const asterism_opts *o, char *err, size_t errlen) {
     asterism_engine *e = asterism_calloc(1, sizeof(*e));
     e->opt = *o;
@@ -37,7 +17,8 @@ asterism_engine *engine_open(const asterism_opts *o, char *err, size_t errlen) {
         return NULL;
     }
     e->n_layer = (int)gguf_get_int(e->g, "asterism.n_layer", Q_N_LAYER);
-    if (e->n_layer < 1 || e->n_layer > Q_N_LAYER || gguf_get_int(e->g, "asterism.n_embd", 0) != Q_H) {
+    if (e->n_layer < 1 || e->n_layer > Q_N_LAYER ||
+        gguf_get_int(e->g, "asterism.n_expert", Q_N_EXPERT) != Q_N_EXPERT || gguf_get_int(e->g, "asterism.n_embd", 0) != Q_H) {
         snprintf(err, errlen, "%s: unexpected shapes (n_layer %d)", o->model_path, e->n_layer);
         gguf_close(e->g);
         free(e);
@@ -46,7 +27,7 @@ asterism_engine *engine_open(const asterism_opts *o, char *err, size_t errlen) {
     e->opt.hotlist = eng_hotlist_path(o->hotlist, o->model_path, e->g->size);
     e->imx_path = getenv("ASTERISM_IMATRIX");
     if (e->imx_path && !*e->imx_path) e->imx_path = NULL;
-    snprintf(e->model_name, sizeof(e->model_name), "qwen3.8-flash-next");
+    snprintf(e->model_name, sizeof(e->model_name), Q_ARCH);
     e->chat_template = gguf_get_str(e->g, "tokenizer.chat_template", NULL);
     if (eng_build_tokenizer(e) != 0) { snprintf(err, errlen, "tokenizer metadata missing"); gguf_close(e->g); free(e); return NULL; }
     // threads: P + E cores by default (LP-E cores serve I/O and HTTP)

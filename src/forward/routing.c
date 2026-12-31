@@ -64,6 +64,19 @@ void fwd_moe_block(asterism_engine *e, const q_layer *L, int l, int n, const flo
             int covered = 0;
             for (int k = 0; k < Q_TOPK; k++)
                 for (int q = 0; q < Q_TOPK; q++) if (e->pred[l][q] == sel[k]) { covered++; break; }
+#ifdef ASTERISM_QWEN4
+            // Evaluate skipped predictions as well, so the policy can adapt
+            // when the conversation changes domain. Only learn about misses.
+            for (int q = 0; q < Q_TOPK; ++q) if (e->absent[l] & (1u << q)) {
+                if (e->trials[l][q] == 64) {
+                    e->hits[l][q] /= 2;
+                    e->trials[l][q] /= 2;
+                }
+                ++e->trials[l][q];
+                for (int k = 0; k < Q_TOPK; ++k)
+                    if (e->pred[l][q] == sel[k]) ++e->hits[l][q];
+            }
+#endif
             g_diag.pred_needed += Q_TOPK;
             g_diag.pred_covered += (uint64_t)covered;
             g_diag.pred_hits += (uint64_t)covered;
@@ -137,6 +150,19 @@ void fwd_moe_block(asterism_engine *e, const q_layer *L, int l, int n, const flo
     diag_add(DG_SHARED, l, t0, (shared_gpu ? 0 : q_lin_bytes(&L->sh_gu)) + (look ? q_lin_bytes(&e->L[l + 1].router) : 0), 0);
     if (look) {
         const uint64_t tl = diag_tsc();
+#ifdef ASTERISM_QWEN4
+        // Cold start with two reads at most. A correct prediction saves
+        // a stall, a wrong one consumes SSD bandwidth and a cache slot.
+        // Lookahead 2 is the unfiltered control for experiments.
+        unsigned mask = (1u << Q_TOPK) - 1;
+        if (n == 1) e->absent[l + 1] = 0;
+        if (e->opt.lookahead == 1) {
+            for (int k = 0; k < Q_TOPK; ++k) {
+                unsigned samples = e->trials[l + 1][k];
+                if (samples < 4 ? k >= 2 : 2u * e->hits[l + 1][k] < samples) mask &= ~(1u << k);
+            }
+        }
+#else
         // Destination layer, bit k = predict router rank k+1. Keep ranks whose
         // smoothed hit rate on absent experts reached 32% (20 prior samples
         // per rank). Only speculative reads are filtered, never demand loads.
@@ -149,11 +175,15 @@ void fwd_moe_block(asterism_engine *e, const q_layer *L, int l, int n, const flo
             0x0bf, 0x00f, 0x00f, 0x01f, 0x007, 0x00f, 0x00b, 0x027,
         };
         const unsigned mask = e->snap_n && q_cpu_screen(e) ? ranks[l + 1] : (1u << Q_TOPK) - 1;
+#endif
         for (int t = 0; t < n; t++) {
             const float *lg = lg2 + (size_t)t * Q_N_EXPERT;
             int32_t ps[Q_TOPK];
             topk_f32(lg, Q_N_EXPERT, Q_TOPK, ps);
             for (int k = 0; k < Q_TOPK; k++) {
+#ifdef ASTERISM_QWEN4
+                if (n == 1 && !ec_is_resident(e->ec, l + 1, ps[k])) e->absent[l + 1] |= 1u << k;
+#endif
                 if (!(mask & (1u << k))) continue;
                 if (e->gpu_experts && !e->cpu_decode_step && gpu_expert_cached(e->gpu_experts,(l+1)*Q_N_EXPERT+ps[k])) continue;
                 ec_prefetch(e->ec, l + 1, ps[k], 0.5f, EC_FULL);

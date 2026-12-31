@@ -70,6 +70,7 @@ int cmd_run(int argc, char **argv, bool bench) {
     cmd_parse_common(argc, argv, &c);
     bool remote = c.model_url != NULL;
     cmd_select_model(&c, argv[0]);
+    cmd_dispatch_worker(&c, argc, argv);
     hardware_options(c.eo.cache_bytes, c.eo.ram_reserve_gb);
     if (!remote && c.model_url) {
         runtime_configure(argc, argv, c.engine, c.model, NULL, NULL);
@@ -128,7 +129,7 @@ int cmd_run(int argc, char **argv, bool bench) {
         go.sp.temperature = bench ? 0.0f : c.temp;
         go.sp.top_p = 0.95f;
         go.sp.top_k = 20;
-        go.max_tokens = bench ? c.ntok : 32768;
+        go.max_tokens = c.ntok;
         const int32_t stops[2] = {engine_eos(e), engine_eot(e)};
         go.stop_ids = stops;
         go.n_stop = 2;

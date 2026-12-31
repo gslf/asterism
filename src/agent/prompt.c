@@ -105,7 +105,7 @@ char *prompt_bounded(const char *system, const char *session, const jval *msgs, 
     if (max_tokens > 0) jw_kint(&w, "max_tokens", max_tokens);
     // For the local model the system message already contains signatures.
     // These schemas serve only to parse the generated tool arguments.
-    jw_key(&w, thinking >= 0 ? "asterism_tool_schemas" : "tools");
+    jw_key(&w, thinking >= 0 && strcmp(run_model_id(), NANO_ID) ? "asterism_tool_schemas" : "tools");
     jw_raw(&w, tools);
     jw_key(&w, "messages");
     jw_arr(&w);

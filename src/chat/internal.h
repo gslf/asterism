@@ -12,10 +12,16 @@
 
 #define IM_START "<|im_start|>"
 #define IM_END "<|im_end|>"
+#ifdef ASTERISM_NANO
+#define THINK_BEGIN "[THINK]"
+#define THINK_END "[/THINK]"
+#define TOOLCALL_BEGIN "[TOOL_CALLS]"
+#else
 #define THINK_BEGIN "<think>"
 #define THINK_END "</think>"
 #define TOOLCALL_BEGIN "<tool_call>"
 #define TOOLCALL_END "</tool_call>"
+#endif
 
 typedef struct { char *b; size_t n, cap; } sbuf;
 

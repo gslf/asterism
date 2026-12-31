@@ -32,3 +32,5 @@ __pycache__/
 /.instance
 /.launch.tmp
 /launcher.log
+/asterism-qwen4
+/asterism-nano

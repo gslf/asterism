@@ -6,7 +6,7 @@ bool rt_fits(selection *s, hardware h) {
     s->before_ram = h.ram;
     s->before_vram = h.vram;
     if (s->custom) h.disk = INT64_MAX;
-    return hardware_fit(h, s->engine, s->model, &s->cost);
+    return hardware_fit_path(h, s->engine, s->model, &s->cost, s->custom);
 }
 
 // A request owns the current route until its last streamed byte. A switch

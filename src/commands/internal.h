@@ -45,6 +45,7 @@ uint64_t cmd_parse_size(const char *s);
 void cmd_parse_common(int argc, char **argv, cli *c);
 
 // models.c
+void cmd_dispatch_worker(const cli *c, int argc, char **argv);
 void cmd_select_model(cli *c, const char *cmd);
 void cmd_fetch_model(const cli *c);
 int cmd_download(int argc, char **argv);

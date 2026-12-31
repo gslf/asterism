@@ -79,6 +79,7 @@ int cmd_dump(int argc, char **argv) {
         av[na++] = argv[i];
     }
     cmd_parse_common(na, av, &c);
+    cmd_dispatch_worker(&c, argc, argv);
     if (!toks || !out) { fprintf(stderr, "usage: asterism dump -m MODEL --tokens a,b,c --out FILE\n"); return 1; }
     static int32_t ids[65536];
     int n = 0;

@@ -95,8 +95,18 @@ void fwd_qsa_block(asterism_engine *e, q_layer *L, int ai, int n, int p0, const 
     const lin *W[3] = {&L->at_q, &L->at_kv, &L->at_idx};
     float *Y[3] = {qg, kv, idx};
     const int ldy[3] = {Q_QPROJ, 2 * Q_KV, Q_IDX_PROJ};
-    if (!fwd_attention_input(e, &L->gpu_att_in, W, Y, 3, NULL, NULL, xin, n))
+    // Until the first over-budget block all keys are selected. Keep writing
+    // raw keys for later prompts and snapshots, but omit unused query rows.
+    const bool need_queries = fwd_need_index_queries(p0 + n);
+    if (!fwd_attention_input(e, &L->gpu_att_in, W, Y, 3, NULL, NULL, xin, n)) {
+        lin keys;
+        if (!need_queries && L->at_idx.type == ASTERISM_T_Q8G && !L->at_idx.imx) {
+            keys = fwd_index_keys(L->at_idx);
+            W[2] = &keys;
+            Y[2] += Q_IDX_NH * Q_IDX_HD;
+        }
         fwd_lin_mm_group(e, W, Y, ldy, 3, xin, Q_H, n);
+    }
     float *q = e->Xn;                           // [n][24][256] (Xn is free inside a block)
     float *gate = e->Xn + (size_t)Q_MAX_T * Q_NH * Q_HD;
     float *iq = e->y;                           // [n][4][128] (y is written only by o_proj, at the end)
@@ -121,7 +131,7 @@ void fwd_qsa_block(asterism_engine *e, q_layer *L, int ai, int n, int p0, const 
         f32_to_f16(K + (size_t)p * Q_KV, kk, Q_KV);
         f32_to_f16(V + (size_t)p * Q_KV, kv + (size_t)t * 2 * Q_KV + Q_KV, Q_KV);
         const float *it = idx + (size_t)t * Q_IDX_PROJ;
-        for (int h = 0; h < Q_IDX_NH; h++) {
+        for (int h = 0; need_queries && h < Q_IDX_NH; h++) {
             float *dst = iq + ((size_t)t * Q_IDX_NH + h) * Q_IDX_HD;
             rmsnorm(dst, it + h * Q_IDX_HD, L->iq_norm, Q_IDX_HD);
             fwd_rope3(dst, pos_at(e, p));

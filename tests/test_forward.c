@@ -1,6 +1,32 @@
 #include <assert.h>
 #include "../src/forward/internal.h"
 
+static void test_index_keys(asterism_engine *e) {
+    const int first = (Q_IDX_TOPK + 1) * Q_IDX_BLOCK;
+    assert(!fwd_need_index_queries(first - 1) && fwd_need_index_queries(first));
+    enum { C = 256, R = Q_IDX_PROJ, N = 17, T = ASTERISM_T_Q8G };
+    static float w[R*C], x[N*C], full[N*R], part[N*R];
+    for (int i = 0; i < R*C; ++i) w[i] = sinf(i * 0.01f);
+    for (int i = 0; i < N*C; ++i) x[i] = cosf(i * 0.03f);
+    void *data = asterism_aligned(64, asterism_qmat_bytes(T, R, C));
+    asterism_quant_params params = {.type = T, .rot_block = 64, .rot_seed = 42, .threads = 1};
+    asterism_quantize(w, R, C, &params, data);
+    lin m;
+    assert(q_bind_lin(&m, T, R, C, data));
+    lin keys = fwd_index_keys(m);
+    const int counts[] = {1, 3, N};
+    for (int i = 0; i < 3; ++i) {
+        const int n = counts[i], offset = R - Q_IDX_HD;
+        const lin *W[] = {&m, &keys};
+        float *Y[] = {full, part + offset};
+        const int strides[] = {R, R};
+        fwd_lin_mm_group(e, W, Y, strides, 2, x, C, n);
+        for (int t = 0; t < n; ++t)
+            assert(!memcmp(full + t*R + offset, part + t*R + offset, Q_IDX_HD * sizeof(float)));
+    }
+    asterism_aligned_free(data);
+}
+
 // The projection must match the full head on every retained row, even when
 // the prompt contains image markers and the recent-ID ring wraps.
 static void test_draft_screen(asterism_engine *e) {
@@ -79,6 +105,7 @@ int main(void) {
     asterism_engine *e = calloc(1, sizeof(*e));
     e->tp = tp_create(2, NULL);
     q_scratch_alloc(e);
+    test_index_keys(e);
     test_draft_screen(e);
     test_snapshots(e);
     float W[R * C], X[N * C], a[N * R], b[N * R];

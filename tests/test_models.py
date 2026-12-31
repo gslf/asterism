@@ -74,7 +74,7 @@ def serve(exe, *args):
 def mock_backends(tmp):
     exe = tmp / "asterism"
     shutil.copy(ROOT / "asterism", exe)
-    os.environ.update(PATH=f"{tmp}:{os.environ['PATH']}", XDG_DATA_HOME=str(tmp / "data"),
+    os.environ.update(ASTERISM_INSTALL_ROOT=str(tmp), PATH=f"{tmp}:{os.environ['PATH']}", XDG_DATA_HOME=str(tmp / "data"),
                       TEST_CATALOG=str(ROOT / "models.json"), TEST_LOG=str(tmp / "calls"))
     # Simulate capacity independently of a CI runner's GPU. Never load a real CUDA context.
     driver = tmp / "driver.c"
@@ -108,12 +108,18 @@ if Path(sys.argv[0]).name == "curl":
     assert sys.argv[sys.argv.index("-C") + 1] == "-"
     dst = Path(sys.argv[sys.argv.index("-o") + 1])
     assert dst.name.endswith(".part")
+    name = sys.argv[-1].rsplit("/", 1)[1]
+    if os.getenv("INTERRUPT_NATIVE") and name.endswith(".gguf"):
+        import time
+        assert dst.stat().st_size == model["files"][name] - 4096
+        time.sleep(.6)
+        sys.exit(56)
     with dst.open("ab") as f:
         if dst.name.endswith("gguf.part") and "1.5b" in dst.name:
             import time
-            f.truncate(model["files"][dst.stem] // 2)
+            f.truncate(model["files"][name] // 2)
             time.sleep(.6)
-        f.truncate(4 if os.getenv("SHORT") else model["files"][dst.stem])
+        f.truncate(4 if os.getenv("SHORT") else model["files"][name])
 elif Path(sys.argv[0]).name == "uv":
     if sys.argv[1] == "pip":
         import shutil
@@ -231,7 +237,9 @@ def check(tmp):
     def transfers(url, kind):
         for _ in range(160):
             rows = api(url, "/api/downloads")
-            if rows and rows[0]["kind"] == kind:
+            # The lock is visible before the fake curl creates its .part file.
+            # Sample the first write, then verify its exact byte count below.
+            if rows and rows[0]["kind"] == kind and (kind != "model" or rows[0]["received"] > 0):
                 return rows
             time.sleep(.04)
         raise AssertionError((kind, rows))
@@ -260,6 +268,36 @@ def check(tmp):
     pair = {"inference_engine": "ollama", "model_id": SMALL}
     with serve(exe) as url:
         assert api(url, "/api/state")["inference_engine"] == "setup"
+        # Native models share models/. Exercise the server's fetch helper
+        # without requiring enough physical memory to activate a 95B model.
+        folder = tmp / "models"
+        folder.mkdir(exist_ok=True)
+        for mid, worker in [("qwen4-35b-a3b", "asterism-qwen4"), ("nemochonk-nano-95b-a7b-preview", "asterism-nano")]:
+            m = CATALOG[INTERNAL][mid]
+            assert m["repo"] == f"gioeleslfierro/{mid}-asterism" and len(m["sha256"]) == 64
+            weight, license_name = m["files"]
+            size = m["files"][weight]
+            part = folder / (weight + ".part")
+            with part.open("wb") as stream:
+                stream.truncate(size - 4096)
+            assert mid not in {row["id"] for row in json.loads(cli("models")).get(INTERNAL, [])}
+            (tmp / worker).symlink_to(exe)
+            fetch = ["__backend", "fetch", INTERNAL, mid, "0", "cpu"]
+            with subprocess.Popen([exe, *fetch], env=dict(os.environ, INTERRUPT_NATIVE="1")) as pending:
+                row, = transfers(url, "model")
+                assert row["model"] == mid and row["received"] == size - 4096 and row["total"] == size
+                assert "busy" in cli(*fetch, fail=True)
+                assert pending.wait(5) != 0
+            assert not (folder / weight).exists() and api(url, "/api/downloads") == []
+            # An installed conversion only needs its missing license. Repeated fetches are offline.
+            with (folder / weight).open("wb") as stream:
+                stream.truncate(size)
+            cli(*fetch)
+            assert ((folder / weight).with_suffix("." + license_name)).stat().st_size == m["files"][license_name]
+            calls = (tmp / "calls").read_text()
+            assert f"/{m['repo']}/resolve/{m['revision']}/{weight}" in calls
+            cli(*fetch)
+            assert (tmp / "calls").read_text() == calls
         for path in ["/api/settings", "/api/download"]:
             api(url, path, dict(pair, inference_engine=INTERNAL), 400)
             api(url, path, dict(pair, model_id="../escape"), 400)

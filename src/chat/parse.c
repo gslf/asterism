@@ -23,6 +23,9 @@ static void buf_put(char **b, size_t *n, size_t *cap, const char *p, size_t k) {
 void chat_parser_init(chat_parser *p, bool thinking, const jval *tools) {
     memset(p, 0, sizeof(*p));
     p->phase = thinking ? CP_THINK : CP_CONTENT;
+#ifdef ASTERISM_NANO
+    p->phase = CP_START;
+#endif
     p->tools = tools;
     p->call_seed = (unsigned)(asterism_now_ns() & 0xffffffff);
 }
@@ -45,7 +48,17 @@ void chat_advance(chat_parser *p, bool final, size_t *r0, size_t *rn, size_t *c0
         const char *s = p->raw + p->scanned;
         size_t n = p->raw_len - p->scanned;
         if (n == 0) break;
-        if (p->phase == CP_START) p->phase = CP_CONTENT;
+        if (p->phase == CP_START) {
+#ifdef ASTERISM_NANO
+            if (n >= strlen(THINK_BEGIN) && !memcmp(s, THINK_BEGIN, strlen(THINK_BEGIN))) {
+                p->phase = CP_THINK;
+                p->scanned += strlen(THINK_BEGIN);
+                continue;
+            }
+            if (!final && n < strlen(THINK_BEGIN) && !memcmp(s, THINK_BEGIN, n)) break;
+#endif
+            p->phase = CP_CONTENT;
+        }
         if (p->phase == CP_THINK) {
             const char *e = chat_memstr(s, n, THINK_END);
             if (e) {

@@ -26,7 +26,7 @@ void cmd_parse_common(int argc, char **argv, cli *c) {
     asterism_opts_default(&c->eo);
     c->host = "127.0.0.1";
     c->port = 8080;
-    c->ntok = 128;
+    c->ntok = !strcmp(argv[0], "run") ? 32768 : 128;
     c->temp = 1.0f;   // the model's generation_config.json: temperature 1.0, top_p 0.95, top_k 20
     int ch;
     optind = 1;

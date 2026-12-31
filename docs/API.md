@@ -115,7 +115,7 @@ The request is standard OpenAI chat. Supported fields:
 |---|---|
 | `messages` | `system`, `developer`, `user`, `assistant` (with `reasoning_content` / `tool_calls`), `tool`. `user` and `tool` content can hold pictures ([below](#pictures)) |
 | `tools` | OpenAI function tools, rendered into the model's tool prompt |
-| `reasoning_effort` | `high` (default; the template's `xhigh`), `medium`, `low`, or `none` to disable thinking. Also `reasoning.effort`. `asterism serve --effort E` changes the default for requests that set none |
+| `reasoning_effort` | Defaults to `high`. Flash Next accepts `none`, `low`, `medium` and `high`. [Qwen4 and NemoChonk](MOE.md#command-line) use model-specific levels. Also accepts `reasoning.effort`. Set the default with `asterism serve --effort E`. |
 | `temperature`, `top_p`, `top_k`, `min_p` | defaults 1.0 / 0.95 / 20 / off, from the model's `generation_config.json` |
 | `presence_penalty`, `frequency_penalty`, `repeat_penalty`, `seed` | |
 | `max_tokens` / `max_completion_tokens` | default 32768 (thinking at high effort can be long) |
@@ -123,7 +123,7 @@ The request is standard OpenAI chat. Supported fields:
 | `stream`, `stream_options.include_usage` | Server-Sent Events |
 | `speculative` | ⁂ asterism extension: `false` disables MTP speculative decoding for this request |
 
-The model's output is parsed into OpenAI fields:
+Each worker parses its own chat template into OpenAI fields. Flash Next uses the following tags.
 - the `<think>…</think>` block becomes `reasoning_content`, streamed as `delta.reasoning_content`;
 - the rest becomes `content`;
 - `<tool_call><function=NAME><parameter=K>V</parameter>…</function></tool_call>` blocks become `tool_calls`. Each parameter is converted to the JSON type its schema declares.
@@ -165,7 +165,7 @@ After a reply the engine knows most of the next prompt: the same conversation, w
 
 ### Pictures
 
-With the vision file beside the model (`asterism convert --vision`, see the [conversion guide](QUANTIZATION.md#get-the-model-and-convert-it)), a message's content can be a list of parts with pictures among them:
+With the vision file beside Flash Next (`asterism convert --vision`, see the [conversion guide](QUANTIZATION.md#get-the-model-and-convert-it)), a message's content can be a list of parts with pictures among them:
 
 ```json
 {"role": "user", "content": [{"type": "text", "text": "What is this?"},

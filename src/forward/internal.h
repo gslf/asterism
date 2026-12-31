@@ -84,6 +84,18 @@ void fwd_dn_scan_task(void *ctx, int64_t b, int64_t e_, int tid);
 void fwd_dn_block(asterism_engine *e, int l, int n, const float *xin, float *y);
 
 // attention.c
+static inline bool fwd_need_index_queries(int end) {
+    return end / Q_IDX_BLOCK > Q_IDX_TOPK;
+}
+
+static inline lin fwd_index_keys(lin keys) {
+    const size_t groups = (size_t)Q_IDX_NH * Q_IDX_HD * keys.q.ngroups;
+    keys.rows = keys.q.rows = Q_IDX_HD;
+    keys.q.q += groups * keys.q.qbytes;
+    keys.q.d += groups;
+    return keys;
+}
+
 void fwd_qsa_block(asterism_engine *e, q_layer *L, int ai, int n, int p0, const float *xin, float *y);
 
 // experts.c

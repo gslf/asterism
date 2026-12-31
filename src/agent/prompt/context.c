@@ -101,7 +101,7 @@ static char *local_system(const jval *tools) {
 }
 
 char *prompt_system(const char *local_tools) {
-    if (local_tools) {
+    if (local_tools && strcmp(run_model_id(), NANO_ID)) {
         jval *tools = json_parse(local_tools, strlen(local_tools), NULL, 0);
         if (tools && tools->type == JARR && tools->len) {
             char *system = local_system(tools);

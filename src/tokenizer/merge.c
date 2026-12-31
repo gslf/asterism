@@ -69,6 +69,32 @@ static int bpe_word(tokenizer *t, const char *s, int n, int32_t *out) {
     return k;
 }
 
+#ifdef ASTERISM_NANO
+#define PCRE2_CODE_UNIT_WIDTH 8
+#include <pcre2.h>
+
+static int encode_chunk(tokenizer *t, const char *s, size_t len, int32_t *out, int cap, int count) {
+    // Mistral Tekken v15 groups digits from the right and preserves raw Unicode.
+    const char *pattern = "[^\\r\\n\\p{L}\\p{N}]?[\\p{Lu}\\p{Lt}\\p{Lm}\\p{Lo}\\p{M}]*[\\p{Ll}\\p{Lm}\\p{Lo}\\p{M}]+|[^\\r\\n\\p{L}\\p{N}]?[\\p{Lu}\\p{Lt}\\p{Lm}\\p{Lo}\\p{M}]+[\\p{Ll}\\p{Lm}\\p{Lo}\\p{M}]*|\\p{N}{1,3}(?=(?:\\p{N}{3})*(?!\\p{N}))|\\p{N}{1,2}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n/]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+";
+    int error;
+    PCRE2_SIZE off;
+    pcre2_code *rx = pcre2_compile((PCRE2_SPTR)pattern,PCRE2_ZERO_TERMINATED,PCRE2_UTF|PCRE2_UCP,&error,&off,NULL);
+    if (!rx) asterism_die("Tekken expression error %d",error);
+    pcre2_match_data *data = pcre2_match_data_create_from_pattern(rx,NULL);
+    int32_t *tmp = asterism_malloc(sizeof(int32_t)*(len+1));
+    for (size_t i = 0; i < len;) {
+        int ok = pcre2_match(rx,(PCRE2_SPTR)s,len,i,PCRE2_ANCHORED | (i ? PCRE2_NO_UTF_CHECK : 0),data,NULL);
+        size_t end = ok <= 0 ? len : pcre2_get_ovector_pointer(data)[1];
+        int n = bpe_word(t,s+i,end-i,tmp);
+        for (int k = 0; k < n; k++,count++) if (count < cap) out[count] = tmp[k];
+        i = end;
+    }
+    free(tmp);
+    pcre2_match_data_free(data);
+    pcre2_code_free(rx);
+    return count;
+}
+#else
 static int encode_chunk(tokenizer *t, const char *s, size_t len, int32_t *out, int cap, int count) {
     // NFC normalize, split, BPE
     char *norm;
@@ -117,6 +143,8 @@ static int encode_chunk(tokenizer *t, const char *s, size_t len, int32_t *out, i
     free(norm);
     return count;
 }
+
+#endif
 
 int tok_encode(tokenizer *t, const char *text, size_t len, bool parse_special, int32_t *out, int cap) {
     int count = 0;

@@ -37,6 +37,7 @@ find_package(Threads REQUIRED)
 # Entry points are separate targets. Tests and the desktop server link the same core.
 file(GLOB core_sources CONFIGURE_DEPENDS
     src/*.c src/*/*.c src/agent/*/*.c src/agent/tools/*/*.c)
+list(FILTER core_sources EXCLUDE REGEX "/src/nano/")
 list(REMOVE_ITEM core_sources
     "${CMAKE_CURRENT_SOURCE_DIR}/src/main.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/desktop.c"

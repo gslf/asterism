@@ -1,4 +1,4 @@
-// Public runtime API of the ⁂ asterism engine (one model: Qwen3.8-Flash-Next).
+// Public runtime API of the ⁂ asterism engine.
 #ifndef ASTERISM_ENGINE_H
 #define ASTERISM_ENGINE_H
 

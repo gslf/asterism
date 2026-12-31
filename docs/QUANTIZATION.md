@@ -2,6 +2,8 @@
 
 [README](../README.md)
 
+This guide covers Flash Next. See the [Qwen4 and NemoChonk conversion recipes](../experiments/moe/README.md) for the other native models.
+
 To produce each token, the model reads gigabytes of weights from RAM, and on a laptop the speed of memory is the limit. Storing each weight in fewer bits means fewer bytes to read per token: faster generation, a smaller file, and more experts that fit in RAM.
 
 The price is precision. A weight stored in 4 bits is only an approximation of the original, and the error has to stay small enough not to change what the model writes.

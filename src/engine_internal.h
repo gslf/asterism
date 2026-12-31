@@ -1,4 +1,4 @@
-// Engine internals shared by engine.c and model_fwd.c (Qwen3.8-Flash-Next).
+// Engine internals shared by engine.c and model_fwd.c.
 #ifndef ASTERISM_ENGINE_INTERNAL_H
 #define ASTERISM_ENGINE_INTERNAL_H
 
@@ -196,6 +196,9 @@ struct asterism_engine {
     bool ec_all_resident;
     int32_t pred[Q_N_LAYER + 1][Q_TOPK];  // lookahead: experts predicted for each layer at the previous one
     bool pred_valid[Q_N_LAYER + 1];
+#ifdef ASTERISM_QWEN4
+    uint8_t absent[Q_N_LAYER], trials[Q_N_LAYER][Q_TOPK], hits[Q_N_LAYER][Q_TOPK];
+#endif
     int expert_type;
     uint64_t blob_bytes, gu_bytes;
     // sequence state

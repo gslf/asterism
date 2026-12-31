@@ -23,7 +23,11 @@ void srv_handle_read_ahead(http_req *r, http_conn *c) {
     if (!ids) { srv_send_error(c, 400, err); return; }
     const int all = n;
     tokenizer *tok = engine_tokenizer(g_srv.eng);
+#ifdef ASTERISM_NANO
+    const int im_start = tok_find(tok, "[INST]"), im_end = tok_find(tok, "[/INST]");
+#else
     const int im_start = tok_find(tok, "<|im_start|>"), im_end = tok_find(tok, "<|im_end|>");
+#endif
     int open = n - 1;
     while (open >= 0 && ids[open] != im_start) open--;
     int end = n;

@@ -10,6 +10,10 @@ void fwd_head_rows_task(void *ctx, int64_t b, int64_t e_, int tid) {
     for (int64_t k = b; k < e_; k++) {
         const int r = j->cand[k];
         if (e->head.type == ASTERISM_T_F16) {
+            if (e->head.h) {
+                j->ex[k] = dot_f16(e->head.h + (size_t)r * Q_H, j->x, Q_H);
+                continue;
+            }
             uint16_t row[Q_H];
             if (asterism_pread(e->head_fd, row, sizeof(row), (off_t)(e->head_off + (uint64_t)r * sizeof(row))) != (ssize_t)sizeof(row))
                 asterism_die("LM head row read failed");

@@ -2,7 +2,9 @@
 
 [README](../README.md)
 
-Asterism keeps the web server and agent alive across engine changes. One managed child serves inference on loopback. A switch waits for installation and checks for active turns before replacing that child. A failed launch triggers a recovery attempt using the previous selection. The assistant uses an OpenAI client with the selected model ID for vLLM and Ollama. The rest of this page describes the built-in `asterism-inferenz` engine for Qwen3.8-Flash-Next. The model's shapes are constants in the code (`src/model.h`), checked against the model file at load. This lets the kernels, the memory layout and the scheduling be written for exactly this model, with nothing generic in between.
+Asterism keeps the web server and agent alive across engine changes. One managed child serves inference on loopback. A switch waits for installation and checks for active turns before replacing that child. A failed launch triggers a recovery attempt using the previous selection. The assistant uses an OpenAI client with the selected model ID for vLLM and Ollama. On Linux x86-64, [Qwen4 and NemoChonk Nano](MOE.md) run in dedicated native CPU workers.
+
+The rest of this page describes the built-in `asterism-inferenz` engine for Qwen3.8-Flash-Next. The model's shapes are constants in the code (`src/model.h`), checked against the model file at load. This lets the kernels, the memory layout and the scheduling be written for exactly this model, with nothing generic in between.
 
 ## Source map
 

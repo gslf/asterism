@@ -88,6 +88,18 @@ void eng_setup_experts(asterism_engine *e, uint64_t other_bytes) {
             if (n) LOGI("warm start: preloaded %d experts from %s in %.1f s", n, e->opt.hotlist, asterism_now() - t0);
         }
     } else {
+#if defined(ASTERISM_QWEN4) && !defined(_WIN32)
+        // The F16 candidate rows are one page each. With room for the full
+        // cache, queue sequential reads before the expert load. This avoids
+        // thousands of random faults during the first turn. Pages stay reclaimable.
+        if (e->two_stage && e->head.h && asterism_mem_available() > total + (10ull << 30) &&
+            !getenv("ASTERISM_HEAD_COLD")) {
+            const size_t size = (size_t)Q_VOCAB * Q_H * sizeof(uint16_t);
+            const size_t chunk = 1u << 20;
+            for (size_t off = 0; off < size; off += chunk)
+                posix_fadvise(e->head_fd, e->head_off + off, ASTERISM_MIN(chunk, size - off), POSIX_FADV_WILLNEED);
+        }
+#endif
         int32_t *pairs = asterism_malloc(sizeof(int32_t) * 2 * (size_t)nl * Q_N_EXPERT);
         int k = 0;
         for (int l = 0; l < nl; l++)

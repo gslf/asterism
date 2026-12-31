@@ -12,6 +12,32 @@
       "ram_gib": 12,
       "vram_gib": 0,
       "active_billion": 6
+    },
+    "qwen4-35b-a3b": {
+      "format": "asterism-gguf",
+      "repo": "gioeleslfierro/qwen4-35b-a3b-asterism",
+      "revision": "09c405cd9ae4e7d1b545901e7ad56059e6b81891",
+      "sha256": "ba134e4062cbac3b59f29f3899bee137a96214f361e4abfd258914d72190e672",
+      "files": {
+        "qwen4-35b-a3b-q4q8.asterism.gguf": 42342051840,
+        "LICENSE": 11544
+      },
+      "ram_gib": 8,
+      "vram_gib": 0,
+      "active_billion": 3
+    },
+    "nemochonk-nano-95b-a7b-preview": {
+      "format": "gguf",
+      "repo": "gioeleslfierro/nemochonk-nano-95b-a7b-preview-asterism",
+      "revision": "4811f0b8f1b72d3890f04083115aaa63fcb9ac26",
+      "sha256": "e47279db92e536920d1210e999f3c51bc20e24c412d8abd57209399640e89578",
+      "files": {
+        "nemochonk-nano-95b-a7b-preview-mxfp4-q8.gguf": 56091547712,
+        "LICENSE.md": 3010
+      },
+      "ram_gib": 40,
+      "vram_gib": 0,
+      "active_billion": 6.7
     }
   },
   "vllm": {

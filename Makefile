@@ -8,7 +8,7 @@ LDLIBS  = -lm -lpthread -luring -ldl -lpng -lturbojpeg -lcrypto
 # The desktop launcher has its own entry point and links only the HTTP client.
 AGENT = $(wildcard src/agent/*.c src/agent/*/*.c src/agent/tools/*/*.c)
 AGENT_CORE = $(filter-out src/agent/cli.c src/agent/terminal/% src/agent/agent.c src/agent/api.c src/agent/api/%,$(AGENT))
-MODULES = $(filter-out src/agent/%,$(wildcard src/*/*.c))
+MODULES = $(filter-out src/agent/% src/nano/%,$(wildcard src/*/*.c))
 SRC = $(filter-out src/launcher.c,$(wildcard src/*.c)) $(MODULES) $(AGENT)
 OBJ = $(SRC:src/%.c=build/%.o)
 CORE_OBJ = $(filter-out build/main.o,$(OBJ))
@@ -32,7 +32,54 @@ endif
 libasterism_cuda.so: src/cuda_head.cu src/cuda_experts.cuh src/cuda_prefill.cuh src/model.h src/cuda_head.h src/quant.h
 	$(NVCC) -O3 -shared -Xcompiler -fPIC -arch=compute_75 -code=compute_75 -o $@ $<
 
-all: asterism
+all: asterism asterism-qwen4 asterism-nano
+
+PCRE2_LIBS ?= -lpcre2-8
+NANO_SRC = $(filter-out src/engine.c src/engine/% src/forward.c src/forward/% src/vision.c src/vision/% src/chat/tools.c,$(SRC)) $(wildcard src/nano/*.c)
+NANO_OBJ = $(NANO_SRC:src/%.c=build/nano-worker/%.o)
+NANO_FLAGS = $(CFLAGS) -DASTERISM_NANO -DASTERISM_CPU_ONLY -ffunction-sections -fdata-sections
+-include $(NANO_OBJ:.o=.d)
+build/nano-worker/%.o: src/%.c Makefile
+	@mkdir -p $(dir $@)
+	$(CC) $(NANO_FLAGS) --embed-dir=build -MMD -MP -c $< -o $@
+
+build/nano-worker/server.o: web/index.html $(wildcard web/styles/*.css web/bridge/*.js) build/app.wasm
+build/nano-worker/catalog.o: models.json
+build/nano-worker/backend.o: src/qwen2.5.Modelfile src/backend.sh src/ollama.ps1
+build/nano-worker/tokenizer/unicode.o: src/unicode_tables.inc
+build/nano-worker/agent/tools/ui.o: src/agent/tools/ui.py
+build/nano-worker/agent/tools/shell.o: src/agent/tools/terminal.py
+
+build/test_nano: tests/test_nano.c $(filter-out build/nano-worker/main.o,$(NANO_OBJ))
+	$(CC) $(NANO_FLAGS) -Wl,--gc-sections -o $@ $^ $(LDLIBS) $(PCRE2_LIBS)
+
+asterism-nano: $(NANO_OBJ)
+	$(CC) $(NANO_FLAGS) -Wl,--gc-sections -o $@ $^ $(LDLIBS) $(PCRE2_LIBS)
+
+# The decoder and its state layout use compile-time shapes. Never link a
+# Flash Next engine object or load its CUDA module into the smaller worker.
+Q4_OBJ = $(OBJ:build/%.o=build/qwen4/%.o)
+Q4_FLAGS = $(CFLAGS) -DASTERISM_QWEN4 -DASTERISM_CPU_ONLY
+-include $(Q4_OBJ:.o=.d)
+build/qwen4/%.o: src/%.c Makefile
+	@mkdir -p $(dir $@)
+	$(CC) $(Q4_FLAGS) --embed-dir=build -MMD -MP -c $< -o $@
+
+build/qwen4/server.o: web/index.html $(wildcard web/styles/*.css web/bridge/*.js) build/app.wasm
+build/qwen4/catalog.o: models.json
+build/qwen4/backend.o: src/qwen2.5.Modelfile src/backend.sh src/ollama.ps1
+build/qwen4/tokenizer/unicode.o: src/unicode_tables.inc
+build/qwen4/agent/tools/ui.o: src/agent/tools/ui.py
+build/qwen4/agent/tools/shell.o: src/agent/tools/terminal.py
+
+asterism-qwen4: $(Q4_OBJ)
+	$(CC) $(Q4_FLAGS) -o $@ $^ $(LDLIBS)
+
+build/test_qwen4_chat: tests/test_chat.c $(filter-out build/qwen4/main.o,$(Q4_OBJ))
+	$(CC) $(Q4_FLAGS) -o $@ $^ $(LDLIBS)
+
+build/test_qwen4: tests/test_forward.c $(filter-out build/qwen4/main.o,$(Q4_OBJ))
+	$(CC) $(Q4_FLAGS) -o $@ $^ $(LDLIBS)
 
 asterism-launch: src/launcher.c src/desktop.h src/release.h src/agent/hclient.c src/agent/hclient.h src/util.h
 	$(CC) -O2 -std=gnu2x -Wall -Wextra -o $@ src/launcher.c src/agent/hclient.c
@@ -68,12 +115,14 @@ build/tokenizer/unicode.o: src/unicode_tables.inc
 tools/hwprobe: tools/hwprobe.c
 	$(CC) -O3 $(ARCH) -pthread -o $@ $< -luring
 
-test: asterism tests/test_quant tests/test_tokenizer tests/test_chat tests/test_chat_parse tests/test_forward tests/test_kernels tests/test_kernels_avx2 tests/test_threadpool test-agent build/test_hardware build/test_pixels
+test: asterism build/test_nano build/test_qwen4 tests/test_quant tests/test_tokenizer tests/test_chat tests/test_chat_parse tests/test_forward tests/test_kernels tests/test_kernels_avx2 tests/test_threadpool test-agent build/test_hardware build/test_pixels
 	./build/test_hardware
 	./build/test_pixels
 	./tests/test_quant 1024 2048
 	./tests/test_chat_parse
 	./tests/test_forward
+	./build/test_qwen4
+	./build/test_nano
 	./tests/test_kernels
 	ASTERISM_VNNI=0 ./tests/test_kernels_avx2
 	./tests/test_threadpool
@@ -142,6 +191,6 @@ tests/bench_matvec: tests/bench_matvec.c $(QUANT_SRC) src/threadpool.c src/threa
 	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^) -lm -lpthread
 
 clean:
-	rm -rf build asterism asterism-launch libasterism_cuda.so tests/test_quant tests/test_tokenizer tests/test_chat tests/test_chat_parse tests/test_forward tests/test_kernels tests/test_kernels_avx2 tests/test_threadpool tests/bench_matvec tools/hwprobe tests/test_agent tests/test_ui tests/test_vision
+	rm -rf build asterism asterism-qwen4 asterism-nano asterism-launch libasterism_cuda.so tests/test_quant tests/test_tokenizer tests/test_chat tests/test_chat_parse tests/test_forward tests/test_kernels tests/test_kernels_avx2 tests/test_threadpool tests/bench_matvec tools/hwprobe tests/test_agent tests/test_ui tests/test_vision
 
 .PHONY: all test test-web test-agent test-launcher clean

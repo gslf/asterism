@@ -32,7 +32,7 @@ jobs:
       - name: Install the tools
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends cmake nasm patchelf liburing-dev libssl-dev libpng-dev zlib1g-dev g++-12 xz-utils curl ca-certificates
+          apt-get install -y --no-install-recommends cmake nasm patchelf libpcre2-dev liburing-dev libssl-dev libpng-dev zlib1g-dev g++-12 xz-utils curl ca-certificates
           curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o /etc/apt/trusted.gpg.d/apt.llvm.org.asc
           echo "deb http://apt.llvm.org/bookworm/ llvm-toolchain-bookworm-21 main" > /etc/apt/sources.list.d/llvm.list
           apt-get update
@@ -60,8 +60,8 @@ jobs:
       - name: Build
         run: |
           make -j4 ARCH="$ARCH" WASM_CC=clang-21 WASM_LD=wasm-ld-21 CUDA=1 NVCC="nvcc -ccbin g++-12" \
-               LDLIBS="$RELEASE_LIBS"
-          patchelf --set-rpath '$ORIGIN' asterism
+               LDLIBS="$RELEASE_LIBS" PCRE2_LIBS=-l:libpcre2-8.a
+          for bin in asterism asterism-qwen4 asterism-nano; do patchelf --set-rpath '$ORIGIN' "$bin"; done
       - name: Test
         run: |
           make -j4 ARCH="$ARCH" LDLIBS="$RELEASE_LIBS" tests/test_quant tests/test_chat_parse tests/test_forward tests/test_kernels tests/test_kernels_avx2 tests/test_threadpool
@@ -75,8 +75,9 @@ jobs:
         run: |
           d=pack/asterism
           mkdir -p $d/licenses
-          cp asterism asterism-launch install.sh asterism.svg libasterism_cuda.so README.md LICENSE $d/
+          cp asterism asterism-qwen4 asterism-nano asterism-launch install.sh asterism.svg libasterism_cuda.so README.md LICENSE $d/
           cp "$(gcc -print-file-name=libgomp.so.1)" $d/
+          cp /usr/share/doc/libpcre2-dev/copyright $d/licenses/pcre2
           cp /usr/share/doc/libssl-dev/copyright $d/licenses/openssl
           cp /usr/share/doc/liburing-dev/copyright $d/licenses/liburing
           cp /usr/share/doc/libpng-dev/copyright $d/licenses/libpng
@@ -103,6 +104,8 @@ jobs:
       - name: Start it, without a model
         run: |
           tar -xzf asterism-linux-x64.tar.gz && cd asterism
+          ./asterism-qwen4 --version
+          ./asterism-nano --version
           ./asterism serve --model-url http://127.0.0.1:9/v1 --port 8099 --data "$RUNNER_TEMP/data" &
           for i in $(seq 30); do curl -fsS -o /dev/null http://127.0.0.1:8099/ && break; sleep 1; done
           curl -fsS http://127.0.0.1:8099/ | grep -qi '<html'

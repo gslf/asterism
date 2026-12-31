@@ -127,14 +127,32 @@ hardware hardware_get(void) {
 // Resident working set at the catalog context, including KV and scratch space.
 // The internal model streams experts, so its file size is not its RAM budget.
 bool hardware_fit(hardware h, const char *engine, const jval *entry, footprint *f) {
+    return hardware_fit_path(h, engine, entry, f, NULL);
+}
+
+bool hardware_fit_path(hardware h, const char *engine, const jval *entry, footprint *f, const char *custom) {
     *f = (footprint){0};
     char dir[4096], path[4400];
     if (!entry || !catalog_dir(dir, sizeof(dir), engine, entry)) return false;
     bool internal = !strcmp(engine, INTERNAL_ENGINE), vllm = !strcmp(engine, "vllm");
+    const char *worker = internal ? catalog_worker(entry->key) : NULL;
+    if (worker) {
+#ifdef _WIN32
+        return false;
+#else
+        snprintf(path, sizeof(path), "%s/%s", asterism_exe_dir(), worker);
+        if (access(path, X_OK)) return false;
+#endif
+    }
     for (const jval *file = json_get(entry, "files")->child; file; file = file->next) {
         int64_t size = json_int(file, 0);
+        if (worker && custom) {
+            f->bytes = os_size(custom);
+            if (f->bytes <= 0) return false;
+            break;
+        }
+        if (!catalog_path(path, sizeof(path) - 5, dir, entry, file)) return false;
         f->bytes += size;
-        snprintf(path, sizeof(path), "%s/%s", dir, file->key);
         if (os_size(path) == size) continue;
         strcat(path, ".part");
         int64_t have = os_size(path);
@@ -143,6 +161,15 @@ bool hardware_fit(hardware h, const char *engine, const jval *entry, footprint *
     f->disk = f->bytes;
     f->ram = json_int(json_get(entry, "ram_gib"), 0) * GIB;
     int64_t gpu = json_int(json_get(entry, "vram_gib"), 0) * GIB;
+    if (worker) {
+        // Both workers are CPU builds. NemoChonk maps experts from disk.
+        if (!strcmp(json_str(json_get(entry, "format"), ""), "asterism-gguf")) {
+            int64_t budget = ASTERISM_MAX(2 * GIB, h.ram - f->ram - reserve_bytes);
+            f->cache = cache_bytes ? cache_bytes : ASTERISM_MIN(17 * GIB, budget);
+            f->ram += f->cache;
+        }
+        return f->ram + GIB <= h.ram && f->missing <= h.disk;
+    }
     if (!internal) {
         if (vllm) {
             if (h.vllm && h.vram >= gpu && h.ram >= f->ram + GIB + (h.shared ? gpu : 0)) {
@@ -190,6 +217,7 @@ bool hardware_fit(hardware h, const char *engine, const jval *entry, footprint *
 // dequantization, kernel launches and indirect reads. Never substitute a
 // CPU measurement for an unavailable GPU measurement.
 static double estimate(const jval *m, footprint f, speeds s) {
+    if (catalog_worker(m->key)) return 0;
     double params = json_num(json_get(m, "active_billion"), 0);
     bool moe = !strcmp(json_str(json_get(m,"format"), ""), "asterism-gguf");
     double compute = f.vram ? s.gpu : s.cpu, bandwidth = f.vram ? s.vram : s.ram;
